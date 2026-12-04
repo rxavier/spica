@@ -105,6 +105,28 @@ def test_enrichment_caches_roundtrip(tmp_path):
     assert enrichment.popularity(conn)[0]["playcount"] == 10
 
 
+def test_coverage_counts_use_the_record_artist(tmp_path):
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_track(
+            conn, id="a", uri="http://navidrome/a.flac", title="A",
+            artist="Guest", album_artist="Band",
+        )
+        insert_track(
+            conn, id="b", uri="http://navidrome/b.flac", title="B", artist="Band",
+        )
+        insert_track(
+            conn, id="c", uri="", title="C", artist="Unplayable",
+        )
+        for name in ("Band", "Guest", "Unplayable", "Ghost"):
+            enrichment.remember_scores(conn, name, [("Other", 0.5)], "lastfm", 1)
+
+    counts = jobs.coverage_counts(conn)
+    assert counts["total"] == 2
+    assert counts["artists_total"] == 1, "album_artist wins; unplayable tracks do not count"
+    assert counts["similarity_known"] == 1, "only a playable record artist is known"
+
+
 def test_jobs_coverage_is_counted_once_per_few_seconds(tmp_path, monkeypatch):
     from spica import jobs
 

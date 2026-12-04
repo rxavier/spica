@@ -121,10 +121,16 @@ def coverage_counts(conn: sqlite3.Connection) -> dict:
         f"SELECT COUNT(DISTINCT {artist}) c FROM tracks"
         f" WHERE {db.PLAYABLE} AND {artist} != ''"
     ).fetchone()["c"]
+    # Compare the similarity names against the track artists as a set. The
+    # correlated EXISTS this replaced re-evaluated the artist expression over
+    # every track for every similarity row: 181 artists × 5k tracks took ~40s,
+    # long enough for the console's library page to time out. The list subquery
+    # is built once and the similarity table is searched by name.
     similarity_known = conn.execute(
         "SELECT COUNT(*) c FROM ("
         "  SELECT DISTINCT s.name FROM artist_similarity s"
-        f"  WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.{db.PLAYABLE} AND {artist} = s.name)"
+        f"  WHERE s.name IN (SELECT {artist} FROM tracks"
+        f"                   WHERE {db.PLAYABLE} AND {artist} != '')"
         ")"
     ).fetchone()["c"]
     return {
