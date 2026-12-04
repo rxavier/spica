@@ -11,7 +11,7 @@ normalise them, cheapest first:
                   ``math rock`` is not folded into Post-Rock, and
                   ``progressive metal`` is left alone, because a human has to
                   decide those.
-  3. operator     ``state/genre-aliases.json``, the same shape SUB/WAVE writes
+  3. operator     ``state/genre-aliases.json``, a simple JSON map
                   (``{"aliases": [{"from": <folded key>, "to": <label>}]}``).
                   It WINS over BUILTIN, so an operator can always overrule a
                   builtin guess. Empty or missing is normal.

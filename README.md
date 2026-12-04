@@ -11,27 +11,20 @@ that picks, and a page you can leave open.
 > than riding `latest`, keep a copy of `config/`, and read what changed before pulling a
 > new one. Nothing here is written with multi-user installs in mind.
 
-## Where it comes from
+## Design
 
-Spica is inspired by [SUB/WAVE](https://github.com/perminder-klair/subwave), the project it
-grew out of, and is built from the ground up around two things SUB/WAVE does not do.
+Two things shape Spica.
 
-The first is **several stations at once**. SUB/WAVE puts one station on air: switching
-means restarting the broadcaster. Here every station has its own Icecast mount and its
-own Liquidsoap output, all live simultaneously, so switching is a player-side action and
-a station never goes silent because somebody chose another one.
+The first is **several stations at once**. Every station has its own Icecast mount and
+its own Liquidsoap output, all live simultaneously, so switching is a player-side action
+and a station never goes silent because somebody chose another one.
 
 The second is a **deliberately trimmed feature set**, to spend almost nothing on
-resources. SUB/WAVE is a complete station product — DJ voice, shows, jingles, ducking,
-an always-on analyser, CLAP embeddings — and pays for it in a broadcast container, an
-analyser, a TTS service and about a gigabyte of RAM. Spica drops the always-on stack
-and keeps the picking: rules, pools, an LLM that reads a brief, and a ledger. Audio
-analysis is here too, but as one optional worker job on the leanest stack that still
-helps — numpy, onnxruntime and essentia, no torch, off by default. With analysis off,
-what runs continuously is roughly 190 MB and about 4% of one core with two stations on
-air, because a station nobody is listening to costs a decode, not an encode.
-
-It is the same idea, at a different point on the cost curve.
+resources. There is no DJ voice, no shows, no jingles, and no always-on analysis stack:
+the picker is rules, pools, a ledger and a model. A station nobody is listening to costs
+a decode, not an encode; with two stations on air the process sits at roughly 190 MB and
+about 4% of one core. Audio analysis is a worker job, and it exists to describe records
+to the picker.
 
 ## What it does
 
