@@ -167,3 +167,50 @@ def test_real_chains_produce_71_probabilities():
     assert sum(len(chain) for chain in out.values()) == 71
     vector = classifier.vector(_doc(), HIGH)
     assert vector.shape == (71,) and np.all((vector >= 0) & (vector <= 1))
+
+
+def _id3(seed: bytes) -> bytes:
+    size = len(seed)
+    header = b"ID3\x04\x00\x00" + bytes([
+        (size >> 21) & 0x7F, (size >> 14) & 0x7F,
+        (size >> 7) & 0x7F, size & 0x7F])
+    return header + seed
+
+
+def test_an_id3_tag_in_front_of_a_flac_is_stripped(tmp_path):
+    from spica import worker
+
+    tag = _id3(b"TIT2" + b"x" * 40)
+    source = tmp_path / "track"
+    source.write_bytes(tag + b"fLaC" + b"\\x00" * 64)
+    prepared = worker._prepare_audio(source)
+    assert prepared.name == "track.flac"
+    assert prepared.read_bytes().startswith(b"fLaC")
+
+
+def test_an_id3_tag_in_front_of_an_mp3_is_kept(tmp_path):
+    from spica import worker
+
+    source = tmp_path / "track"
+    source.write_bytes(_id3(b"TAG" * 8) + b"\\xff\\xfb" + b"\\x00" * 64)
+    prepared = worker._prepare_audio(source)
+    assert prepared.name == "track.mp3"
+    assert prepared.read_bytes().startswith(b"ID3")
+
+
+def test_a_plain_file_is_named_by_its_magic(tmp_path):
+    from spica import worker
+
+    source = tmp_path / "track"
+    source.write_bytes(b"fLaC" + b"\\x00" * 32)
+    assert worker._prepare_audio(source).name == "track.flac"
+
+
+def test_stripping_does_not_clobber_the_source_when_the_name_matches(tmp_path):
+    from spica import worker
+
+    source = tmp_path / "track.flac"
+    source.write_bytes(_id3(b"TIT2" + b"x" * 20) + b"fLaC" + b"\x00" * 64)
+    prepared = worker._prepare_audio(source, "flac")
+    assert prepared != source
+    assert prepared.read_bytes().startswith(b"fLaC")
