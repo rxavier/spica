@@ -55,13 +55,17 @@ class Analyzer:
     high_columns: list[str]
 
     @classmethod
+    def build(cls, *, binary, models_dir, ranker_dir) -> Analyzer:
+        ranker = ranker_module.Ranker.load(ranker_dir)
+        return cls(binary=Path(binary), gaia=Classifier(models_dir), ranker=ranker,
+                   model=ranker_module.model_id(ranker_dir),
+                   high_columns=list(ranker.config["highlevel_columns"]))
+
+    @classmethod
     def load(cls, *, extractor_dir, models_dir, ranker_dir, log=print) -> Analyzer:
         binary = extractor_module.fetch(extractor_dir, log=log)
         models = extractor_module.fetch_models(models_dir, log=log)
-        ranker = ranker_module.Ranker.load(ranker_dir)
-        return cls(binary=binary, gaia=Classifier(models), ranker=ranker,
-                   model=ranker_module.model_id(ranker_dir),
-                   high_columns=list(ranker.config["highlevel_columns"]))
+        return cls.build(binary=binary, models_dir=models, ranker_dir=ranker_dir)
 
     # ------------------------------------------------------------- analysis
 
@@ -97,19 +101,24 @@ class Analyzer:
                                 feature.year)
 
     def embed_pending(self, conn, *, limit: int | None = None) -> int:
-        """Embed stored features with no current vector. Cheap; no audio."""
-        rows = features.embedding_todo(conn, self.model)
-        if limit is not None:
-            rows = rows[:limit]
-        for row in rows:
-            low_all = np.frombuffer(row["lowlevel"], dtype=np.float32)
-            high = np.frombuffer(row["highlevel"], dtype=np.float32)
-            year = int(row["year"])
-            low = features.select_values(conn, low_all, self.low_columns)
-            vector = self.ranker.encode(high, low, [year])[0]
-            features.save_embedding(conn, row["track_id"], vector, self.model, year)
-        return len(rows)
+        return embed_pending(conn, self.ranker, self.model, limit=limit)
 
     @property
     def low_columns(self) -> list[str]:
         return list(self.ranker.config["lowlevel_columns"])
+
+
+def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
+    """Embed stored features with no current vector. Cheap; no audio."""
+    rows = features.embedding_todo(conn, model)
+    if limit is not None:
+        rows = rows[:limit]
+    low_columns = list(ranker.config["lowlevel_columns"])
+    for row in rows:
+        low_all = np.frombuffer(row["lowlevel"], dtype=np.float32)
+        high = np.frombuffer(row["highlevel"], dtype=np.float32)
+        year = int(row["year"])
+        low = features.select_values(conn, low_all, low_columns)
+        vector = ranker.encode(high, low, [year])[0]
+        features.save_embedding(conn, row["track_id"], vector, model, year)
+    return len(rows)
