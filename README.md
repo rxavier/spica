@@ -155,6 +155,19 @@ embedding, the station draws uniformly from its guarded candidates. The library 
 shows both percentages and has the **Analyze the sound** button; `POST /jobs` with
 `{"kind": "analysis"}` does the same.
 
+**Before trusting the picker**, simulate it against the analysed store:
+
+```sh
+python -m tools.simulate --station alt --steps 200
+python -m tools.simulate --station alt --steps 200 --mode argmax
+python -m tools.simulate --station alt --steps 200 --k 8 --temperature 0.5
+```
+
+The simulation replays the exact pick path with a history it appends to, and reports
+artist and track gaps, label entropy against the station's own, and the embedding
+cosine to the first pick over time. It is the test for "does the station circle back to
+the same sound?" — the artist guard prevents the same artist, not the same style.
+
 **arm64.** AcousticBrainz published no arm64 extractor, so analysis stays x86_64/i686.
 An arm64 install runs, and picks randomly with the guards.
 

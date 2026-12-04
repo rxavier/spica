@@ -36,7 +36,7 @@ class Guards:
         return True
 
 
-def _queued(station) -> list[str]:
+def live_queued(station) -> list[str]:
     try:
         return list(mixer.queued_ids(station))
     except Exception:  # noqa: BLE001 - Liquidsoap down: the rest still applies
@@ -44,10 +44,16 @@ def _queued(station) -> list[str]:
 
 
 def guards(lib, station, *, track_window: int = TRACK_WINDOW,
-           artist_window: int = ARTIST_WINDOW, albums: bool = True) -> Guards:
-    """Build the exclusion set from the live queue and the play ledger."""
-    plays = queue.recent(station, max(track_window, artist_window, 1))
-    queued = _queued(station)
+           artist_window: int = ARTIST_WINDOW, albums: bool = True,
+           history: list | None = None, queued: list | None = None) -> Guards:
+    """Build the exclusion set from the live queue and the play ledger.
+
+    ``history`` and ``queued`` override the live state for a simulation: the
+    autoregressive test appends each pick to a synthetic history.
+    """
+    span = max(track_window, artist_window, 1)
+    plays = list(history)[-span:] if history is not None else queue.recent(station, span)
+    queued = live_queued(station) if queued is None else [str(q) for q in queued]
     recent = plays[-track_window:] if track_window else []
     blocked_ids = {str(entry.get("id")) for entry in recent if entry.get("id")}
     # The on-air track is the last play, whether or not the window includes it.

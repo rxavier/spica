@@ -182,3 +182,45 @@ def test_an_empty_library_returns_none(tmp_path, monkeypatch):
     lib = Library(conn)
     station = config.Station(id="empty", name="Empty")
     assert rank.pick_next(lib, station) is None
+
+
+class RecordingRanker(FakeRanker):
+    def __init__(self):
+        self.context_lengths = []
+
+    def score(self, context, candidates, chunk=8192):
+        self.context_lengths.append(len(context))
+        return super().score(context, candidates, chunk)
+
+
+def test_the_simulation_appends_each_pick_to_the_context(lib, station, monkeypatch):
+    from tools import simulate
+
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    ranker = RecordingRanker()
+    lib.caches.ranker = lambda: ranker
+    station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
+
+    result = simulate.simulate(station, 9, seed=0, start=["t09"], lib=lib)
+
+    assert result["steps"] == 9
+    assert result["distinct_tracks"] == 9
+    assert ranker.context_lengths[:6] == [1, 2, 3, 4, 5, 6]
+    assert ranker.context_lengths[6:] == [6, 6, 6]
+    assert result["artist_min_gap"] is None, "nine unique artists never repeat"
+
+
+def test_a_queued_pick_enters_the_context(lib, station, monkeypatch):
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    ranker = RecordingRanker()
+    lib.caches.ranker = lambda: ranker
+
+    rank.pick_next(lib, station, history=[{"id": "t09"}], queued=["t00"],
+                   rng=random.Random(0))
+
+    assert ranker.context_lengths == [2], "the aired track then the queued pick"

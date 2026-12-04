@@ -35,7 +35,7 @@ LADDER = (
 )
 
 
-def candidates(lib, station, *, log=None):
+def candidates(lib, station, *, log=None, history=None, queued=None):
     """E minus X, relaxing the windows only when they leave nothing."""
     rows = lib.station_rows(station)
     if not rows:
@@ -47,20 +47,28 @@ def candidates(lib, station, *, log=None):
             log(f"picker: {station.id} matched nothing; using the whole library")
     for track_window, artist_window, albums in LADDER:
         blocked = memory.guards(lib, station, track_window=track_window,
-                                artist_window=artist_window, albums=albums)
+                                artist_window=artist_window, albums=albums,
+                                history=history, queued=queued)
         out = [row for row in rows if blocked.allows(row)]
         if out:
             return out
     return list(rows)
 
 
-def _context(lib, station, embeddings):
-    """The last six aired tracks that have an embedding, oldest first."""
+def _context(lib, station, embeddings, history=None, queued=None):
+    """The last six played (or simulated) tracks, then anything queued, oldest first.
+
+    Including the queued picks is what keeps planning ahead autoregressive: with
+    KEEP_AHEAD=1 there is nothing queued at pick time, but a deeper queue would
+    otherwise be scored against a context that ignored the picks already made.
+    """
     if embeddings is None:
         return []
+    plays = queue.recent(station, CONTEXT) if history is None else list(history)
+    ids = [str(entry.get("id") or "") for entry in plays]
+    ids += [str(track_id) for track_id in (queued or [])]
     vectors = []
-    for entry in queue.recent(station, CONTEXT):
-        track_id = str(entry.get("id") or "")
+    for track_id in ids[-CONTEXT:]:
         if track_id and track_id in embeddings:
             vectors.append(embeddings.vectors[embeddings.rows[track_id]])
     return vectors
@@ -82,16 +90,22 @@ def choose(scores: np.ndarray, station: config.Station,
 
 
 def pick_next(lib, station: config.Station, *,
-              rng: random.Random | None = None) -> Pick | None:
-    """One track for the station, or None when the library has nothing playable."""
+              rng: random.Random | None = None,
+              history=None, queued=None) -> Pick | None:
+    """One track for the station, or None when the library has nothing playable.
+
+    ``history`` and ``queued`` override the live ledger for a simulation; normal
+    calls leave them None and read the station's own state.
+    """
     rng = rng or random.Random()
-    rows = candidates(lib, station)
+    queued = memory.live_queued(station) if queued is None else list(queued)
+    rows = candidates(lib, station, history=history, queued=queued)
     if not rows:
         return None
 
     embeddings = lib.caches.embeddings()
     ranker = lib.caches.ranker()
-    context = _context(lib, station, embeddings)
+    context = _context(lib, station, embeddings, history=history, queued=queued)
 
     by_id = {row["id"]: row for row in rows} if embeddings is None else None
     analysed = []
