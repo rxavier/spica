@@ -29,13 +29,12 @@ KIND_LABELS: dict[str, str] = {
     "musicbrainz": "MusicBrainz genres",
     "similarity": "Similar artists (scored)",
     "analysis": "Audio analysis",
-    "loudness": "Loudness",
 }
 KINDS = tuple(KIND_LABELS)
 
 # Kinds that can run out of a slice with work left: the worker requeues them for
 # the rest rather than treating the slice as the whole backlog.
-SLICED = frozenset({"analysis", "loudness"})
+SLICED = frozenset({"analysis"})
 if not SLICED <= set(KINDS):
     raise RuntimeError(f"sliced kinds are not job kinds: {sorted(SLICED - set(KINDS))}")
 

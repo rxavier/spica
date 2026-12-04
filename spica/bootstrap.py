@@ -71,7 +71,9 @@ STARTER_STATIONS = {
             "exclude_genres": [],
             "include_artists": [],
             "exclude_artists": [],
-            "popularity": "balanced",
+            "pick_mode": "topk",
+            "pick_k": 32,
+            "pick_temperature": 1.0,
             "year_from": None,
             "year_to": None,
         }

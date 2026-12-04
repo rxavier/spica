@@ -1,0 +1,143 @@
+"""The pick: score the station's live candidate set and choose one track.
+
+    E  the station's rules (the matcher), cached against the index
+    X  on-air + queued + the last 40 plays + the last 12 artists + the last album
+    C  E minus X, recomputed at every pick
+
+The context is the last six *aired* tracks, oldest first. The ranker scores every
+candidate embedding in chunks and the choice is either the argmax or a sample from
+the top k. When the context is empty or too little of C has an embedding, the
+station draws uniformly from C: without analysis Spica is random with repeat
+guards, not "less good".
+
+The windows relax in a fixed order when C is empty — track window, artist window,
+album adjacency, then the whole station — but the on-air and queued exclusions
+never relax.
+"""
+
+from __future__ import annotations
+
+import random
+
+import numpy as np
+
+from .. import air, config, queue, store
+from ..queries import tracks as track_queries
+from . import memory
+from .schemas import Pick
+
+CONTEXT = 6
+LADDER = (
+    (memory.TRACK_WINDOW, memory.ARTIST_WINDOW, True),
+    (1, memory.ARTIST_WINDOW, True),
+    (1, 1, True),
+    (1, 1, False),
+)
+
+
+def candidates(lib, station, *, log=None):
+    """E minus X, relaxing the windows only when they leave nothing."""
+    rows = lib.station_rows(station)
+    if not rows:
+        # A station whose rules match nothing is on air with the whole library,
+        # rather than silent. navidrome.station_match already falls back locally;
+        # this covers a genuinely empty index edit.
+        rows = track_queries.playable_tracks(lib.conn)
+        if log:
+            log(f"picker: {station.id} matched nothing; using the whole library")
+    for track_window, artist_window, albums in LADDER:
+        blocked = memory.guards(lib, station, track_window=track_window,
+                                artist_window=artist_window, albums=albums)
+        out = [row for row in rows if blocked.allows(row)]
+        if out:
+            return out
+    return list(rows)
+
+
+def _context(lib, station, embeddings):
+    """The last six aired tracks that have an embedding, oldest first."""
+    if embeddings is None:
+        return []
+    vectors = []
+    for entry in queue.recent(station, CONTEXT):
+        track_id = str(entry.get("id") or "")
+        if track_id and track_id in embeddings:
+            vectors.append(embeddings.vectors[embeddings.rows[track_id]])
+    return vectors
+
+
+def choose(scores: np.ndarray, station: config.Station,
+           rng: random.Random) -> int:
+    """Argmax, or a softmax draw from the top k."""
+    if len(scores) == 1 or station.pick_mode == "argmax":
+        return int(np.argmax(scores))
+    k = min(max(1, station.pick_k), len(scores))
+    top = np.argpartition(-scores, k - 1)[:k]
+    top = top[np.argsort(-scores[top])]
+    logits = scores[top].astype(np.float64)
+    logits -= logits.max()
+    weights = np.exp(logits / max(float(station.pick_temperature), 0.05))
+    weights /= weights.sum()
+    return int(top[rng.choices(range(k), weights=weights.tolist())[0]])
+
+
+def pick_next(lib, station: config.Station, *,
+              rng: random.Random | None = None) -> Pick | None:
+    """One track for the station, or None when the library has nothing playable."""
+    rng = rng or random.Random()
+    rows = candidates(lib, station)
+    if not rows:
+        return None
+
+    embeddings = lib.caches.embeddings()
+    ranker = lib.caches.ranker()
+    context = _context(lib, station, embeddings)
+
+    by_id = {row["id"]: row for row in rows} if embeddings is None else None
+    analysed = []
+    if embeddings is not None:
+        analysed = [row for row in rows if row["id"] in embeddings]
+    coverage = len(analysed) / len(rows) if rows else 0.0
+
+    if (ranker is None or not context or not analysed
+            or coverage < config.ANALYSIS_COVERAGE_FLOOR):
+        row = rng.choice(rows)
+        if not context:
+            strategy, reason = "random", "random — no aired context yet"
+        elif not analysed:
+            strategy, reason = "random", "random — analysis incomplete"
+        else:
+            strategy, reason = "random-partial", "random — analysis incomplete"
+        return Pick(track=lib.full(row), reason=reason, strategy=strategy,
+                    coverage=round(coverage, 3), candidates=len(rows))
+
+    matrix = embeddings.vectors[[embeddings.rows[row["id"]] for row in analysed]]
+    scores = ranker.score(np.stack(context), matrix, chunk=config.RANKER_CHUNK)
+    if not np.all(np.isfinite(scores)):
+        row = rng.choice(analysed)
+        return Pick(track=lib.full(row), reason="random — the ranker returned no score",
+                    strategy="random", coverage=round(coverage, 3),
+                    candidates=len(rows))
+
+    index = choose(scores, station, rng)
+    row = analysed[index]
+    return Pick(track=lib.full(row), reason="the ranker",
+                strategy=station.pick_mode, coverage=round(coverage, 3),
+                score=round(float(scores[index]), 3), candidates=len(rows))
+
+
+def pick_and_air(station: config.Station, *, displace: bool = False,
+                 log=print):
+    """Pick one track and hand it to the mixer through the one commit point."""
+    pick = pick_next(store.library(), station)
+    if pick is None:
+        log(f"picker: {station.id} has nothing playable")
+        return None
+    return air.air_pick(station, pick, displace=displace, log=log)
+
+
+def detail(pick: Pick | None) -> dict:
+    return pick.detail() if pick else {}
+
+
+__all__ = ["candidates", "choose", "pick_and_air", "pick_next"]

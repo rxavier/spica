@@ -1,7 +1,7 @@
 """HTTP surface + the loop that feeds listened-to stations.
 
-One process: uvicorn serves /status and /request while a background task asks
-the picker for a next track only on stations that have a listener.
+One process: uvicorn serves /status while a background task asks the picker for
+a next track only on stations that have a listener.
 """
 
 from __future__ import annotations
@@ -21,9 +21,7 @@ from . import config, icecast, mixer, navidrome, picker, plays, pool, presence, 
 from . import enrich as enrich_mod
 from . import genres as genre_lib
 from . import jobs
-from . import ledger
 from . import liqgen
-from . import requests as requests_mod
 from .queries import tracks as track_queries
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -56,16 +54,6 @@ async def loop() -> None:
                 _close_if_silent(st, states)
                 if queue.queued(st):
                     continue
-                # A request that could not be promoted into the mixer's own queue
-                # (control server down when it arrived) airs here instead; the
-                # normal path promotes it immediately and never reaches this.
-                due = queue.take_request(st)
-                if due is not None:
-                    displaced = queue.replace(st, due["uri"], due.get("label", ""))
-                    if displaced:  # nothing should be waiting, but never drop one
-                        await asyncio.to_thread(pool.rewind_to, st, displaced, log=log.info)
-                    log.info("[%s] aired the request: %s", st.id, due.get("label", ""))
-                    continue
                 # No live mount among the station's streams means nobody can hear it,
                 # whatever presence says. Note this also pauses picking for a poll or
                 # two if Icecast itself hiccups and returns nothing: with no states,
@@ -94,16 +82,16 @@ async def loop() -> None:
                     # stocking a second pick while the first is still queued.
                     continue
                 p = await asyncio.to_thread(
-                    picker.pick_next, store.library(), st, None, ledger.recent_ids(st)
+                    picker.pick_next, store.library(), st
                 )
                 if p is None:
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n, "why": "pick failed — playlist continues"}
                     continue
                 aired = await asyncio.to_thread(air.air_pick, st, p, log=log.info)
                 if not aired.ok:
-                    # Someone else filled the slot while the picker was thinking — a
-                    # listener request, usually. Their track airs; this pick is
-                    # dropped rather than replacing it, and is not logged as played.
+                    # Someone else filled the slot while the picker was thinking.
+                    # Their track airs; this pick is dropped rather than replacing
+                    # it, and is not logged as played.
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n, "why": aired.why}
                     log.info("[%s] dropped a pick: %s is already waiting", st.id, queue.queued(st))
                     continue
@@ -132,14 +120,6 @@ def _close_if_silent(st: config.Station, states: dict) -> None:
                 log.info("[%s] closed %s after %ds without listeners",
                          st.id, codec, config.IDLE_STOP_S)
             QUIET_SINCE.pop(key, None)
-
-
-class RequestBody(BaseModel):
-    text: str
-    station: str | None = None
-    # How many tracks the request is remembered for. A vibe change is a
-    # direction for a set, not for one song.
-    songs: int | None = None
 
 
 @asynccontextmanager
@@ -184,8 +164,7 @@ async def no_stale_assets(request, call_next):
 async def health() -> dict:
     return {
         "ok": True,
-        "llm": bool(config.llm_settings()["key"] and config.llm_settings()["base"]),
-        "model": config.llm_settings()["model"] or None,
+        "analysis": config.ANALYSIS,
         "stations": [st.id for st in store.stations()],
     }
 
@@ -240,58 +219,15 @@ async def status(request: Request) -> dict:
     return {"stations": out, "icecast": config.ICECAST_URL}
 
 
-async def pick_for(st: config.Station, text: str | None = None) -> picker.Pick | None:
-    """Ask the picker for one track on this station and hand it to the mixer."""
-    if not (config.llm_settings()["key"] and config.llm_settings()["base"]):
-        return None
-    p, _aired = await asyncio.to_thread(
-        picker.pick_and_air, st, text, displace=True, log=log.info
-    )
-    return p
-
-
-@app.post("/request")
-async def request_track(body: RequestBody) -> dict:
-    """Free text -> one track, pushed to the named station (default: first)."""
-    st = web.station_or_404(body.station or store.stations()[0].id)
-    if not (config.llm_settings()["key"] and config.llm_settings()["base"]):
-        raise HTTPException(503, "LLM not configured — cannot interpret a request")
-    # Recorded BEFORE the pick, so this pick already sees it as "0 songs ago"
-    # and the next few picks keep seeing it, counting down.
-    req = await asyncio.to_thread(requests_mod.record, st, body.text, body.songs or requests_mod.DEFAULT_SONGS)
-    p = await pick_for(st, body.text)
-    if p is None:
-        raise HTTPException(422, "no track matched that request")
-    return {
-        "station": st.id,
-        "track": p.track.as_line(),
-        "why": p.reason,
-        "request": {"text": req["text"], "songs": req["songs"]},
-    }
-
-
-@app.get("/requests/{station_id}")
-async def list_requests(station_id: str) -> dict:
-    """Requests still remembered on a station, with age and remaining songs."""
-    st = web.station_or_404(station_id)
-    return {"station": st.id, "requests": await asyncio.to_thread(requests_mod.active, st)}
-
-
-@app.delete("/requests/{station_id}")
-async def clear_requests(station_id: str) -> dict:
-    st = web.station_or_404(station_id)
-    await asyncio.to_thread(requests_mod.clear, st)
-    return {"ok": True, "station": st.id, "requests": []}
-
-
 @app.post("/pick/{station_id}")
 async def force_pick(station_id: str) -> dict:
     st = web.station_or_404(station_id)
-    p, _aired = await asyncio.to_thread(
-        picker.pick_and_air, st, None, displace=True, log=log.info
-    )
+    p = await asyncio.to_thread(picker.pick_next, store.library(), st)
     if p is None:
-        raise HTTPException(422, "pick failed (LLM off or no match)")
+        raise HTTPException(422, "pick failed (nothing playable)")
+    aired = await asyncio.to_thread(air.air_pick, st, p, displace=True, log=log.info)
+    if not aired.ok:
+        raise HTTPException(409, aired.why)
     return {"station": st.id, "track": p.track.as_line(), "why": p.reason}
 
 

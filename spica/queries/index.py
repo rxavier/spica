@@ -49,6 +49,7 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
             fetched_at INTEGER,
             mbz_album TEXT DEFAULT '',
             mbz_recording TEXT DEFAULT '',
+            mbz_year INTEGER DEFAULT 0,
             artist_id TEXT DEFAULT '',
             album_artist TEXT DEFAULT '',
             album_artist_id TEXT DEFAULT '',
@@ -79,6 +80,10 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
         conn.execute("ALTER TABLE tracks ADD COLUMN replaygain_gain REAL")
     if "replaygain_peak" not in columns:
         conn.execute("ALTER TABLE tracks ADD COLUMN replaygain_peak REAL")
+    # Earliest official MusicBrainz release year for the recording; the model's
+    # year input. 0 means "not looked up yet"; a rebuild keeps what was fetched.
+    if "mbz_year" not in columns:
+        conn.execute("ALTER TABLE tracks ADD COLUMN mbz_year INTEGER DEFAULT 0")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre)")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_year ON tracks(year)")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist)")
@@ -157,11 +162,17 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
 
 
 def replace_tracks(conn: sqlite3.Connection, rows) -> None:
+    # The MusicBrainz year is knowledge about the recording, fetched a request at
+    # a time; a projection of the library must not throw it away.
+    years = [(row["mbz_year"], row["id"]) for row in conn.execute(
+        "SELECT id, mbz_year FROM tracks WHERE mbz_year != 0")]
     conn.execute("DELETE FROM tracks")
     conn.executemany(
         f"INSERT INTO tracks ({TRACK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         rows,
     )
+    if years:
+        conn.executemany("UPDATE tracks SET mbz_year = ? WHERE id = ?", years)
 
 
 def replace_file_labels(conn: sqlite3.Connection, labels) -> None:

@@ -77,10 +77,9 @@ def test_a_tiny_station_keeps_a_rotation_even_when_everything_is_recent(
     assert station.pool_file.read_text(encoding="utf-8").strip()
 
 
-def test_the_global_tables_are_read_once_for_all_stations(tmp_path, monkeypatch, station):
-    """The popularity table and loudness store do not depend on the station."""
-    from spica import loudness
-    from spica.queries import enrichment as enrich_queries
+def test_the_feature_store_is_read_once_for_all_stations(tmp_path, monkeypatch, station):
+    """Replay gain is global, not per station: one read for the whole pool write."""
+    from spica import features
 
     monkeypatch.setattr(config, "STATE_DIR", tmp_path)
     conn = navidrome.connect(tmp_path / "index.db")
@@ -90,22 +89,14 @@ def test_the_global_tables_are_read_once_for_all_stations(tmp_path, monkeypatch,
             [_track("a1", "Band A", "First", "al1"), _track("b1", "Band B", "Other", "al2")],
             columns=("id", "uri", "title", "artist", "album", "album_id"),
         )
+    features.connect(tmp_path / "analysis.db", create=True).close()
     other = config.Station(id="other", name="Other")
 
-    popularity_calls: list[int] = []
-    measured_calls: list[int] = []
-    real_popularity = enrich_queries.popularity
-    real_measured = loudness.all_measured
-    monkeypatch.setattr(
-        enrich_queries, "popularity",
-        lambda c: popularity_calls.append(1) or real_popularity(c),
-    )
-    monkeypatch.setattr(
-        loudness, "all_measured",
-        lambda: measured_calls.append(1) or real_measured(),
-    )
+    calls: list[int] = []
+    real = features.replay_gains
+    monkeypatch.setattr(features, "replay_gains",
+                        lambda c: calls.append(1) or real(c))
 
     pool.write_pools(conn, [station, other], log=lambda *args, **kwargs: None)
 
-    assert len(popularity_calls) == 1
-    assert len(measured_calls) == 1
+    assert len(calls) == 1

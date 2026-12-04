@@ -24,6 +24,7 @@ from pathlib import Path
 import numpy as np
 
 from . import config, db
+from . import ranker as ranker_module
 from .queries import features as feature_queries
 from .queries import tracks as track_queries
 
@@ -197,6 +198,11 @@ def select_values(conn, lowlevel: np.ndarray, names: list[str]) -> np.ndarray:
         raise FeatureError(f"the store has no descriptor {exc}") from None
 
 
+def replay_gains(conn) -> dict[str, float | None]:
+    """Replay gain per track, for the pool writer; one read, not one per row."""
+    return feature_queries.replay_gains(conn)
+
+
 def save_embedding(conn, track_id: str, vector: np.ndarray, model: str,
                    year: int = 0) -> None:
     vec = np.asarray(vector, dtype=np.float16).reshape(-1)
@@ -235,6 +241,38 @@ def coverage(index_conn, conn) -> dict:
     playable = set(track_queries.playable_ids(index_conn))
     known = playable & feature_queries.feature_ids(conn, FEATURE_VERSION)
     return db.coverage(len(known), len(playable))
+
+
+def embedding_ids(conn, model: str) -> set[str]:
+    return feature_queries.embedding_ids(conn, model)
+
+
+def embedding_coverage(index_conn, conn, model: str) -> dict:
+    playable = set(track_queries.playable_ids(index_conn))
+    known = playable & feature_queries.embedding_ids(conn, model)
+    return db.coverage(len(known), len(playable))
+
+
+def coverage_for(index_conn) -> dict | None:
+    """Feature and embedding coverage for the console, or None when analysis is off."""
+    if not config.ANALYSIS:
+        return None
+    conn = connect(readonly=True)
+    if conn is None:
+        return None
+    try:
+        out = {"features": coverage(index_conn, conn)}
+        try:
+            model = ranker_module.model_id(config.RANKER_DIR)
+        except OSError:
+            model = None
+        out["embeddings"] = (embedding_coverage(index_conn, conn, model)
+                             if model else None)
+        return out
+    except Exception:  # noqa: BLE001 - an old schema means "not analysed"
+        return None
+    finally:
+        conn.close()
 
 
 def forget(conn, track_id: str) -> None:

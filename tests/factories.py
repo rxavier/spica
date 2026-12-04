@@ -50,7 +50,6 @@ def configure_console(monkeypatch, tmp_path, stations, *, pool_counts=None,
     monkeypatch.setattr(config, "CONFIG_DIR", cfg)
     monkeypatch.setattr(config, "STATE_DIR", state)
     monkeypatch.setattr(config, "SESSION_SECRET_FILE", state / ".session-secret")
-    monkeypatch.setattr(config, "DJ_PERSONA_FILE", cfg / "dj-persona.md")
     if password is not None:
         monkeypatch.setattr(config, "ADMIN_PASSWORD", password)
     monkeypatch.setattr(genres, "alias_path", lambda: state / "genre-aliases.json")

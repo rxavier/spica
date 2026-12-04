@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from .. import analysis, config, jobs, loudness
+from .. import config, features, jobs
 from ..atomic import atomic_write
 from .. import genres as genre_lib
 from .. import liqgen
@@ -18,7 +18,6 @@ from .. import mixer
 from .. import navidrome
 from .. import queue
 from .. import store
-from .. import requests as requests_mod
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
 from fastapi import HTTPException
@@ -161,12 +160,11 @@ def now_playing(st, states: dict | None = None) -> dict:
 
 
 SOURCE_LABELS = {
-    "dj": "DJ pick",
-    "llm": "DJ pick",              # entries written before the rename
+    "dj": "Pick",
+    "llm": "Pick",                 # entries written before the rename
     "fallback_rotation": "Rotation",
     "standby": "Rotation",         # entries written before the rename
     "pool": "Rotation",
-    "request": "Request",
     "manual": "Manual",
 }
 
@@ -209,7 +207,6 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
         row["current"] = bool(live) and store.norm(f"{row.get('artist', '')} {row.get('title', '')}") == live
         raw_source = str(row.get("source") or "")
         row["source_raw"] = raw_source
-        row["is_dj"] = raw_source in ("dj", "llm") and bool(str(row.get("why") or "").strip())
         row["source"] = SOURCE_LABELS.get(raw_source, raw_source)
     tags = store.cover_tags(row.get("album_id", "") for row in rows)
     for row in rows:
@@ -218,56 +215,11 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
 
 
 def history_blocks(rows: list[dict]) -> list[dict]:
-    """Group contiguous DJ airings that share a set line into one expandable block.
-
-    ``rows`` is newest first. A set is the run of DJ picks with the same reason;
-    a rotation airing, a request or a change of line ends it. A single pick stays a
-    plain row, because a one-track block is only extra chrome.
-    """
-    blocks: list[dict] = []
-    at = 0
-    while at < len(rows):
-        row = rows[at]
-        why = str(row.get("why") or "").strip()
-        if row.get("is_dj") and why:
-            end = at + 1
-            while (
-                end < len(rows)
-                and rows[end].get("is_dj")
-                and str(rows[end].get("why") or "").strip() == why
-            ):
-                end += 1
-            group = rows[at:end]
-            if len(group) >= 2:
-                blocks.append({
-                    "kind": "set",
-                    "why": why,
-                    "rows": group,
-                    "count": len(group),
-                    # The oldest stamp stays put while the set grows, so the open/closed
-                    # state survives the ledger's ten-second refresh.
-                    "key": str(group[-1].get("stamp") or group[-1].get("clock") or ""),
-                    "start": group[-1].get("clock") or "",
-                    "end": group[0].get("clock") or "",
-                    "current": any(entry.get("current") for entry in group),
-                })
-                at = end
-                continue
-        blocks.append({"kind": "track", "row": row})
-        at += 1
-    return blocks
+    """Every airing is one row; the picker no longer plays in sets."""
+    return [{"kind": "track", "row": row} for row in rows]
 
 
 templates.env.globals["history_blocks"] = history_blocks
-
-
-def request_rows(st, limit: int = 5) -> list[dict]:
-    rows = list(reversed(requests_mod.active(st)))[:limit]
-    for row in rows:
-        track = row.get("track") or {}
-        row["album_id"] = store.album_for(track.get("id", ""))
-        row["cover_tag"] = store.cover_tag(row["album_id"])
-    return rows
 
 
 def pool_preview(st) -> dict:
@@ -297,7 +249,6 @@ def station_context(st) -> dict:
         "now": now,
         "labels": config.CODEC_LABEL,
         "history": history_of(st, 15, now),
-        "requests": request_rows(st),
         "pool": pool_size(st),
     }
 
@@ -324,14 +275,11 @@ def pool_size(st) -> int:
 
 
 def coverage_context(conn) -> dict:
-    """Genre, analysis and loudness coverage in one payload for both surfaces."""
+    """Genre, feature and embedding coverage in one payload for both surfaces."""
     out = jobs.coverage(conn)
-    extra = analysis.coverage_for(conn)
+    extra = features.coverage_for(conn)
     if extra is not None:
         out["analysis"] = extra
-    levels = loudness.coverage(conn)
-    if levels is not None:
-        out["loudness"] = levels
     return out
 
 
@@ -370,10 +318,6 @@ def _move_state(old: str, new: str) -> list[str]:
         if src.exists() and not dst.exists():
             src.rename(dst)
             moved.append(f"{folder}/{new}{suffix}")
-    reqs = config.STATE_DIR / "history" / "requests" / f"{old}.jsonl"
-    if reqs.exists():
-        reqs.rename(config.STATE_DIR / "history" / "requests" / f"{new}.jsonl")
-        moved.append(f"history/requests/{new}.jsonl")
     return moved
 
 

@@ -15,7 +15,7 @@ def make_pick(track_id: str = "t1") -> Pick:
             artist="Artist", album="Album", album_id="al1", track_no=1, year=2000,
             genre="Rock", duration=200,
         ),
-        reason="Because.",
+        reason="the ranker",
     )
 
 
@@ -37,8 +37,6 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(air.queue, "push", lambda st, uri, label="": calls.setdefault("push", []).append(uri) or True)
     monkeypatch.setattr(air.queue, "replace", lambda st, uri, label="": calls.setdefault("replace", []).append(uri) or "displaced-id")
-    monkeypatch.setattr(air.queue, "append_request", lambda st, uri, label="": calls.setdefault("append_request", []).append(uri) or 2)
-    monkeypatch.setattr(air.queue, "promote_requests", lambda st: calls.setdefault("promote", []).append(1))
     monkeypatch.setattr(air.queue, "record_pick", record("record_pick"))
     monkeypatch.setattr(air.pool, "rewind_to", record("rewind_to"))
     monkeypatch.setattr(air.pool, "skip_past", record("skip_past"))
@@ -69,13 +67,3 @@ def test_a_forced_pick_displaces_and_returns_the_old_track_to_the_pool(station, 
     assert "skip_past" not in wired
     assert wired["record_pick"]
     assert air.LAST[station.id]["queued"].startswith("Title")
-
-
-def test_a_listener_request_is_appended_and_promoted(station, wired):
-    aired = air.air_pick(station, make_pick(), as_request=True, log=lambda *a: None)
-
-    assert aired.ok is True
-    assert aired.position == 2
-    assert wired["append_request"] and wired["promote"]
-    assert "push" not in wired and "replace" not in wired and "skip_past" not in wired
-    assert wired["record_pick"]

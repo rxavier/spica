@@ -103,10 +103,20 @@ def insert_embedding(conn: sqlite3.Connection, values: tuple) -> None:
             values)
 
 
+def replay_gains(conn: sqlite3.Connection) -> dict[str, float | None]:
+    return {row["track_id"]: row["replay_gain"] for row in conn.execute(
+        "SELECT track_id, replay_gain FROM track_features")}
+
+
 def embedding_rows(conn: sqlite3.Connection, model: str) -> list[sqlite3.Row]:
     return conn.execute(
         "SELECT rowid, track_id, vector FROM track_embeddings"
         " WHERE model = ? ORDER BY rowid", (model,)).fetchall()
+
+
+def embedding_ids(conn: sqlite3.Connection, model: str) -> set[str]:
+    return {row["track_id"] for row in conn.execute(
+        "SELECT track_id FROM track_embeddings WHERE model = ?", (model,))}
 
 
 def embedding_todo(conn: sqlite3.Connection, model: str,

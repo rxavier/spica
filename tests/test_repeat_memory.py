@@ -62,18 +62,6 @@ def test_recent_picks_are_not_airings(station):
     assert ledger.reason_for(station, "z") == "w"
 
 
-def test_the_offer_is_remembered_with_the_pick(station):
-    """A record offered and refused still had its turn, so the pick carries the offer."""
-    now = {"t": stamp(60), "id": "a" * 22, "title": "x", "artist": "One", "reason": "w"}
-    write(station, ".picks.jsonl", [
-        {**now, "candidate_ids": ["a" * 22, "b" * 22]},
-        {**now, "id": "c" * 22},
-        {**now, "id": "d" * 22, "candidate_ids": ["d" * 22, "e" * 22]},
-    ])
-    # The newest two offers, and a pick without one is skipped rather than counted.
-    assert ledger.candidate_ids(station, 2) == {"a" * 22, "b" * 22, "d" * 22, "e" * 22}
-
-
 def test_recently_out_unions_the_ledger_and_the_picks(station):
     """One answer for both callers: the table's offer and the tool rows read this."""
     write(station, ".jsonl", [
@@ -88,18 +76,21 @@ def test_recently_out_unions_the_ledger_and_the_picks(station):
     # back, which is the failure the union is here to stop.
 
 
-def test_record_pick_keeps_what_was_offered(station):
-    queue.record_pick(station, "a" * 22, "x", "One", "why", detail={"candidate_ids": ["a" * 22] * 70})
+def test_record_pick_keeps_the_strategy_and_coverage(station):
+    queue.record_pick(station, "a" * 22, "x", "One", "the ranker",
+                      detail={"strategy": "topk", "coverage": 0.81, "score": 2.5,
+                              "candidates": 120})
     entry = json.loads(station.history_file.with_suffix(".picks.jsonl").read_text())
-    assert entry["candidate_ids"] == ["a" * 22] * 64
-    assert entry["id"] == "a" * 22
+    assert entry["strategy"] == "topk"
+    assert entry["coverage"] == 0.81
+    assert entry["score"] == 2.5
+    assert entry["candidates"] == 120
 
 
-def test_a_pick_without_an_offer_logs_none(station):
-    queue.record_pick(station, "a" * 22, "x", "One", "why", detail={"strategy": "artists"})
+def test_a_pick_without_detail_logs_only_the_pick(station):
+    queue.record_pick(station, "a" * 22, "x", "One", "random")
     entry = json.loads(station.history_file.with_suffix(".picks.jsonl").read_text())
-    assert "candidate_ids" not in entry
-    assert entry["strategy"] == "artists"
+    assert "strategy" not in entry and "coverage" not in entry
 
 
 def test_ledger_stamps_round_trip_in_utc():

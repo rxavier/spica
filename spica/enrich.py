@@ -108,6 +108,31 @@ def mb_release_artist(mbz_album_id: str) -> tuple[str | None, str | None]:
     return None, None
 
 
+def mb_recording_year(mbz_recording_id: str) -> int:
+    """Earliest official release year for a recording, or 0 when unknown.
+
+    The ranker's year input. One request per recording, throttled like the rest of
+    MusicBrainz; a failure is a miss, not an error, so the job keeps going.
+    """
+    if not mbz_recording_id:
+        return 0
+    _throttle("mb", 1.1)
+    url = f"{MB}/recording/{mbz_recording_id}?inc=releases&fmt=json"
+    try:
+        data = _mb_get(url)
+    except Exception:  # noqa: BLE001 - a miss is cached as 0 and retried later
+        return 0
+    years: list[tuple[int, str]] = []
+    for release in data.get("releases") or []:
+        date = str(release.get("date") or "")
+        if len(date) >= 4 and date[:4].isdigit():
+            years.append((int(date[:4]), str(release.get("status") or "")))
+    if not years:
+        return 0
+    official = [year for year, status in years if status == "Official"]
+    return min(official or [year for year, _ in years])
+
+
 def lb_similar_artists(artist_mbid: str, limit: int = 25) -> list[str]:
     """ListenBrainz artist similarity — keyless, keyed on the MBID."""
     if not artist_mbid:

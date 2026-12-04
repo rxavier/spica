@@ -8,9 +8,9 @@ The job is resumable: it recomputes what is still missing when it starts, so a
 restart continues rather than redoing the work.
 
 Kinds: refresh (re-index, rewrite the pools), genre_tags (Last.fm tags for artists
-with no label), musicbrainz (genres per artist), popularity (ListenBrainz, then
-Last.fm, play counts), loudness (measure tracks whose files carry no ReplayGain
-tag), and analysis (the optional audio backfill). While idle, one tick every
+with no label), musicbrainz (genres per artist and first-release years per
+recording), popularity (ListenBrainz, then Last.fm, play counts), and analysis
+(the AcousticBrainz feature backfill). While idle, one tick every
 REFRESH_CHECK_S notices a changed library and queues the follow-ups the new gaps
 call for.
 """
@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import bootstrap
 from . import genres as genre_lib
-from . import config, enrich, genres, jobs, loudness, navidrome, pool, queue, subsonic
+from . import config, enrich, features, genres, jobs, navidrome, pool, queue, subsonic
 from .queries import enrichment as enrich_queries
 from .queries import jobs as job_queries
 from .queries import labels as label_queries
@@ -213,7 +213,22 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
         jobs.progress(conn, job_id, i, total)
         if i % 20 == 0 or i == total:
             log(f"musicbrainz {i}/{total} ({found} with genres)")
-    return {"artists": total, "found": found}
+    # The ranker's year input: one recording lookup each, cached on the track and
+    # preserved across index rebuilds.
+    years = track_queries.tracks_without_year(conn)
+    total_years = len(years)
+    found_years = 0
+    jobs.progress(conn, job_id, 0, total_years)
+    for i, row in enumerate(years, 1):
+        year = enrich.mb_recording_year(row["mbz_recording"])
+        if year:
+            track_queries.set_mbz_year(conn, row["id"], year)
+            found_years += 1
+        jobs.progress(conn, job_id, i, total_years)
+        if i % 20 == 0 or i == total_years:
+            log(f"musicbrainz years {i}/{total_years} ({found_years} found)")
+    return {"artists": total, "found": found, "years": total_years,
+            "years_found": found_years}
 
 
 def run_similarity(conn, job_id: int, log=print) -> dict:
@@ -240,43 +255,34 @@ def run_similarity(conn, job_id: int, log=print) -> dict:
 
 # ------------------------------------------------------- audio analysis (optional)
 #
-# The models live in the child processes, one set each, created after the fork: an
-# ONNX session is not shared safely across processes, and loading it once per worker
-# rather than once per track is the difference between minutes and hours.
+# One extractor subprocess per track; the 18 Gaia chains and the ranker encoder
+# load once per worker process. A slice, not the whole backlog: the other
+# follow-ups should not wait behind a multi-hour backfill.
 
 _ANALYZER = None
+_STORE = None
 
 
-def _analysis_init(models_dir: str, threads: int) -> None:
-    global _ANALYZER
-    from .analysis import Analyzer
+def _analysis_init(binary: str, models_dir: str, ranker_dir: str,
+                   store_path: str) -> None:
+    global _ANALYZER, _STORE
+    from spica_analyzer.pipeline import Analyzer
 
-    _ANALYZER = Analyzer(Path(models_dir), threads=threads)
-
-
-def _fetch_audio(track_id: str, target: Path) -> Path:
-    """The bytes to analyse: the original by default, a small transcode if asked."""
-    if config.ANALYSIS_TRANSCODE:
-        return subsonic.download_transcoded(track_id, target, bitrate=config.ANALYSIS_BITRATE)
-    return subsonic.download(track_id, target)
+    _ANALYZER = Analyzer.build(binary=binary, models_dir=models_dir,
+                               ranker_dir=ranker_dir)
+    _STORE = features.connect(store_path)
 
 
-def _fetch_and_analyze(analyzer, track_id: str) -> dict:
-    """Fetch one track's audio into a temp file and hand it to the analyser."""
+def _analyze_one(analyzer, store, track_id: str, year: int):
     with tempfile.TemporaryDirectory() as tmp:
         path = Path(tmp) / "track"
-        _fetch_audio(track_id, path)
-        return analyzer.analyze(path)
+        subsonic.download(track_id, path)
+        return analyzer.analyze(store, {"id": track_id, "year": year}, path)
 
 
-def _analysis_task(track_id: str, artist: str) -> tuple[str, str, dict]:
-    """One track in a worker process: fetch the audio, analyse it, hand it back."""
-    return track_id, artist, _fetch_and_analyze(_ANALYZER, track_id)
-
-
-def _measure_task(track_id: str, url: str) -> tuple[str, tuple]:
-    """One loudness measurement, in a pool thread or the worker's own loop."""
-    return track_id, loudness.measure(url)
+def _analysis_task(track_id: str, year: int):
+    """One track in a worker process: fetch the audio, analyse it, store it."""
+    return track_id, _analyze_one(_ANALYZER, _STORE, track_id, year)
 
 
 def _run_tasks(tasks, submit, on_result, on_error, workers, conn, job_id, total,
@@ -313,170 +319,79 @@ def _run_tasks(tasks, submit, on_result, on_error, workers, conn, job_id, total,
 
 
 def run_analysis(conn, job_id: int, log=print) -> dict:
-    """Analyse a slice of the library: embeddings, styles, moods, tempo, key, loudness.
+    """Analyse a slice: extract, classify, store features and the 256-d embedding.
 
-    A slice, not the whole backlog. This job can run for hours and the other
-    follow-ups should not wait behind it: `main` requeues the leftover slice after
-    this one finishes, and because a claim takes the oldest queued job, a backfill
-    interleaves with popularity and MusicBrainz instead of starving them.
+    A slice, not the whole backlog: the job can run for hours, and the other
+    follow-ups should get a turn. `main` requeues the leftover slice, so a backfill
+    interleaves with the cheap jobs instead of starving them.
+
+    The children write their own rows; the parent re-embeds anything whose vector
+    is stale (a new model or a changed year) once the slice is done.
     """
-    from . import analysis
-
     if not config.ANALYSIS:
         return {"tracks": 0, "note": "audio analysis is off (set SPICA_ANALYSIS=1)"}
-    if not analysis.installed():
-        return {"tracks": 0,
-                "note": "this image was built without the analysis extra; use the -analysis image"}
-    store = analysis.connect(create=True)
-    if store is None:
-        return {"tracks": 0, "note": "could not open the analysis store"}
-    try:
-        analysis.ensure_models(config.ANALYSIS_MODELS_DIR, log=log)
 
-        rows = analysis.todo(conn, store, config.ANALYSIS_SLICE)
+    from spica_analyzer import extractor as extractor_module
+    from spica_analyzer.pipeline import Analyzer, embed_pending
+    from . import ranker as ranker_module
+
+    binary = extractor_module.fetch(config.EXTRACTOR_DIR, log=log)
+    models = extractor_module.fetch_models(config.GAIA_MODELS_DIR, log=log)
+    ranker_module.fetch(config.RANKER_DIR, log=log)
+    ranker = ranker_module.Ranker.load(config.RANKER_DIR)
+    model = ranker_module.model_id(config.RANKER_DIR)
+
+    store = features.connect(create=True)
+    if store is None:
+        return {"tracks": 0, "note": "could not open the feature store"}
+    try:
+        rows = features.todo(conn, store, limit=config.ANALYSIS_SLICE)
         total = len(rows)
         jobs.progress(conn, job_id, 0, total)
-        if not total:
-            written = analysis.refresh_artists(conn, store)
-            return {"tracks": 0, "artists": written, "note": "every track is analyzed"}
-
-        tasks = [(row["id"], row["album_artist"] or row["artist"] or "") for row in rows]
-        workers = max(1, config.ANALYSIS_WORKERS)
         done = failed = 0
         errors: list[str] = []
         started = time.time()
 
-        def take(track_id: str, artist: str, features: dict) -> None:
+        def on_result(_args, _value) -> None:
             nonlocal done
-            analysis.save(store, track_id, navidrome.name_key(artist), features)
             done += 1
-
-        def on_result(_args, value) -> None:
-            track_id, artist, features = value
-            take(track_id, artist, features)
 
         def on_error(args, exc) -> None:
             nonlocal failed
-            track_id, artist = args
             failed += 1
             errors.append(str(exc))
-            log(f"analysis: {artist or track_id}: {exc}")
+            log(f"analysis: {args[0]}: {exc}")
 
-        if workers > 1 and "fork" in multiprocessing.get_all_start_methods():
-            _run_tasks(
-                tasks, _analysis_task, on_result, on_error, workers, conn, job_id, total,
-                process_pool=True,
-                initializer=_analysis_init,
-                initargs=(str(config.ANALYSIS_MODELS_DIR),
-                          max(1, config.ANALYSIS_THREADS)),
-            )
-        else:
-            from .analysis import Analyzer
-
-            analyzer = Analyzer(
-                config.ANALYSIS_MODELS_DIR, threads=max(1, config.ANALYSIS_THREADS)
-            )
-            _run_tasks(
-                tasks,
-                lambda track_id, artist: (
-                    track_id, artist, _fetch_and_analyze(analyzer, track_id)
-                ),
-                on_result, on_error, 1, conn, job_id, total,
-            )
-
-        if done:
-            analysis.refresh_artists(conn, store)
-        if total and not done:
-            # The per-track errors are in the log; the first one in the summary is what
-            # makes "the whole slice failed" diagnosable from the admin page.
-            detail = errors[0] if errors else "no track could be analyzed"
-            raise RuntimeError(f"no track could be analyzed ({failed} failed): {detail}")
-        return {"tracks": done, "failed": failed, "remaining": analysis.backlog(conn, store),
-                "seconds": int(time.time() - started)}
-    finally:
-        store.close()
-
-
-def run_loudness(conn, job_id: int, log=print) -> dict:
-    """Measure a slice of the tracks whose files carry no ReplayGain tag.
-
-    A slice, for the same reason as analysis: the first backfill is hours of CPU
-    and the other follow-ups should get a turn instead of waiting behind it. A
-    measurement is kept in its own store so a rebuild of the index does not wipe
-    it, and an attempted track is not tried again — a file that cannot be decoded
-    should not make every run start over.
-    """
-    if not config.LOUDNESS:
-        return {"tracks": 0, "note": "loudness is off (set SPICA_LOUDNESS=1)"}
-    if not config.LOUDNESS_MEASURE:
-        return {"tracks": 0,
-                "note": "measurement is off (SPICA_LOUDNESS_MEASURE=0); using tags only"}
-    if not loudness.measure_available():
-        return {"tracks": 0,
-                "note": "this worker image has no ffmpeg; run the -worker image"}
-
-    store = loudness.connect(create=True)
-    if store is None:
-        return {"tracks": 0, "note": "could not open the loudness store"}
-    try:
-        rows = loudness.pending(conn, config.LOUDNESS_SLICE)
-        total = len(rows)
-        jobs.progress(conn, job_id, 0, total)
-        if not total:
-            return {"tracks": 0, "note": "every playable track already has a level"}
-
-        # Mint the URLs here, on one thread, so the salted token is not built by
-        # several ffmpeg workers at once.
-        tasks = [(row["id"], subsonic.stream_url(row["id"])) for row in rows]
-        workers = max(1, config.LOUDNESS_WORKERS)
-        done = failed = 0
-        errors: list[str] = []
-        started = time.time()
-
-        def take(track_id: str, result: tuple) -> None:
-            nonlocal done
-            lufs, peak = result
-            loudness.save(store, track_id, lufs, peak)
-            done += 1
-
-        def fail(track_id: str, exc: Exception) -> None:
-            nonlocal failed
-            failed += 1
-            errors.append(str(exc))
-            loudness.save(store, track_id, None, None, str(exc))
-            log(f"loudness: {track_id}: {exc}")
-
-        def on_result(_args, value) -> None:
-            track_id, result = value
-            take(track_id, result)
-
-        def on_error(args, exc) -> None:
-            fail(args[0], exc)
-
-        _run_tasks(
-            tasks, _measure_task, on_result, on_error, workers, conn, job_id, total
-        )
-
-        if total and not done:
-            # The per-track errors are in the log; the first one in the summary is what
-            # makes "the whole slice failed" diagnosable from the admin page.
-            detail = errors[0] if errors else "no track could be measured"
-            raise RuntimeError(f"no track could be measured ({failed} failed): {detail}")
-        remaining = loudness.backlog(conn)
-        if done and not remaining:
-            # The pool is written once, at rebuild time. Now that the last untagged
-            # tracks have a level, rewrite it so the fallback rotation is levelled too.
-            try:
-                stations = config.load_stations()
-                counts = pool.write_pools(conn, stations, log=log)
-                pool.resume_after_last_played(
-                    stations, lambda st: (queue.recent(st, 1) or [{}])[-1], log=log
+        if total:
+            tasks = [(row["id"], int(row["mbz_year"] or 0) or int(row["year"] or 0))
+                     for row in rows]
+            workers = max(1, config.ANALYSIS_WORKERS)
+            if workers > 1 and "fork" in multiprocessing.get_all_start_methods():
+                _run_tasks(
+                    tasks, _analysis_task, on_result, on_error, workers, conn,
+                    job_id, total, process_pool=True,
+                    initializer=_analysis_init,
+                    initargs=(str(binary), str(models), str(config.RANKER_DIR),
+                              str(features.store_path())),
                 )
-                log(f"loudness: pools rewritten {counts}")
-            except Exception as exc:  # a pool rewrite must not fail the measurement
-                log(f"loudness: pools not rewritten: {exc}")
-        return {"tracks": done, "failed": failed, "remaining": remaining,
-                "seconds": int(time.time() - started)}
+            else:
+                analyzer = Analyzer.build(binary=binary, models_dir=models,
+                                          ranker_dir=config.RANKER_DIR)
+                for i, (track_id, year) in enumerate(tasks, 1):
+                    try:
+                        on_result((track_id, year),
+                                  (track_id, _analyze_one(analyzer, store, track_id, year)))
+                    except Exception as exc:
+                        on_error((track_id, year), exc)
+                    jobs.progress(conn, job_id, i, total)
+
+        embedded = embed_pending(store, ranker, model)
+        remaining = len(features.todo(conn, store))
+        if total and not done:
+            detail = errors[0] if errors else "no track could be analysed"
+            raise RuntimeError(f"no track could be analysed ({failed} failed): {detail}")
+        return {"tracks": done, "failed": failed, "embedded": embedded,
+                "remaining": remaining, "seconds": int(time.time() - started)}
     finally:
         store.close()
 
@@ -504,24 +419,18 @@ def _due(conn, kind: str, enabled: bool, backlog) -> bool:
 
 
 def _analysis_due(conn) -> bool:
-    """The optional audio backfill has work and nothing is pending for it."""
-    from . import analysis
-
+    """The feature backfill has work and nothing is pending for it."""
     def backlog() -> int:
-        store = analysis.connect(readonly=True)
+        store = features.connect(readonly=True)
+        if store is None:
+            # No store yet: a library with playable tracks is the backlog.
+            return track_queries.library_size(conn)
         try:
-            return analysis.backlog(conn, store)
+            return len(features.todo(conn, store))
         finally:
-            if store is not None:
-                store.close()
+            store.close()
 
-    return _due(conn, "analysis", analysis.worker_enabled(), backlog)
-
-
-def _loudness_due(conn) -> bool:
-    """There are untagged tracks to measure and a worker that can measure them."""
-    enabled = config.LOUDNESS and config.LOUDNESS_MEASURE and loudness.measure_available()
-    return _due(conn, "loudness", enabled, lambda: loudness.backlog(conn))
+    return _due(conn, "analysis", config.ANALYSIS, backlog)
 
 
 def missing_similarity(conn) -> int:
@@ -546,7 +455,9 @@ def stale_reason(conn) -> str:
     return ""
 
 
-HANDLERS = {"genre_tags": run_genre_tags, "refresh": run_refresh, "popularity": run_popularity, "musicbrainz": run_musicbrainz, "similarity": run_similarity, "analysis": run_analysis, "loudness": run_loudness}
+HANDLERS = {"genre_tags": run_genre_tags, "refresh": run_refresh,
+            "popularity": run_popularity, "musicbrainz": run_musicbrainz,
+            "similarity": run_similarity, "analysis": run_analysis}
 # Refuse to start when a queued kind has no handler, rather than failing with a
 # KeyError after the job has waited its turn.
 if set(HANDLERS) != set(jobs.KINDS):
@@ -600,9 +511,6 @@ def queue_followups(conn: sqlite3.Connection, seen: dict[str, int]) -> bool:
         print("audio analysis backlog — queueing", flush=True)
         jobs.create(conn, "analysis")
         return True
-    if _loudness_due(conn):
-        print("loudness backlog — queueing", flush=True)
-        jobs.create(conn, "loudness")
         return True
     return False
 

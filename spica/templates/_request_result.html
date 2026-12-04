@@ -1,6 +1,0 @@
-<div class="notice">
-  {{ message }}
-</div>
-{# The list beside the form is not polled — a request is somebody's own action, not
-   a tick — so the answer carries the fresh list with it. #}
-<div id="reqs" hx-swap-oob="innerHTML">{% include "_request_list.html" %}</div>

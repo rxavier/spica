@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import asyncio
 
-from .. import analysis
 from .. import config
 from .. import jobs
-from .. import loudness
 from .. import navidrome
 from .. import pool
 from .. import store
@@ -66,35 +64,11 @@ def _library_context() -> dict:
         scan, library_tracks = "", None
         library_error = f"Navidrome did not answer: {exc}"
     coverage = coverage_context(conn)
-    analysis_coverage = coverage.get("analysis")
-    analysis_stations = (analysis_coverage or {}).get("stations") or {}
-    analysis_on = analysis.enabled()
-    mode = config.dj_mode()
-    llm = config.llm_settings()
-    has_model = bool(llm["base"] and llm["key"])
-    dj = []
-    for st in config.load_stations():
-        a = analysis_stations.get(st.id) or {}
-        pct = a.get("percent")
-        if mode == "off":
-            use, note = "Off", "station plays its own rotation"
-        elif not has_model:
-            use, note = "Off", "no model configured"
-        elif mode == "artist":
-            use, note = "Artists", "no audio analysis needed"
-        elif pct is not None and pct >= 90:
-            use, note = "Tracks", "analysis ready"
-        else:
-            use, note = "Artists", f"falls back while analysis is {pct or 0}%"
-        dj.append({"station": st, "use": use, "note": note, "analysis": a})
     return {
         "coverage": coverage,
-        "analysis_enabled": analysis_on,
+        "coverage_floor": int(config.ANALYSIS_COVERAGE_FLOOR * 100),
+        "analysis_enabled": config.ANALYSIS,
         "providers": config.provider_settings(),
-        "dj": dj,
-        "dj_mode": mode,
-        "mode_label": config.DJ_MODE_LABELS.get(mode, mode),
-        "has_model": has_model,
         "jobs": jobs.recent(conn, 10),
         "index_tracks": track_queries.library_size(conn),
         "library_tracks": library_tracks,

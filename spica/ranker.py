@@ -23,7 +23,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
 import struct
+import urllib.request
 from pathlib import Path
 
 import numpy as np
@@ -128,6 +131,27 @@ def _self_attention(x: np.ndarray, mask: np.ndarray, prefix: str,
                     weights[prefix + ".norm2.bias"])
     ff = _gelu(_linear(ff, weights, prefix + ".linear1"))
     return x + _linear(ff, weights, prefix + ".linear2")
+
+
+WEIGHTS_BASE = "https://huggingface.co/rxavier/spica-ranker/resolve/main/"
+WEIGHTS_FILES = ("config.json", "model.safetensors")
+
+
+def fetch(directory: str | Path, log=print) -> Path:
+    """Download the published checkpoint into ``directory`` on first use."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    for name in WEIGHTS_FILES:
+        target = directory / name
+        if target.exists():
+            continue
+        log(f"ranker: downloading {name}")
+        part = target.with_name(target.name + ".part")
+        with urllib.request.urlopen(WEIGHTS_BASE + name, timeout=300) as source, \
+                open(part, "wb") as sink:
+            shutil.copyfileobj(source, sink)
+        os.replace(part, target)
+    return directory
 
 
 def model_id(directory: str | Path) -> str:
@@ -286,5 +310,5 @@ class Ranker:
         return out
 
 
-__all__ = ["Ranker", "RankerError", "MissingWeights", "NoContext", "load_safetensors",
-           "model_id"]
+__all__ = ["Ranker", "RankerError", "MissingWeights", "NoContext", "fetch",
+           "load_safetensors", "model_id"]

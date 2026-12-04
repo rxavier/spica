@@ -5,8 +5,10 @@ Ordering rules that matter and that an LLM should never be asked to do:
   * stable *between* rebuilds, because a rewrite restarts the playlist at its head
     and anything shuffling underneath a listener would be worse than variety,
   * no two tracks from one album adjacent,
-  * no artist repeat inside ARTIST_WINDOW tracks,
-  * how the set leans is the picker's prompt context, not a filter: the order itself is neutral.
+  * no artist repeat inside ARTIST_WINDOW tracks.
+
+The rotation is the mixer's fallback, not the picker: it only matters when a
+station has no pick queued, so it is a neutral shuffle under the spacing rules.
 """
 
 from __future__ import annotations
@@ -16,62 +18,19 @@ import secrets
 import sqlite3
 import time
 
-from . import config, loudness, navidrome, queue, subsonic
+from . import config, features, gain, navidrome, queue, subsonic
 from .atomic import atomic_write
-from .queries import enrichment as enrich_queries
 from .queries import tracks as track_queries
 
 ARTIST_WINDOW = 12
 
 
-def _popularity_stats(conn: sqlite3.Connection) -> dict[str, tuple[int, str]]:
-    """Every stored play count, by track id. One read for the whole pool write."""
-    return {
-        r["track_id"]: (int(r["playcount"] or 0), r["source"] or "")
-        for r in enrich_queries.popularity(conn)
-    }
-
-
-def _popularity_percentiles(conn: sqlite3.Connection, rows: list[sqlite3.Row],
-                            stats: dict[str, tuple[int, str]] | None = None) -> dict[str, float]:
-    """Each track's standing among that artist's own tracks, 0 = least known.
-
-    Absolute counts only measure how big the artist is, which the genre filter already
-    settled; the question here is which of their songs people actually know. Ranks are
-    computed inside one provider, because Last.fm and ListenBrainz counts are not on
-    the same scale.
-    """
-    stats = stats if stats is not None else _popularity_stats(conn)
-    by_group: dict[tuple[str, str], list[tuple[int, str]]] = {}
-    for row in rows:
-        hit = stats.get(row["id"])
-        if not hit:
-            continue
-        by_group.setdefault((row["album_artist"] or row["artist"] or "", hit[1]), []).append((hit[0], row["id"]))
-    out: dict[str, float] = {}
-    for songs in by_group.values():
-        if len(songs) < 2:
-            continue
-        songs.sort()
-        span = len(songs) - 1
-        for rank, (_, tid) in enumerate(songs):
-            out[tid] = rank / span
-    return out
-
-
-def _score(station: config.Station, row: sqlite3.Row, salt: int, percentile: dict[str, float]) -> float:
+def _score(station: config.Station, row: sqlite3.Row, salt: int) -> float:
     h = hashlib.blake2b(f"{station.id}|{salt}|{row['id']}".encode(), digest_size=8).hexdigest()
-    base = int(h, 16) / 2**64
-    if not station.deep_bias:
-        return base
-    p = percentile.get(row["id"], 0.5)  # no data means no opinion
-    # The list plays from the lowest score up, so "deep" has to hand the popular
-    # tracks the high scores and let them come round later.
-    lean = p if station.deep_bias > 0 else (1.0 - p)
-    return base * 0.45 + lean * 0.55
+    return int(h, 16) / 2**64
 
 
-def order(station: config.Station, rows: list[sqlite3.Row], percentile: dict[str, float] | None = None,
+def order(station: config.Station, rows: list[sqlite3.Row],
           salt: int | None = None, seed_artists: list[str] | None = None,
           seed_album: str = "") -> list[sqlite3.Row]:
     """A fresh random order for every rebuild.
@@ -81,7 +40,7 @@ def order(station: config.Station, rows: list[sqlite3.Row], percentile: dict[str
     few tracks at the top again. The file on disk is the record of what was chosen.
     """
     salt = secrets.randbits(64) if salt is None else salt
-    scored = sorted(rows, key=lambda r: _score(station, r, salt, percentile or {}))
+    scored = sorted(rows, key=lambda r: _score(station, r, salt))
     out: list[sqlite3.Row] = []
     # Seed the spacing rules with what actually aired, so a rebuilt rotation does
     # not open on the artist or album that just finished.
@@ -235,9 +194,15 @@ def _recent_context(conn: sqlite3.Connection, station: config.Station) -> tuple[
 
 def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=print) -> dict[str, int]:
     counts: dict[str, int] = {}
-    # These are global tables, not per-station: read them once for the whole write.
-    measured = loudness.all_measured()
-    stats = _popularity_stats(conn)
+    # The feature store is global, not per-station: one read for the whole write.
+    store = features.connect(readonly=True)
+    gains: dict[str, float | None] = {}
+    try:
+        if store is not None:
+            gains = features.replay_gains(store)
+    finally:
+        if store is not None:
+            store.close()
     for st in stations:
         rows = navidrome.rows_for_station(conn, st)
         avoid, recent_artists, last_album = _recent_context(conn, st)
@@ -247,17 +212,14 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
             # tracks while at least half of it is left.
             if len(kept) >= max(1, len(rows) // 2):
                 rows = kept
-        ordered = order(
-            st, rows, _popularity_percentiles(conn, rows, stats),
-            seed_artists=recent_artists, seed_album=last_album,
-        )
+        ordered = order(st, rows, seed_artists=recent_artists, seed_album=last_album)
         st.pool_file.parent.mkdir(parents=True, exist_ok=True)
         body_lines: list[str] = []
         seen: set[str] = set()
         for r in ordered:
             # The gain rides on the line as Liquidsoap's liq_amplify annotation, so
             # the fallback rotation is levelled exactly like a picker pick.
-            uri = loudness.annotate(r["uri"], loudness.for_row(r, measured.get(r["id"])))
+            uri = gain.annotate(r["uri"], gains.get(r["id"]))
             if r["id"] in seen:  # the same track reached twice
                 continue
             seen.add(r["id"])

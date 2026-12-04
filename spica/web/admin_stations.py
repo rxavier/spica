@@ -142,10 +142,28 @@ def _rename_station(raw: list[dict], station_id: str, new_id: str):
     return raw, wanted_id, note, ""
 
 
+def _pick_mode(value: str) -> str:
+    return value if value in ("topk", "argmax") else "topk"
+
+
+def _pick_k(value: str) -> int:
+    number = _int_or_none(value)
+    return number if number is not None and 1 <= number <= 500 else 32
+
+
+def _pick_temperature(value: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(5.0, max(0.05, number))
+
+
 def _apply_form(item: dict, station_id: str, *, name: str, description: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
-                popularity: str, year_from: str, year_to: str,
+                pick_mode: str, pick_k: str, pick_temperature: str,
+                year_from: str, year_to: str,
                 stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when its stream set changed."""
     # Checkboxes: whatever arrived, in the canonical order, and never nothing.
@@ -160,7 +178,9 @@ def _apply_form(item: dict, station_id: str, *, name: str, description: str,
             "exclude_genres": known_labels(exclude_genres),
             "include_artists": [a.strip() for a in include_artists if a.strip()],
             "exclude_artists": [a.strip() for a in exclude_artists if a.strip()],
-            "popularity": popularity if popularity in ("deep", "balanced", "hits") else "balanced",
+            "pick_mode": _pick_mode(pick_mode),
+            "pick_k": _pick_k(pick_k),
+            "pick_temperature": _pick_temperature(pick_temperature),
             "year_from": _int_or_none(year_from),
             "year_to": _int_or_none(year_to),
         }
@@ -182,7 +202,9 @@ async def admin_station_save(
     exclude_genres: list[str] = Form(default=[]),
     include_artists: list[str] = Form(default=[]),
     exclude_artists: list[str] = Form(default=[]),
-    popularity: str = Form("balanced"),
+    pick_mode: str = Form("topk"),
+    pick_k: str = Form("32"),
+    pick_temperature: str = Form("1.0"),
     year_from: str = Form(""),
     year_to: str = Form(""),
     new_id: str = Form(""),
@@ -201,7 +223,8 @@ async def admin_station_save(
                 item, station_id,
                 name=name, description=description, genres=genres,
                 exclude_genres=exclude_genres, include_artists=include_artists,
-                exclude_artists=exclude_artists, popularity=popularity,
+                exclude_artists=exclude_artists, pick_mode=pick_mode,
+                pick_k=pick_k, pick_temperature=pick_temperature,
                 year_from=year_from, year_to=year_to, stream_codec=stream_codec,
             )
             break
@@ -254,7 +277,9 @@ async def admin_station_create(
             "exclude_genres": [],
             "include_artists": [],
             "exclude_artists": [],
-            "popularity": "balanced",
+            "pick_mode": "topk",
+            "pick_k": 32,
+            "pick_temperature": 1.0,
             "year_from": None,
             "year_to": None,
         }

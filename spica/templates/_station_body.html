@@ -50,7 +50,6 @@
 
   <nav class="tabs" data-tabs>
     <button class="tab is-on" type="button" data-pane="history">Ledger</button>
-    <button class="tab" type="button" data-pane="requests">Requests</button>
   </nav>
 
   <div class="panes">
@@ -62,11 +61,5 @@
       </div>
     </section>
 
-    {# The form lives outside #reqs on purpose: #reqs is replaced whenever the list
-       is refreshed, and anything being typed inside it would go with it. #}
-    <section class="pane" id="pane-requests" data-src="/s/{{ station.id }}/requests" data-target="reqs" hidden>
-      {% include "_request_form.html" %}
-      <div id="reqs">{% include "_request_list.html" %}</div>
-    </section>
   </div>
 </div>

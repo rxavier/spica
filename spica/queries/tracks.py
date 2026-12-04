@@ -39,6 +39,21 @@ def tracks_by_ids(
     return conn.execute(f"SELECT {columns} FROM tracks WHERE {where}", args).fetchall()
 
 
+def set_mbz_year(conn: sqlite3.Connection, track_id: str, year: int) -> None:
+    with conn:
+        conn.execute("UPDATE tracks SET mbz_year = ? WHERE id = ?",
+                     (int(year), track_id))
+
+
+def tracks_without_year(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Tracks with a recording MBID but no first-release year yet."""
+    return conn.execute(
+        "SELECT id, mbz_recording FROM tracks"
+        f" WHERE {db.PLAYABLE} AND mbz_recording != ''"
+        " AND (mbz_year IS NULL OR mbz_year = 0)"
+        " ORDER BY fetched_at DESC, id").fetchall()
+
+
 def playable_ids(conn: sqlite3.Connection) -> set[str]:
     """Ids of tracks a station can actually fetch."""
     return {row["id"] for row in conn.execute(f"SELECT id FROM tracks WHERE {db.PLAYABLE}")}
@@ -47,8 +62,8 @@ def playable_ids(conn: sqlite3.Connection) -> set[str]:
 def playable_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Every fetchable track, newest first, for the analysis work list."""
     return conn.execute(
-        "SELECT id, artist, album_artist, uri, fetched_at, duration FROM tracks"
-        f" WHERE {db.PLAYABLE} ORDER BY fetched_at DESC, id").fetchall()
+        "SELECT id, artist, album_artist, uri, fetched_at, duration, year, mbz_year"
+        f" FROM tracks WHERE {db.PLAYABLE} ORDER BY fetched_at DESC, id").fetchall()
 
 
 def library_size(conn: sqlite3.Connection, *, playable: bool = True) -> int:

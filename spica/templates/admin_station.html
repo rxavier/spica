@@ -27,7 +27,7 @@
     </div>
   </div>
   <div class="field">
-    <label for="description">brief for the DJ — this is where taste lives</label>
+    <label for="description">station description</label>
     <textarea id="description" name="description">{{ item.description or "" }}</textarea>
   </div>
   <p class="hint">A track plays if it matches <strong>either</strong> list — a genre it carries
@@ -104,12 +104,19 @@
       </div>
     </div>
     <div class="field">
-      <label for="popularity">selection</label>
-      <select id="popularity" name="popularity">
-        <option value="deep" {% if item.popularity == 'deep' %}selected{% endif %}>album tracks, less known</option>
-        <option value="balanced" {% if item.popularity in (none, '', 'balanced') %}selected{% endif %}>balanced</option>
-        <option value="hits" {% if item.popularity == 'hits' %}selected{% endif %}>the familiar ones</option>
+      <label for="pick_mode">pick</label>
+      <select id="pick_mode" name="pick_mode">
+        <option value="topk" {% if item.pick_mode in (none, '', 'topk') %}selected{% endif %}>sample the top k</option>
+        <option value="argmax" {% if item.pick_mode == 'argmax' %}selected{% endif %}>always the best</option>
       </select>
+    </div>
+    <div class="field">
+      <label for="pick_k">top k</label>
+      <input type="number" id="pick_k" name="pick_k" min="1" max="500" value="{{ item.pick_k or 32 }}">
+    </div>
+    <div class="field">
+      <label for="pick_temperature">variety</label>
+      <input type="number" id="pick_temperature" name="pick_temperature" min="0.05" max="5" step="0.05" value="{{ item.pick_temperature or 1.0 }}">
     </div>
     <div class="field">
       <label for="year_from">year from</label>

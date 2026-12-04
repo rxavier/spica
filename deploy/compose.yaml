@@ -89,9 +89,8 @@ services:
         condition: service_completed_successfully
 
   worker:
-    # The -worker image is the lean one plus ffmpeg, for the loudness measurement
-    # job. For SPICA_ANALYSIS=1 use compose.analysis.yaml: the worker then runs the
-    # -analysis image, which also carries onnxruntime and essentia (and ffmpeg).
+    # The -worker image carries the analyzer (AGPL, see spica_analyzer/NOTICE).
+    # The picker image stays MIT and does not include it.
     image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.15.7}-worker
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
@@ -109,6 +108,6 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    # Idle, the worker needs almost nothing. Audio analysis (SPICA_ANALYSIS=1) adds
-    # ~0.5-0.7 GB per analysis process, two by default.
+    # Idle, the worker needs almost nothing. One analysis process loads the 18 Gaia
+    # chains (~90 MB); two by default, plus one extractor subprocess at a time each.
     mem_limit: 2g

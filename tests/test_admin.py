@@ -101,7 +101,6 @@ def test_logging_out_closes_the_door(console):
         "/admin/library",
         "/admin/genres",
         "/admin/settings",
-        "/admin/prompt",
         "/admin/stations",
         "/admin/stations/alt",
     ],
@@ -121,16 +120,8 @@ def test_the_coverage_endpoint_answers(console):
     assert {"genres", "popularity", "similarity"} <= set(response.json())
 
 
-def test_an_empty_requests_fragment_is_empty_on_purpose(console):
-    """A fragment with nothing to say answers 200 and no body; htmx leaves it alone."""
-    client, _, _ = console
-    login(client)
-    response = client.get("/s/alt/requests")
-    assert response.status_code == 200
-    assert response.text.strip() == "", "htmx swaps an empty fragment, not a placeholder"
 
-
-def test_the_ledger_groups_a_dj_set_and_labels_rotation(console):
+def test_the_ledger_is_one_row_per_airing(console):
     client, _, state = console
     history = state / "history" / "alt.jsonl"
     history.parent.mkdir(parents=True, exist_ok=True)
@@ -138,18 +129,15 @@ def test_the_ledger_groups_a_dj_set_and_labels_rotation(console):
         {"t": "2026-11-24T18:00:00Z", "id": "c", "title": "Rotation", "artist": "C",
          "source": "fallback_rotation", "why": ""},
         {"t": "2026-11-24T18:05:00Z", "id": "a", "title": "One", "artist": "A",
-         "source": "dj", "why": "One line"},
-        {"t": "2026-11-24T18:10:00Z", "id": "b", "title": "Two", "artist": "B",
-         "source": "dj", "why": "One line"},
+         "source": "dj", "why": "the ranker"},
     ]
     history.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
     page = client.get("/s/alt").text
-    assert "DJ set · 2 tracks" in page
-    assert "One line" in page
     assert "Rotation" in page
-    assert "DJ pick" in page
-    assert "on air · DJ pick" in page
+    assert "One" in page
+    assert "Pick" in page
+    assert "DJ set" not in page
 
 
 def test_an_unknown_station_is_404_not_a_traceback(console):
@@ -161,23 +149,6 @@ def test_an_unknown_station_is_404_not_a_traceback(console):
 # --- what the writes write -----------------------------------------------------
 
 
-def test_the_prompt_is_saved_to_the_config(console):
-    client, cfg, _ = console
-    login(client)
-    response = client.post("/admin/prompt", data={"text": "You are the night shift."})
-    assert response.status_code == 200
-    assert "night shift" in (cfg / "dj-persona.md").read_text(encoding="utf-8")
-    assert "night shift" in client.get("/admin/prompt").text
-
-
-def test_the_prompt_can_be_put_back(console):
-    client, cfg, _ = console
-    login(client)
-    client.post("/admin/prompt", data={"text": "You are the night shift."})
-    client.post("/admin/prompt/reset")
-    persona = cfg / "dj-persona.md"
-    # Resetting deletes the override, so the built-in persona is what plays.
-    assert not persona.exists() or "night shift" not in persona.read_text(encoding="utf-8")
 
 
 def test_a_new_station_lands_in_stations_json(console):
@@ -225,17 +196,6 @@ def test_deleting_a_station_removes_it_and_only_it(console):
     assert "all" in ids
 
 
-def test_a_listener_request_is_recorded(console):
-    client, _, state = console
-    response = client.post(
-        "/s/alt/request", data={"text": "something for the rain"}, follow_redirects=False
-    )
-    assert response.status_code == 200
-    assert "Pedido registrado" in response.text
-    requests_file = state / "history" / "requests" / "alt.jsonl"
-    assert requests_file.exists(), "the request has to land in the station's request log"
-    assert "something for the rain" in requests_file.read_text(encoding="utf-8")
-
 
 def _write_pick(state, station_id, **entry):
     path = state / "history" / f"{station_id}.picks.jsonl"
@@ -254,42 +214,28 @@ def test_admin_lands_on_stations(console):
     assert response.headers["location"] == "/admin/stations"
 
 
-def test_the_queue_has_station_tabs_a_date_and_the_whole_brief(console):
+def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     client, _, state = console
     login(client)
-    brief = "start-of-the-brief\n" + ("x" * 2500) + "\nend-of-the-brief"
-    _write_pick(state, "alt", prompt_context=brief, strategy="tracks", coverage=1.0,
-                candidate_artists=["A", "B"], tools=[])
+    _write_pick(state, "alt", strategy="topk", coverage=0.75, score=1.25,
+                candidates=40)
     page = client.get("/admin/queue?station=alt").text
     assert "?station=all" in page and "?station=alt" in page
     assert "2026-11-17" in page
-    assert "end-of-the-brief" in page
-    assert "Tracks" in page
-
-
-def test_a_long_brief_survives_the_pick_log(station):
-    queue.record_pick(station, "t1", "T", "A", "why",
-                      detail={"prompt_context": "x" * 3000 + "-END"})
-    assert ledger.recent_picks(station, 1)[-1]["prompt_context"].endswith("-END")
+    assert "topk" in page
+    assert "75.0% of the station was embedded" in page
+    assert "40 candidates" in page
 
 
 def test_the_library_names_each_job_and_the_current_offer(console):
     client, _, _ = console
     login(client)
     page = client.get("/admin/library").text
-    for phrase in ("How the DJ is picking", "What the DJ knows", "Fetch popularity",
+    for phrase in ("How the picker works", "What the picker knows", "Fetch popularity",
                    "Cache similar artists", "MusicBrainz", "Last.fm tags",
-                   "Audio analysis", "Measure loudness"):
+                   "Audio analysis"):
         assert phrase in page, phrase
 
-
-def test_the_persona_page_shows_the_assembled_prompt(console):
-    client, _, _ = console
-    login(client)
-    page = client.get("/admin/prompt").text
-    assert "DJ Persona" in page
-    assert "What the DJ is actually told" in page
-    assert "Choose a set, not a single record" in page
 
 
 def test_provider_settings_are_saved_and_cleared(console):
@@ -328,31 +274,6 @@ def test_enrich_reads_the_saved_lastfm_key(tmp_path, monkeypatch):
     assert "api_key=saved-key" in seen["url"]
 
 
-def test_the_dj_mode_is_saved_and_cleared_plans(console):
-    client, _, state = console
-    login(client)
-    response = client.post("/admin/settings/dj", data={"mode": "artist"})
-    assert response.status_code == 200
-    assert config.dj_mode() == "artist"
-    assert "Artist-led" in client.get("/admin/settings").text
-
-    response = client.post("/admin/settings/dj", data={"mode": "nonsense"})
-    assert response.status_code == 400
-
-
-def test_the_path_instructions_are_editable(console):
-    client, cfg, _ = console
-    login(client)
-    response = client.post("/admin/prompt/path",
-                           data={"kind": "artists", "text": "Custom artist instruction."})
-    assert response.status_code == 200
-    assert "Custom artist instruction." in (cfg / "dj-artists.md").read_text(encoding="utf-8")
-    page = client.get("/admin/prompt").text
-    assert "Custom artist instruction." in page
-
-    client.post("/admin/prompt/path",
-                data={"kind": "artists", "text": "ignored", "reset": "1"})
-    assert not (cfg / "dj-artists.md").exists()
 
 
 def _seed_artists(conn, count):
@@ -440,12 +361,3 @@ def test_an_unauthenticated_write_is_401_not_a_login_page(console):
     assert response.status_code == 401
 
 
-def test_the_llm_probe_says_what_is_missing():
-    import asyncio
-
-    from spica.web.admin_settings import _llm_probe
-
-    result = asyncio.run(_llm_probe({"base": "", "key": "x", "model": "", "headers": {}}))
-
-    assert result["ok"] is False
-    assert "No endpoint or key" in result["detail"]
