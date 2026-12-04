@@ -65,6 +65,7 @@ class Analyzer:
     def load(cls, *, extractor_dir, models_dir, ranker_dir, log=print) -> Analyzer:
         binary = extractor_module.fetch(extractor_dir, log=log)
         models = extractor_module.fetch_models(models_dir, log=log)
+        ranker_module.fetch(ranker_dir, log=log)
         return cls.build(binary=binary, models_dir=models, ranker_dir=ranker_dir)
 
     # ------------------------------------------------------------- analysis
