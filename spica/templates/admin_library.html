@@ -63,7 +63,7 @@
           <div class="bar"><span style="width: {{ coverage.similarity.percent }}%"></span></div>
           <div class="sub">{{ coverage.similarity.known }} of {{ coverage.similarity.total }} artists</div>
         </td>
-        <td class="sub">The shelf leaves out the nearest neighbours of what just played, and <code>similar</code> starts from this list. {% if not providers.lastfm_key %}<strong>No Last.fm key is set</strong>, so this stays empty.{% endif %}</td>
+        <td class="sub">Kept in the store for a future picker; the ranker does not read it. {% if not providers.lastfm_key %}<strong>No Last.fm key is set</strong>, so this stays empty.{% endif %}</td>
         <td class="sub">Last.fm's scored neighbours for every artist on the index.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
