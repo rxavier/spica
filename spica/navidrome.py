@@ -206,6 +206,7 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
                     name_key(album_artist),
                     tag_gain,
                     _tag_number(rg.get("trackPeak")),
+                    str(song.get("suffix") or ""),
                 )
             )
             native[track_id] = canon

@@ -62,8 +62,8 @@ def playable_ids(conn: sqlite3.Connection) -> set[str]:
 def playable_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Every fetchable track, newest first, for the analysis work list."""
     return conn.execute(
-        "SELECT id, artist, album_artist, uri, fetched_at, duration, year, mbz_year"
-        f" FROM tracks WHERE {db.PLAYABLE} ORDER BY fetched_at DESC, id").fetchall()
+        "SELECT id, artist, album_artist, uri, fetched_at, duration, year, mbz_year,"
+        f" suffix FROM tracks WHERE {db.PLAYABLE} ORDER BY fetched_at DESC, id").fetchall()
 
 
 def library_size(conn: sqlite3.Connection, *, playable: bool = True) -> int:

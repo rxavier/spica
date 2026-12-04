@@ -16,7 +16,7 @@ _READY: set[str] = set()
 TRACK_COLUMNS = (
     "id,uri,title,artist,album,album_id,track_no,year,genre,duration,fetched_at,"
     "mbz_album,mbz_recording,artist_id,album_artist,album_artist_id,"
-    "album_artist_key,replaygain_gain,replaygain_peak"
+    "album_artist_key,replaygain_gain,replaygain_peak,suffix"
 )
 
 
@@ -55,7 +55,8 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
             album_artist_id TEXT DEFAULT '',
             album_artist_key TEXT DEFAULT '',
             replaygain_gain REAL,
-            replaygain_peak REAL
+            replaygain_peak REAL,
+            suffix TEXT DEFAULT ''
         )
         """
     )
@@ -84,6 +85,10 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
     # year input. 0 means "not looked up yet"; a rebuild keeps what was fetched.
     if "mbz_year" not in columns:
         conn.execute("ALTER TABLE tracks ADD COLUMN mbz_year INTEGER DEFAULT 0")
+    # The file's format, for the analyzer's temp file: the Extractor guesses the
+    # demuxer by extension, and the Subsonic stream URL carries no filename.
+    if "suffix" not in columns:
+        conn.execute("ALTER TABLE tracks ADD COLUMN suffix TEXT DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre)")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_year ON tracks(year)")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist)")
@@ -168,7 +173,7 @@ def replace_tracks(conn: sqlite3.Connection, rows) -> None:
         "SELECT id, mbz_year FROM tracks WHERE mbz_year != 0")]
     conn.execute("DELETE FROM tracks")
     conn.executemany(
-        f"INSERT INTO tracks ({TRACK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        f"INSERT INTO tracks ({TRACK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         rows,
     )
     if years:

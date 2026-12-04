@@ -13,7 +13,6 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
 
 from . import air
 from . import bootstrap

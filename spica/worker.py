@@ -273,16 +273,18 @@ def _analysis_init(binary: str, models_dir: str, ranker_dir: str,
     _STORE = features.connect(store_path)
 
 
-def _analyze_one(analyzer, store, track_id: str, year: int):
+def _analyze_one(analyzer, store, track_id: str, year: int, suffix: str = ""):
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp) / "track"
+        # The Extractor guesses the demuxer by extension; the stream has no name.
+        name = f"track.{suffix}" if suffix else "track"
+        path = Path(tmp) / name
         subsonic.download(track_id, path)
         return analyzer.analyze(store, {"id": track_id, "year": year}, path)
 
 
-def _analysis_task(track_id: str, year: int):
+def _analysis_task(track_id: str, year: int, suffix: str):
     """One track in a worker process: fetch the audio, analyse it, store it."""
-    return track_id, _analyze_one(_ANALYZER, _STORE, track_id, year)
+    return track_id, _analyze_one(_ANALYZER, _STORE, track_id, year, suffix)
 
 
 def _run_tasks(tasks, submit, on_result, on_error, workers, conn, job_id, total,
@@ -363,8 +365,8 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
             log(f"analysis: {args[0]}: {exc}")
 
         if total:
-            tasks = [(row["id"], int(row["mbz_year"] or 0) or int(row["year"] or 0))
-                     for row in rows]
+            tasks = [(row["id"], int(row["mbz_year"] or 0) or int(row["year"] or 0),
+                      str(row["suffix"] or "")) for row in rows]
             workers = max(1, config.ANALYSIS_WORKERS)
             if workers > 1 and "fork" in multiprocessing.get_all_start_methods():
                 _run_tasks(
@@ -377,12 +379,13 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
             else:
                 analyzer = Analyzer.build(binary=binary, models_dir=models,
                                           ranker_dir=config.RANKER_DIR)
-                for i, (track_id, year) in enumerate(tasks, 1):
+                for i, (track_id, year, suffix) in enumerate(tasks, 1):
                     try:
-                        on_result((track_id, year),
-                                  (track_id, _analyze_one(analyzer, store, track_id, year)))
+                        on_result((track_id, year, suffix),
+                                  (track_id, _analyze_one(analyzer, store, track_id,
+                                                          year, suffix)))
                     except Exception as exc:
-                        on_error((track_id, year), exc)
+                        on_error((track_id, year, suffix), exc)
                     jobs.progress(conn, job_id, i, total)
 
         embedded = embed_pending(store, ranker, model)
