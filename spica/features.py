@@ -1,0 +1,227 @@
+"""The Essentia feature store: one row of features plus one 256-d embedding per track.
+
+Two stages write here and one reads:
+
+- the analysis pass fetches audio, runs the AcousticBrainz extractor and the Gaia
+  chain, and saves :class:`Feature` (all 527 low-level values, the 71 high-level
+  probabilities, the year);
+- the embedding pass runs :class:`spica.ranker.Ranker` over stored features and
+  saves the vector, keyed by the model id;
+- the picker loads the vectors and never touches the raw features.
+
+The feature version covers the extractor, the Gaia models and the flattening. The
+embedding model id covers the checkpoint and its preprocessing. Bumping either one
+invalidates exactly its stage: a new model re-embeds without decoding audio, a new
+extractor recomputes everything.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+from . import config, db
+from .queries import features as feature_queries
+from .queries import tracks as track_queries
+
+# The extractor's self-reported vintage, the beta1 Gaia models and the flattening.
+EXTRACTOR = "essentia 2.1-beta2 / music 1.0 / gaia beta1"
+FEATURE_VERSION = "ab-music-1.0/gaia-beta1/1"
+
+LOW = "low"
+HIGH = "high"
+
+
+class FeatureError(RuntimeError):
+    """The store and the extractor disagree about the feature contract."""
+
+
+@dataclass(frozen=True)
+class Feature:
+    """One track's extractor output, in the model's units."""
+
+    track_id: str
+    lowlevel: np.ndarray
+    highlevel: np.ndarray
+    year: int = 0
+    md5: str = ""
+    extractor: str = EXTRACTOR
+    version: str = FEATURE_VERSION
+    analyzed_at: int = 0
+
+
+@dataclass(frozen=True)
+class Embeddings:
+    """Every current embedding, in one array. Index by track id via ``rows``."""
+
+    ids: tuple[str, ...]
+    rows: dict[str, int] = field(default_factory=dict)
+    vectors: np.ndarray = field(default_factory=lambda: np.empty((0, 0), np.float16))
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+    def __contains__(self, track_id: str) -> bool:
+        return track_id in self.rows
+
+
+def store_path() -> Path:
+    return config.STATE_DIR / "analysis.db"
+
+
+def connect(path: str | Path | None = None, *, create: bool = False,
+            readonly: bool = False):
+    """The optional store: None when it does not exist and is not being created."""
+    return db.open_store(
+        path or store_path(), create=create, readonly=readonly,
+        timeout=10.0 if readonly else 30.0, ensure=feature_queries.ensure_schema)
+
+
+def _blob(values: np.ndarray, dtype) -> bytes:
+    return np.ascontiguousarray(values, dtype=dtype).tobytes()
+
+
+def _array(blob: bytes, dtype) -> np.ndarray:
+    return np.frombuffer(blob, dtype=dtype).copy()
+
+
+def _feature(row) -> Feature:
+    return Feature(
+        track_id=row["track_id"],
+        lowlevel=_array(row["lowlevel"], np.float32),
+        highlevel=_array(row["highlevel"], np.float32),
+        year=int(row["year"]),
+        md5=row["audio_md5"],
+        extractor=row["extractor"],
+        version=row["version"],
+        analyzed_at=int(row["analyzed_at"]),
+    )
+
+
+def dimensions(conn, kind: str = LOW) -> list[str]:
+    return feature_queries.dims(conn, kind)
+
+
+def register_dimensions(conn, low_names: list[str], high_names: list[str]) -> None:
+    """Record the extractor's scalar names once, in order.
+
+    A changed set is a different feature contract, not a migration: bump
+    ``FEATURE_VERSION`` and re-analyse rather than silently mixing columns.
+    """
+    for kind, names in ((LOW, low_names), (HIGH, high_names)):
+        if len(set(names)) != len(names):
+            raise FeatureError(f"duplicate {kind} dimensions")
+        existing = feature_queries.dims(conn, kind)
+        if existing and existing != list(names):
+            raise FeatureError(
+                f"{kind} dimensions changed; bump FEATURE_VERSION and re-analyse")
+        if not existing:
+            feature_queries.set_dims(conn, kind, list(names))
+
+
+def save(conn, feature: Feature) -> None:
+    low = np.asarray(feature.lowlevel, dtype=np.float32).reshape(-1)
+    high = np.asarray(feature.highlevel, dtype=np.float32).reshape(-1)
+    low_dims = feature_queries.dims(conn, LOW)
+    high_dims = feature_queries.dims(conn, HIGH)
+    if not low_dims or len(low) != len(low_dims):
+        raise FeatureError(
+            f"low-level vector has {len(low)} values, store expects {len(low_dims)}")
+    if not high_dims or len(high) != len(high_dims):
+        raise FeatureError(
+            f"high-level vector has {len(high)} values, store expects {len(high_dims)}")
+    feature_queries.insert_feature(conn, (
+        feature.track_id, feature.md5, feature.extractor, feature.version,
+        _blob(low, np.float32), _blob(high, np.float32), int(feature.year),
+        int(feature.analyzed_at or time.time()),
+    ))
+
+
+def get(conn, track_id: str) -> Feature | None:
+    row = feature_queries.feature_row(conn, track_id)
+    return _feature(row) if row else None
+
+
+def find_md5(conn, md5: str, version: str = FEATURE_VERSION) -> Feature | None:
+    """The first track with the same audio, to copy features without re-extracting."""
+    if not md5:
+        return None
+    row = feature_queries.row_for_md5(conn, md5, version)
+    return _feature(row) if row else None
+
+
+def ids(conn, version: str = FEATURE_VERSION) -> set[str]:
+    return feature_queries.feature_ids(conn, version)
+
+
+def rows(conn, version: str = FEATURE_VERSION) -> list:
+    return feature_queries.feature_rows(conn, version)
+
+
+def todo(index_conn, conn, *, limit: int | None = None,
+         version: str = FEATURE_VERSION) -> list:
+    """Playable tracks with no current features, newest first.
+
+    The analyzer reads the audio from the Subsonic API, so this returns index rows
+    (id, artist, album_artist, uri, fetched_at, duration); the caller fetches.
+    """
+    analysed = feature_queries.feature_ids(conn, version)
+    if limit == 0:
+        return []
+    out = []
+    for row in index_conn.execute(
+            "SELECT id, artist, album_artist, uri, fetched_at, duration FROM tracks"
+            f" WHERE {db.PLAYABLE} ORDER BY fetched_at DESC, id"):
+        if row["id"] in analysed:
+            continue
+        if limit is not None and len(out) >= limit:
+            break
+        out.append(row)
+    return out
+
+
+def save_embedding(conn, track_id: str, vector: np.ndarray, model: str,
+                   year: int = 0) -> None:
+    vec = np.asarray(vector, dtype=np.float16).reshape(-1)
+    if vec.size == 0:
+        raise FeatureError("empty embedding")
+    feature_queries.insert_embedding(conn, (
+        track_id, model, int(year), _blob(vec, np.float16), int(time.time())))
+
+
+def embeddings(conn, model: str) -> Embeddings:
+    """Every embedding for one model as a single (n, 256) float16 array."""
+    rows = feature_queries.embedding_rows(conn, model)
+    if not rows:
+        return Embeddings(ids=())
+    width = len(rows[0]["vector"]) // 2
+    vectors = np.empty((len(rows), width), dtype=np.float16)
+    ids: list[str] = []
+    index: dict[str, int] = {}
+    for i, row in enumerate(rows):
+        vec = _array(row["vector"], np.float16)
+        if vec.size != width:
+            raise FeatureError("embeddings disagree about their width")
+        vectors[i] = vec
+        ids.append(row["track_id"])
+        index[row["track_id"]] = i
+    return Embeddings(ids=tuple(ids), rows=index, vectors=vectors)
+
+
+def embedding_todo(conn, model: str, version: str = FEATURE_VERSION) -> list:
+    """Feature rows whose embedding is missing, from an old model or an old year."""
+    return feature_queries.embedding_todo(conn, model, version)
+
+
+def coverage(index_conn, conn) -> dict:
+    """Feature coverage over the playable library, intersected with the live index."""
+    playable = set(track_queries.playable_ids(index_conn))
+    known = playable & feature_queries.feature_ids(conn, FEATURE_VERSION)
+    return db.coverage(len(known), len(playable))
+
+
+def forget(conn, track_id: str) -> None:
+    feature_queries.delete_track(conn, track_id)

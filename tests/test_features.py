@@ -1,0 +1,129 @@
+"""The feature store: roundtrip, versioning, coverage, work lists and embeddings."""
+
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+from spica import features, navidrome
+from spica.features import Feature, FeatureError
+from tests.factories import insert_track
+
+LOW = [f"low.{i}" for i in range(4)]
+HIGH = [f"high.{i}" for i in range(3)]
+
+
+@pytest.fixture()
+def store(tmp_path):
+    conn = features.connect(tmp_path / "analysis.db", create=True)
+    features.register_dimensions(conn, LOW, HIGH)
+    yield conn
+    conn.close()
+
+
+def _index(tmp_path):
+    conn = navidrome.connect(tmp_path / "index.db")
+    insert_track(conn, id="a", uri="http://navidrome/a.flac", title="A",
+                 artist="Band", album_artist="Band", duration=200, fetched_at=10)
+    insert_track(conn, id="b", uri="", title="B", artist="Gone", duration=200,
+                 fetched_at=30)
+    insert_track(conn, id="c", uri="http://navidrome/c.flac", title="C",
+                 artist="Other", album_artist="Other", duration=180, fetched_at=20)
+    return conn
+
+
+def _feature(track_id="a", *, year=1998, md5="", version=features.FEATURE_VERSION):
+    return Feature(track_id=track_id,
+                   lowlevel=np.arange(4, dtype=np.float32) + 0.5,
+                   highlevel=np.array([0.1, 0.2, 0.3], dtype=np.float32),
+                   year=year, md5=md5, version=version)
+
+
+def test_feature_roundtrip(store):
+    features.save(store, _feature(md5="abc"))
+    got = features.get(store, "a")
+    assert got is not None
+    assert got.md5 == "abc" and got.year == 1998
+    assert np.array_equal(got.lowlevel, np.arange(4, dtype=np.float32) + 0.5)
+    assert np.array_equal(got.highlevel, np.array([0.1, 0.2, 0.3], dtype=np.float32))
+    assert features.get(store, "missing") is None
+
+
+def test_dimensions_are_stable_and_a_change_is_rejected(store):
+    assert features.dimensions(store) == LOW
+    with pytest.raises(FeatureError):
+        features.register_dimensions(store, ["other"] * 4, HIGH)
+    with pytest.raises(FeatureError):
+        features.register_dimensions(store, ["x", "x", "y", "z"], HIGH)
+
+
+def test_save_rejects_a_wrong_width(store):
+    bad = Feature(track_id="a", lowlevel=np.zeros(3, np.float32),
+                  highlevel=np.zeros(3, np.float32))
+    with pytest.raises(FeatureError):
+        features.save(store, bad)
+
+
+def test_md5_lookup_is_version_scoped(store):
+    features.save(store, _feature(md5="deadbeef"))
+    assert features.find_md5(store, "deadbeef").track_id == "a"
+    assert features.find_md5(store, "deadbeef", version="other") is None
+    assert features.find_md5(store, "") is None
+
+
+def test_coverage_counts_playable_tracks_only(store, tmp_path):
+    index = _index(tmp_path)
+    features.save(store, _feature("a"))
+    features.save(store, _feature("b"))            # not playable
+    features.save(store, _feature("c", version="old"))
+    assert features.coverage(index, store) == {
+        "known": 1, "total": 2, "remaining": 1, "percent": 50.0}
+
+
+def test_todo_is_playable_newest_first(store, tmp_path):
+    index = _index(tmp_path)
+    features.save(store, _feature("a"))
+    todo = features.todo(index, store)
+    assert [row["id"] for row in todo] == ["c"]
+    assert features.todo(index, store, limit=0) == []
+
+
+def test_embeddings_roundtrip_and_model_scope(store):
+    vectors = [np.array([1, 2, 3], np.float16), np.array([4, 5, 6], np.float16)]
+    features.save_embedding(store, "a", vectors[0], "model-1", year=1998)
+    features.save_embedding(store, "c", vectors[1], "model-1", year=2001)
+    features.save_embedding(store, "b", np.array([7, 8, 9], np.float16), "model-2")
+    loaded = features.embeddings(store, "model-1")
+    assert loaded.ids == ("a", "c")
+    assert loaded.rows == {"a": 0, "c": 1}
+    assert loaded.vectors.dtype == np.float16
+    assert np.array_equal(loaded.vectors[1], vectors[1])
+    assert "b" not in loaded
+    assert len(features.embeddings(store, "missing")) == 0
+
+
+def test_embedding_width_mismatch_is_reported(store):
+    features.save_embedding(store, "a", np.zeros(2, np.float16), "model-1")
+    features.save_embedding(store, "b", np.zeros(3, np.float16), "model-1")
+    with pytest.raises(FeatureError):
+        features.embeddings(store, "model-1")
+
+
+def test_embedding_todo_reacts_to_year_and_model(store):
+    features.save(store, _feature("a", year=1998))
+    features.save(store, _feature("c", year=2001))
+    features.save_embedding(store, "a", np.zeros(3, np.float16), "model-1", year=1998)
+    features.save_embedding(store, "c", np.zeros(3, np.float16), "model-1", year=1999)
+    todo = features.embedding_todo(store, "model-1")
+    assert [row["track_id"] for row in todo] == ["c"]
+    todo = features.embedding_todo(store, "model-2")
+    assert {row["track_id"] for row in todo} == {"a", "c"}
+    assert features.embedding_todo(store, "model-1", version="old") == []
+
+
+def test_forget_removes_features_and_embedding(store):
+    features.save(store, _feature("a"))
+    features.save_embedding(store, "a", np.zeros(3, np.float16), "model-1")
+    features.forget(store, "a")
+    assert features.get(store, "a") is None
+    assert len(features.embeddings(store, "model-1")) == 0

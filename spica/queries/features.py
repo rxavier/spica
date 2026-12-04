@@ -1,0 +1,125 @@
+"""Reads and writes over the Essentia feature store in analysis.db.
+
+The extractor and the Gaia chain stay in their own modules; this holds the schema
+and the statements. The store is versioned twice: one version for the feature
+pipeline (extractor + model files + flattening) and one per embedding model, so a
+changed model re-embeds from stored features without decoding audio again.
+
+``track_features`` and ``track_embeddings`` are new tables in the same
+``analysis.db`` the old EffNet pipeline uses; the old ``track_analysis`` table is
+dropped when that pipeline is removed.
+"""
+
+from __future__ import annotations
+
+import sqlite3
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS feature_dims (
+    kind    TEXT NOT NULL,
+    name    TEXT NOT NULL,
+    ordinal INTEGER NOT NULL,
+    PRIMARY KEY (kind, name)
+);
+CREATE TABLE IF NOT EXISTS track_features (
+    track_id    TEXT PRIMARY KEY,
+    audio_md5   TEXT NOT NULL DEFAULT '',
+    extractor   TEXT NOT NULL DEFAULT '',
+    version     TEXT NOT NULL,
+    lowlevel    BLOB NOT NULL,
+    highlevel   BLOB NOT NULL,
+    year        INTEGER NOT NULL DEFAULT 0,
+    analyzed_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS track_features_md5 ON track_features(audio_md5);
+CREATE INDEX IF NOT EXISTS track_features_version ON track_features(version);
+CREATE TABLE IF NOT EXISTS track_embeddings (
+    track_id   TEXT PRIMARY KEY,
+    model      TEXT NOT NULL,
+    year       INTEGER NOT NULL DEFAULT 0,
+    vector     BLOB NOT NULL,
+    updated_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS track_embeddings_model ON track_embeddings(model);
+"""
+
+FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel, highlevel,"
+                   " year, analyzed_at")
+
+
+def ensure_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(SCHEMA)
+    conn.commit()
+
+
+def dims(conn: sqlite3.Connection, kind: str) -> list[str]:
+    return [row["name"] for row in conn.execute(
+        "SELECT name FROM feature_dims WHERE kind = ? ORDER BY ordinal", (kind,))]
+
+
+def set_dims(conn: sqlite3.Connection, kind: str, names: list[str]) -> None:
+    with conn:
+        conn.executemany(
+            "INSERT OR IGNORE INTO feature_dims (kind, name, ordinal) VALUES (?,?,?)",
+            [(kind, name, i) for i, name in enumerate(names)])
+
+
+def insert_feature(conn: sqlite3.Connection, values: tuple) -> None:
+    with conn:
+        conn.execute(
+            f"INSERT OR REPLACE INTO track_features ({FEATURE_COLUMNS})"
+            " VALUES (?,?,?,?,?,?,?,?)", values)
+
+
+def feature_row(conn: sqlite3.Connection, track_id: str) -> sqlite3.Row | None:
+    return conn.execute(
+        f"SELECT {FEATURE_COLUMNS} FROM track_features WHERE track_id = ?",
+        (track_id,)).fetchone()
+
+
+def row_for_md5(conn: sqlite3.Connection, md5: str, version: str) -> sqlite3.Row | None:
+    return conn.execute(
+        f"SELECT {FEATURE_COLUMNS} FROM track_features"
+        " WHERE audio_md5 = ? AND version = ? LIMIT 1", (md5, version)).fetchone()
+
+
+def feature_ids(conn: sqlite3.Connection, version: str) -> set[str]:
+    return {row["track_id"] for row in conn.execute(
+        "SELECT track_id FROM track_features WHERE version = ?", (version,))}
+
+
+def feature_rows(conn: sqlite3.Connection, version: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        f"SELECT {FEATURE_COLUMNS} FROM track_features WHERE version = ?",
+        (version,)).fetchall()
+
+
+def insert_embedding(conn: sqlite3.Connection, values: tuple) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO track_embeddings"
+            " (track_id, model, year, vector, updated_at) VALUES (?,?,?,?,?)",
+            values)
+
+
+def embedding_rows(conn: sqlite3.Connection, model: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT rowid, track_id, vector FROM track_embeddings"
+        " WHERE model = ? ORDER BY rowid", (model,)).fetchall()
+
+
+def embedding_todo(conn: sqlite3.Connection, model: str,
+                   version: str) -> list[sqlite3.Row]:
+    """Feature rows that have no current embedding: missing, old model, old year."""
+    return conn.execute(
+        "SELECT f.track_id, f.highlevel, f.lowlevel, f.year"
+        " FROM track_features f"
+        " LEFT JOIN track_embeddings e ON e.track_id = f.track_id"
+        "   AND e.model = ? AND e.year = f.year"
+        " WHERE f.version = ? AND e.track_id IS NULL", (model, version)).fetchall()
+
+
+def delete_track(conn: sqlite3.Connection, track_id: str) -> None:
+    with conn:
+        conn.execute("DELETE FROM track_features WHERE track_id = ?", (track_id,))
+        conn.execute("DELETE FROM track_embeddings WHERE track_id = ?", (track_id,))
