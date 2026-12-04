@@ -36,7 +36,7 @@ def _feature(track_id="a", *, year=1998, md5="", version=features.FEATURE_VERSIO
     return Feature(track_id=track_id,
                    lowlevel=np.arange(4, dtype=np.float32) + 0.5,
                    highlevel=np.array([0.1, 0.2, 0.3], dtype=np.float32),
-                   year=year, md5=md5, version=version)
+                   year=year, md5=md5, version=version, replay_gain=-6.5)
 
 
 def test_feature_roundtrip(store):
@@ -44,6 +44,7 @@ def test_feature_roundtrip(store):
     got = features.get(store, "a")
     assert got is not None
     assert got.md5 == "abc" and got.year == 1998
+    assert got.replay_gain == -6.5
     assert np.array_equal(got.lowlevel, np.arange(4, dtype=np.float32) + 0.5)
     assert np.array_equal(got.highlevel, np.array([0.1, 0.2, 0.3], dtype=np.float32))
     assert features.get(store, "missing") is None

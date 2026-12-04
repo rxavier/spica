@@ -47,6 +47,7 @@ class Feature:
     lowlevel: np.ndarray
     highlevel: np.ndarray
     year: int = 0
+    replay_gain: float | None = None
     md5: str = ""
     extractor: str = EXTRACTOR
     version: str = FEATURE_VERSION
@@ -94,6 +95,7 @@ def _feature(row) -> Feature:
         lowlevel=_array(row["lowlevel"], np.float32),
         highlevel=_array(row["highlevel"], np.float32),
         year=int(row["year"]),
+        replay_gain=row["replay_gain"],
         md5=row["audio_md5"],
         extractor=row["extractor"],
         version=row["version"],
@@ -135,8 +137,8 @@ def save(conn, feature: Feature) -> None:
             f"high-level vector has {len(high)} values, store expects {len(high_dims)}")
     feature_queries.insert_feature(conn, (
         feature.track_id, feature.md5, feature.extractor, feature.version,
-        _blob(low, np.float32), _blob(high, np.float32), int(feature.year),
-        int(feature.analyzed_at or time.time()),
+        _blob(low, np.float32), _blob(high, np.float32), feature.replay_gain,
+        int(feature.year), int(feature.analyzed_at or time.time()),
     ))
 
 
@@ -172,15 +174,27 @@ def todo(index_conn, conn, *, limit: int | None = None,
     if limit == 0:
         return []
     out = []
-    for row in index_conn.execute(
-            "SELECT id, artist, album_artist, uri, fetched_at, duration FROM tracks"
-            f" WHERE {db.PLAYABLE} ORDER BY fetched_at DESC, id"):
+    for row in track_queries.playable_rows(index_conn):
         if row["id"] in analysed:
             continue
         if limit is not None and len(out) >= limit:
             break
         out.append(row)
     return out
+
+
+def select(conn, feature: Feature, names: list[str]) -> np.ndarray:
+    """A model's descriptor subset, in its order, from the stored 443."""
+    return select_values(conn, feature.lowlevel, names)
+
+
+def select_values(conn, lowlevel: np.ndarray, names: list[str]) -> np.ndarray:
+    dims = feature_queries.dims(conn, LOW)
+    where = {name: i for i, name in enumerate(dims)}
+    try:
+        return np.array([lowlevel[where[name]] for name in names], dtype=np.float32)
+    except KeyError as exc:
+        raise FeatureError(f"the store has no descriptor {exc}") from None
 
 
 def save_embedding(conn, track_id: str, vector: np.ndarray, model: str,

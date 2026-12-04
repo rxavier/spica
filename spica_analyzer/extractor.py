@@ -1,0 +1,175 @@
+"""The AcousticBrainz extractor: fetch the v2.1_beta2 binary, run it, flatten it.
+
+The binary is the one AcousticBrainz published, not a local Essentia build:
+different compilers and libav versions shift the descriptors, and the whole
+point is matching the archive. It is statically linked (verified on the x86_64
+release), so it runs on Alpine; there is no arm64 build.
+
+The output has 443 numeric scalar leaves, including all 377 columns the ranker
+selects. Vectors (barkbands, hpcp, ...) are not needed by the model and are not
+stored. The extractor also reports an audio md5 and a replay gain in
+``metadata.audio_properties``.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import platform
+import re
+import shutil
+import subprocess
+import tarfile
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+
+EXTRACTOR_VERSION = "music 1.0"
+ESSENTIA_VERSION = "2.1-beta2"
+BASE = "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/extractors/"
+MODELS_BASE = "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/svm_models/"
+
+ARCHIVES = {
+    "x86_64": ("essentia-extractor-v2.1_beta2-linux-x86_64.tar.gz",
+               "2413b637c49421fbb417db8987dc4badac443dab"),
+    "amd64": ("essentia-extractor-v2.1_beta2-linux-x86_64.tar.gz",
+              "2413b637c49421fbb417db8987dc4badac443dab"),
+    "i686": ("essentia-extractor-v2.1_beta2-linux-i686.tar.gz",
+             "0239c6af06cac710eb41ab22a3295f7ca7de6f2b"),
+    "i386": ("essentia-extractor-v2.1_beta2-linux-i686.tar.gz",
+             "0239c6af06cac710eb41ab22a3295f7ca7de6f2b"),
+}
+
+BINARY = "streaming_extractor_music"
+
+
+class ExtractorError(RuntimeError):
+    """The extractor is missing, failed, or is not the release Spica expects."""
+
+
+def _download(url: str, target: Path, timeout: float = 120.0) -> None:
+    if target.exists():
+        return
+    target.parent.mkdir(parents=True, exist_ok=True)
+    part = target.with_name(target.name + ".part")
+    with urllib.request.urlopen(url, timeout=timeout) as source, open(part, "wb") as sink:
+        shutil.copyfileobj(source, sink)
+    os.replace(part, target)
+
+
+def _sha1(path: Path) -> str:
+    digest = hashlib.sha1()
+    with open(path, "rb") as handle:
+        for block in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def _machine() -> str:
+    machine = platform.machine().lower()
+    if machine not in ARCHIVES:
+        raise ExtractorError(
+            f"AcousticBrainz publishes no extractor for {machine or 'this platform'}"
+            "; analysis needs x86_64 or i686")
+    return machine
+
+
+def fetch(directory: str | Path, log=print) -> Path:
+    """The extractor binary, downloaded and SHA-1 verified on first use."""
+    directory = Path(directory)
+    binary = directory / BINARY
+    if binary.exists():
+        return binary
+    machine = _machine()
+    name, expected = ARCHIVES[machine]
+    archive = directory / name
+    log(f"extractor: downloading {name}")
+    _download(BASE + name, archive)
+    actual = _sha1(archive)
+    if actual != expected:
+        archive.unlink(missing_ok=True)
+        raise ExtractorError(f"{name}: sha1 {actual}, expected {expected}")
+    with tarfile.open(archive) as tar:
+        tar.extractall(directory, filter="data")
+    archive.unlink(missing_ok=True)
+    binary.chmod(0o755)
+    if not binary.exists():
+        raise ExtractorError(f"{name} did not contain {BINARY}")
+    return binary
+
+
+def fetch_models(directory: str | Path, log=print) -> Path:
+    """The 18 beta1 chains (.history + .param), downloaded on first use."""
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    if len(list(directory.glob("*.history"))) == 18:
+        return directory
+    with urllib.request.urlopen(MODELS_BASE, timeout=60) as response:
+        listing = response.read().decode("utf-8", "replace")
+    names = sorted(set(re.findall(r'href="([^"]+\.(?:history|param))"', listing)))
+    if len(names) != 36:
+        raise ExtractorError(f"expected 36 model files in {MODELS_BASE}, found {len(names)}")
+    for name in names:
+        if not (directory / name).exists():
+            log(f"gaia: downloading {name}")
+            _download(MODELS_BASE + name, directory / name, timeout=300.0)
+    return directory
+
+
+def check_version(doc: dict) -> None:
+    version = (doc.get("metadata") or {}).get("version") or {}
+    extractor = version.get("extractor")
+    essentia = str(version.get("essentia") or "")
+    if extractor != EXTRACTOR_VERSION or not essentia.startswith("2.1"):
+        raise ExtractorError(
+            f"extractor reports {extractor!r} / essentia {essentia!r}; "
+            f"expected {EXTRACTOR_VERSION!r} / {ESSENTIA_VERSION}")
+
+
+def run(binary: str | Path, audio: str | Path, output: str | Path,
+        timeout: float = 900.0) -> dict:
+    """Run one track and return the parsed JSON."""
+    proc = subprocess.run([str(binary), str(audio), str(output)],
+                          capture_output=True, timeout=timeout, check=False)
+    if proc.returncode != 0 or not Path(output).is_file():
+        tail = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace")[-400:]
+        raise ExtractorError(f"extractor exited {proc.returncode}: {tail.strip()}")
+    doc = json.loads(Path(output).read_text())
+    check_version(doc)
+    return doc
+
+
+def _name(path: str) -> str:
+    return "ll_" + path.lstrip(".").replace(".", "_")
+
+
+def flatten(doc: dict) -> tuple[list[str], np.ndarray]:
+    """The 443 scalar leaves, in a stable order, under the model's names."""
+    scalars: dict[str, float] = {}
+
+    def walk(node, path: str) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                walk(value, f"{path}.{key}")
+        elif isinstance(node, bool):
+            return
+        elif isinstance(node, (int, float)):
+            scalars[_name(path)] = float(node)
+
+    walk(doc, "")
+    names = sorted(scalars)
+    if len(set(names)) != len(names):
+        raise ExtractorError("the extractor output has colliding descriptor names")
+    return names, np.array([scalars[n] for n in names], dtype=np.float32)
+
+
+def audio_md5(doc: dict) -> str:
+    return str(((doc.get("metadata") or {}).get("audio_properties") or {})
+               .get("md5_encoded") or "")
+
+
+def replay_gain(doc: dict) -> float | None:
+    value = ((doc.get("metadata") or {}).get("audio_properties") or {}).get("replay_gain")
+    return float(value) if isinstance(value, (int, float)) else None

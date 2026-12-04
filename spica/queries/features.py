@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS track_features (
     version     TEXT NOT NULL,
     lowlevel    BLOB NOT NULL,
     highlevel   BLOB NOT NULL,
+    replay_gain REAL,
     year        INTEGER NOT NULL DEFAULT 0,
     analyzed_at INTEGER NOT NULL DEFAULT 0
 );
@@ -44,7 +45,7 @@ CREATE INDEX IF NOT EXISTS track_embeddings_model ON track_embeddings(model);
 """
 
 FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel, highlevel,"
-                   " year, analyzed_at")
+                   " replay_gain, year, analyzed_at")
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -68,7 +69,7 @@ def insert_feature(conn: sqlite3.Connection, values: tuple) -> None:
     with conn:
         conn.execute(
             f"INSERT OR REPLACE INTO track_features ({FEATURE_COLUMNS})"
-            " VALUES (?,?,?,?,?,?,?,?)", values)
+            " VALUES (?,?,?,?,?,?,?,?,?)", values)
 
 
 def feature_row(conn: sqlite3.Connection, track_id: str) -> sqlite3.Row | None:
