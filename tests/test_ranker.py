@@ -161,6 +161,16 @@ def test_bad_shapes_raise(model):
                      np.zeros(LOW - 1, dtype=np.float32), 2000)
 
 
+def test_model_id_covers_weights_and_preprocessing(tmp_path):
+    (tmp_path / "config.json").write_text("{}")
+    (tmp_path / "model.safetensors").write_bytes(b"one")
+    first = ranker_module.model_id(tmp_path)
+    assert len(first) == 16 and int(first, 16) >= 0
+    assert ranker_module.model_id(tmp_path) == first
+    (tmp_path / "config.json").write_text('{"x": 1}')
+    assert ranker_module.model_id(tmp_path) != first
+
+
 # --------------------------------------------------------------- real model
 
 

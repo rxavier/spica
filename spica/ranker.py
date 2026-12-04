@@ -21,6 +21,7 @@ Two details worth knowing:
 
 from __future__ import annotations
 
+import hashlib
 import json
 import struct
 from pathlib import Path
@@ -127,6 +128,15 @@ def _self_attention(x: np.ndarray, mask: np.ndarray, prefix: str,
                     weights[prefix + ".norm2.bias"])
     ff = _gelu(_linear(ff, weights, prefix + ".linear1"))
     return x + _linear(ff, weights, prefix + ".linear2")
+
+
+def model_id(directory: str | Path) -> str:
+    """A short id for a checkpoint and its preprocessing (the embedding cache key)."""
+    directory = Path(directory)
+    digest = hashlib.sha256()
+    for name in ("config.json", "model.safetensors"):
+        digest.update((directory / name).read_bytes())
+    return digest.hexdigest()[:16]
 
 
 def load_safetensors(path: str | Path) -> dict[str, np.ndarray]:
@@ -276,4 +286,5 @@ class Ranker:
         return out
 
 
-__all__ = ["Ranker", "RankerError", "MissingWeights", "NoContext", "load_safetensors"]
+__all__ = ["Ranker", "RankerError", "MissingWeights", "NoContext", "load_safetensors",
+           "model_id"]
