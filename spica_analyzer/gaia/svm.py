@@ -15,6 +15,8 @@ from __future__ import annotations
 
 import bisect
 import math
+
+import numpy as np
 from pathlib import Path
 
 from . import history as gh
@@ -245,29 +247,47 @@ class SvmModel:
             self.sv.append(
                 {int(k): float(v) for k, v in (p.split(":") for p in parts[ncoef:])}
             )
+        self._dense()
 
-    def kernel_value(self, sv: dict[int, float], x: list[float]) -> float:
+    def _dense(self) -> None:
+        """Turn the sparse support vectors into matrices once, at load time.
+
+        The prediction path is a dense matvec per classifier; the Python dicts are
+        dropped afterwards, so the model is also much smaller in memory. The
+        arithmetic is the same kernel and the same decision values; the reference
+        outputs were fixed before this rewrite and are checked in the tests.
+        """
+        count = len(self.sv)
+        dim = max((max(sv) for sv in self.sv if sv), default=0)
+        matrix = np.zeros((count, dim), dtype=np.float64)
+        for i, sv in enumerate(self.sv):
+            if not sv:
+                continue
+            idx = np.fromiter(sv.keys(), dtype=np.int64, count=len(sv)) - 1
+            vals = np.fromiter(sv.values(), dtype=np.float64, count=len(sv))
+            matrix[i, idx] = vals
+        self.matrix = matrix
+        self.norm2 = np.einsum("ij,ij->i", matrix, matrix)
+        self.coef = np.asarray(self.sv_coef, dtype=np.float64)
+        self.sv = []
+        self.sv_coef = []
+
+    def kernel_values(self, x: list[float]) -> np.ndarray:
+        """One kernel value per support vector; x is the dense feature vector."""
+        dim = self.matrix.shape[1]
+        xv = np.zeros(dim, dtype=np.float64)
+        if dim:
+            xv[:min(len(x), dim)] = x[:dim]
+        dot = self.matrix @ xv
         if self.kernel == "rbf":
-            # ||u-v||^2 over the union of indices; x is dense, sv is sparse.
-            s = 0.0
-            seen = set()
-            for k, v in sv.items():
-                xv = x[k - 1] if k - 1 < len(x) else 0.0
-                s += (v - xv) * (v - xv)
-                seen.add(k)
-            for k in range(1, len(x) + 1):
-                if k not in seen:
-                    s += x[k - 1] * x[k - 1]
-            return math.exp(-self.gamma * s)
+            return np.exp(-self.gamma * (self.norm2 - 2.0 * dot + float(xv @ xv)))
         # polynomial: under the beta1 models actually in production, danceability,
         # mood_aggressive and mood_happy use this, not danceability alone
         # [LOG-FEX-100] (supersedes the beta5-specific claim in [LOG-FEX-068])
-        dot = sum(v * (x[k - 1] if k - 1 < len(x) else 0.0) for k, v in sv.items())
         return (self.gamma * dot + self.coef0) ** self.degree
 
     def decision_binary(self, x: list[float]) -> float:
-        k = [self.kernel_value(sv, x) for sv in self.sv]
-        return sum(c[0] * kv for c, kv in zip(self.sv_coef, k)) - self.rho[0]
+        return float(self.coef[:, 0] @ self.kernel_values(x)) - self.rho[0]
 
     def decision_values(self, x: list[float]) -> list[float]:
         """One decision value per class pair, as libsvm's `svm_predict_values`.
@@ -277,7 +297,7 @@ class SvmModel:
         That asymmetry is the part worth transcribing carefully rather than
         reconstructing from intuition.
         """
-        kv = [self.kernel_value(sv, x) for sv in self.sv]
+        kv = self.kernel_values(x)
         start, acc = [], 0
         for c in self.nr_sv:
             start.append(acc)
@@ -291,8 +311,8 @@ class SvmModel:
                 # sv_coef is stored here as [support_vector][coefficient],
                 # transposed from libsvm's C layout of [coefficient][sv]. The
                 # indices below are swapped accordingly.
-                s = sum(self.sv_coef[si + k][j - 1] * kv[si + k] for k in range(ci))
-                s += sum(self.sv_coef[sj + k][i] * kv[sj + k] for k in range(cj))
+                s = float(self.coef[si:si + ci, j - 1] @ kv[si:si + ci])
+                s += float(self.coef[sj:sj + cj, i] @ kv[sj:sj + cj])
                 out.append(s - self.rho[p])
                 p += 1
         return out

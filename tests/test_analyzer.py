@@ -7,7 +7,9 @@ exercised by the skipped test when SPICA_GAIA_MODELS points at a model directory
 
 from __future__ import annotations
 
+import json
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -165,8 +167,19 @@ def test_real_chains_produce_71_probabilities():
     assert len(out) == 18
     assert all(abs(sum(chain.values()) - 1.0) < 1e-6 for chain in out.values())
     assert sum(len(chain) for chain in out.values()) == 71
-    vector = classifier.vector(_doc(), HIGH)
-    assert vector.shape == (71,) and np.all((vector >= 0) & (vector <= 1))
+
+
+@pytest.mark.skipif(not MODELS, reason="set SPICA_GAIA_MODELS to the svm_beta1 directory")
+def test_the_vectorised_chain_matches_the_reference_output():
+    """The numpy kernel must reproduce the scalar reference exactly."""
+    classifier = Classifier(MODELS)
+    columns = [f"hl_{chain.name}_{label}"
+               for chain in classifier.chains for label in chain.classes]
+    fixture = json.loads(
+        (Path(__file__).parent / "fixtures" / "gaia_synthetic.json").read_text())
+    assert columns == fixture["columns"]
+    vector = classifier.vector(_doc(), columns)
+    assert np.max(np.abs(vector - np.array(fixture["vector"], dtype=np.float32))) < 1e-9
 
 
 def _id3(seed: bytes) -> bytes:

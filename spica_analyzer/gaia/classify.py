@@ -44,10 +44,9 @@ class Chain:
         self.model = gp.SvmModel(gh.extract_svm_model(path))
         self.classes = gh.class_mapping(path)
 
-    def apply(self, doc: dict) -> dict[str, float]:
+    def apply(self, features: dict, strings: dict) -> dict[str, float]:
         x = gp.build_vector(
-            gp.flatten(doc), self.steps, self.order,
-            gp.flatten_strings(doc), self.enums, self.gauss,
+            features, self.steps, self.order, strings, self.enums, self.gauss,
         )
         pr = self.model.probability(x)
         # Label VALUE indexes the sorted class names, not label position
@@ -67,7 +66,10 @@ class Classifier:
         self.chains = [Chain(p) for p in found]
 
     def classify(self, doc: dict) -> dict[str, dict[str, float]]:
-        return {c.name: c.apply(doc) for c in self.chains}
+        # Flatten once for all 18 chains: every chain reads the same pool.
+        features = gp.flatten(doc)
+        strings = gp.flatten_strings(doc)
+        return {c.name: c.apply(features, strings) for c in self.chains}
 
     def vector(self, doc: dict, columns: list[str]) -> np.ndarray:
         """The 71 probabilities in the ranker's column order."""
