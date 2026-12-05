@@ -139,27 +139,13 @@ WEIGHTS_BASE = "https://huggingface.co/rxavier/spica-ranker/resolve/main/"
 WEIGHTS_FILES = ("config.json", "model.safetensors")
 
 
-def _current(directory: Path) -> bool:
-    """True for the released low-level checkpoint, false for the old high-level one."""
-    try:
-        config = json.loads((directory / "config.json").read_text())
-    except (OSError, ValueError):
-        return False
-    return "high_dim" not in (config.get("model") or {})
-
-
 def fetch(directory: str | Path, log=print) -> Path:
-    """Download the published checkpoint into ``directory`` on first use.
-
-    A directory written by the old high-level checkpoint is replaced in place:
-    the architecture changed, so its config and weights are both stale.
-    """
+    """Download the published checkpoint into ``directory`` on first use."""
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    refresh = not _current(directory)
     for name in WEIGHTS_FILES:
         target = directory / name
-        if target.exists() and not refresh:
+        if target.exists():
             continue
         log(f"ranker: downloading {name}")
         part = target.with_name(target.name + ".part")
