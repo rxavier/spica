@@ -3,7 +3,6 @@
    listen / stop; the arc under the card is the level, fed by the stream itself. */
 (() => {
   const stream = document.getElementById("stream");
-  const statik = document.getElementById("static");
 
   let ctx = null, analyser = null, wave = null, raf = 0, wanted = false;
   let current = null;              // the station currently loaded
@@ -147,7 +146,6 @@
       if (primed && ticks === seen) {
         if (++stalled >= 2) {            // two beats with no audio moving
           stopBeat();
-          statik.pause();
           stream.pause();
           setPill("off air");
           stopAnimation();
@@ -198,11 +196,6 @@
     const src = "/listen/" + station + (codec ? "/" + codec : "");
     current = station;
 
-    statik.volume = 0.35;
-    statik.play().catch(() => {
-      if (mine === attempt) setPill("off air");
-    });
-
     if (await isLive(stateUrl + streamQuery())) {
       if (mine !== attempt) return;
       if (!(await join(src))) setPill("off air");
@@ -224,7 +217,6 @@
       }
     }
     if (mine !== attempt) return;
-    statik.pause();
     setPill("off air");
   }
 
@@ -233,7 +225,6 @@
     playing = false;
     wanted = false;
     stopBeat();
-    statik.pause();
     stream.pause();
     stream.removeAttribute("src");
     stream.load();
@@ -289,7 +280,6 @@
       vol.addEventListener("input", () => {
         const v = Number(vol.value) / 100;
         stream.volume = v;
-        statik.volume = 0;
         stream.muted = v === 0;
         paint();
       });
@@ -345,14 +335,6 @@
   stream.addEventListener("playing", () => {
     playing = true;
     setPill("live", "live");
-    const fade = setInterval(() => {
-      statik.volume = Math.max(0, statik.volume - 0.1);
-      if (statik.volume <= 0.01) {
-        clearInterval(fade);
-        statik.pause();
-        statik.volume = 0.35;
-      }
-    }, 45);
     animate();
   });
   stream.addEventListener("pause", () => { playing = false; setPill("off air"); stopAnimation(); });
@@ -365,7 +347,6 @@
   stream.addEventListener("error", () => {
     if (!wanted) return;
     playing = false;
-    statik.pause();
     setPill("off air");
     stopAnimation();
     // The mount closed underneath us. Without this the page keeps posting its
