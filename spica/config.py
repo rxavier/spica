@@ -43,6 +43,11 @@ LASTFM_KEY = os.environ.get("LASTFM_KEY", "")
 ANALYSIS = os.environ.get("SPICA_ANALYSIS", "1").strip().lower() not in ("0", "false", "no", "off")
 MODELS_DIR = STATE_DIR / "models"
 EXTRACTOR_DIR = MODELS_DIR / "extractor"
+# A worker image built from this tree carries a source-built extractor here
+# (x86_64 only). If it is absent, or SPICA_EXTRACTOR points elsewhere, the
+# worker falls back to fetching AcousticBrainz's published binary.
+BUNDLED_EXTRACTOR = Path("/opt/spica-extractor/streaming_extractor_music")
+EXTRACTOR_BINARY = os.environ.get("SPICA_EXTRACTOR", "").strip()
 GAIA_MODELS_DIR = MODELS_DIR / "gaia"
 RANKER_DIR = MODELS_DIR / "ranker"
 # Tracks per job slice: enough to make progress, few enough that genre and

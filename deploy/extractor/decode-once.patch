@@ -1,0 +1,317 @@
+--- a/src/examples/extractor_music/MusicExtractor.cpp
++++ b/src/examples/extractor_music/MusicExtractor.cpp
+@@ -19,6 +19,8 @@
+ 
+ #include "MusicExtractor.h"
+ #include "tagwhitelist.h"
++#include "essentia/streaming/algorithms/vectoroutput.h"
++#include "essentia/essentiamath.h"
+ using namespace std;
+ using namespace essentia;
+ using namespace streaming;
+@@ -55,61 +57,123 @@
+       return 2;
+   }
+ 
+-  cerr << "Process step: Compute md5 audio hash and codec" << endl;
+-  computeMetadata(audioFilename);
++  cerr << "Process step: Decode audio (md5, codec, replay gain)" << endl;
+ 
+-  cerr << "Process step: Replay gain" << endl;
+-  computeReplayGain(audioFilename); // compute replay gain and the duration of the track
++  // Decode the file exactly once.  The published extractor decoded it four
++  // times (metadata/md5, replay gain and once per analysis network); the
++  // downmixed buffer already holds everything those passes need.
++  replayGain = 0.0;
++  vector<AudioSample> audio;
++  vector<AudioSample> rgWindow;
++
++  while (true) {
++    try {      decodeAudio(audioFilename, audio);  // full mono signal at analysisSampleRate
++
++      long long rgStart = (long long)(startTime * analysisSampleRate);
++      long long rgEnd   = (long long)(endTime * analysisSampleRate);
++      if (rgStart < 0) rgStart = 0;
++      if (rgStart > (long long)audio.size()) rgStart = audio.size();
++      if (rgEnd > (long long)audio.size()) rgEnd = audio.size();
++      if (rgEnd < rgStart) rgEnd = rgStart;
++      rgWindow.assign(audio.begin() + rgStart, audio.begin() + rgEnd);
++      replayGain = computeReplayGainFromBuffer(rgWindow);
++    }
++    catch (const EssentiaException&) {
++      if (downmix == "mix") {
++        downmix = "left";
++        try { results.remove("metadata.audio_properties.replay_gain"); } catch (const EssentiaException&) {}
++        continue;
++      }
++      cerr << "ERROR: File looks like a completely silent file... Aborting..." << endl;
++      exit(4);
++    }
++
++    if (replayGain <= 40.0) break;
++
++    // A very high replay gain usually means silence, except for tracks with
++    // opposite left/right channels; retry with the left channel only.
++    if (downmix == "mix") {
++      downmix = "left";
++      try { results.remove("metadata.audio_properties.replay_gain"); } catch (const EssentiaException&) {}
++      continue;
++    }
++    cerr << "ERROR: File looks like a completely silent file... Aborting..." << endl;
++    exit(5);
++  }
++
++  // The replay-gain pass defines the analysis window, exactly as the old
++  // EqloudLoader-based pass did.
++  Real length = Real(rgWindow.size()) / analysisSampleRate;
++  results.set("metadata.audio_properties.length", length);
++  results.set("metadata.audio_properties.downmix", downmix);
++
++  if (endTime > length) endTime = length;
+ 
+-  if (endTime > results.value<Real>("metadata.audio_properties.length")) {
+-      endTime = results.value<Real>("metadata.audio_properties.length");
++  long long startIndex = (long long)(startTime * analysisSampleRate);
++  long long endIndex   = (long long)(endTime * analysisSampleRate);
++  if (startIndex < 0) startIndex = 0;
++  if (startIndex > (long long)audio.size()) startIndex = audio.size();
++  if (endIndex > (long long)audio.size()) endIndex = audio.size();
++  if (endIndex < startIndex) endIndex = startIndex;
++  vector<AudioSample> window(audio.begin() + startIndex, audio.begin() + endIndex);
++
++  // Apply the replay gain here once; both networks then read the same buffer
++  // instead of decoding and scaling the file again.
++  Real gain = db2amp(replayGain + 6.0);
++  for (size_t i = 0; i < window.size(); ++i) {
++    window[i] *= gain;
+   }
+ 
+   cerr << "Process step: Compute audio features" << endl;
+ 
+-  // normalize the audio with replay gain and compute as many lowlevel, rhythm,
+-  // and tonal descriptors as possible
+-
+-  Algorithm* loader = factory.create("EasyLoader",
+-                                    "filename",   audioFilename,
+-                                    "sampleRate", analysisSampleRate,
+-                                    "startTime",  startTime,
+-                                    "endTime",    endTime,
+-                                    "replayGain", replayGain,
+-                                    "downmix",    downmix);
++  // compute as many lowlevel, rhythm, and tonal descriptors as possible
+ 
+   MusicLowlevelDescriptors *lowlevel = new MusicLowlevelDescriptors(options);
+   MusicRhythmDescriptors *rhythm = new MusicRhythmDescriptors(options);
+   MusicTonalDescriptors *tonal = new MusicTonalDescriptors(options);
+ 
+-  SourceBase& source = loader->output("audio");
+-  lowlevel->createNetworkNeqLoud(source, results);
+-  lowlevel->createNetworkEqLoud(source, results);
+-  lowlevel->createNetworkLoudness(source, results);
+-  rhythm->createNetwork(source, results);
+-  tonal->createNetworkTuningFrequency(source, results);
+-
+-  Network network(loader,false);
+-  network.run();
+-
++  // One VectorInput per chain: a plain VectorInput does not fan out as
++  // reliably as the composite loaders did, and chunked acquisition keeps the
++  // scheduler overhead negligible.
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    lowlevel->createNetworkNeqLoud(in->output("data"), results);
++    Network network(in, false);
++    network.run();
++  }
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    lowlevel->createNetworkEqLoud(in->output("data"), results);
++    Network network(in, false);
++    network.run();
++  }
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    lowlevel->createNetworkLoudness(in->output("data"), results);
++    Network network(in, false);
++    network.run();
++  }
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    rhythm->createNetwork(in->output("data"), results);
++    Network network(in, false);
++    network.run();
++  }
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    tonal->createNetworkTuningFrequency(in->output("data"), results);
++    Network network(in, false);
++    network.run();
++  }
+ 
+   // Descriptors that require values from other descriptors in the previous chain
+   lowlevel->computeAverageLoudness(results);  // requires 'loudness'
+ 
+-  Algorithm* loader_2 = factory.create("EasyLoader",
+-                                       "filename",   audioFilename,
+-                                       "sampleRate", analysisSampleRate,
+-                                       "startTime",  startTime,
+-                                       "endTime",    endTime,
+-                                       "replayGain", replayGain,
+-                                       "downmix",    downmix);
+-
+-  SourceBase& source_2 = loader_2->output("audio");
+-  rhythm->createNetworkBeatsLoudness(source_2, results);  // requires 'beat_positions'
+-  tonal->createNetwork(source_2, results);                // requires 'tuning frequency'
+-
+-  Network network_2(loader_2);
+-  network_2.run();
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    rhythm->createNetworkBeatsLoudness(in->output("data"), results);  // requires 'beat_positions'
++    Network network(in, false);
++    network.run();
++  }
++  {    VectorInput<AudioSample, 4096>* in = new VectorInput<AudioSample, 4096>(&window, false);
++    tonal->createNetwork(in->output("data"), results);  // requires 'tuning frequency'
++    Network network(in, false);
++    network.run();
++  }
+ 
+   // Descriptors that require values from other descriptors in the previous chain
+   tonal->computeTuningSystemFeatures(results); // requires 'hpcp_highres'
+@@ -289,19 +353,36 @@
+   */
+ }
+ 
+-void MusicExtractor::computeMetadata(const string& audioFilename) {
++void MusicExtractor::decodeAudio(const string& audioFilename, vector<AudioSample>& audio) {
++  // This is the old computeMetadata() decode (AudioLoader + md5) fused with the
++  // MonoLoader chain (downmix + resample).  Everything that used to re-decode
++  // the file now reads this buffer instead.
+   AlgorithmFactory& factory = AlgorithmFactory::instance();
+   Algorithm* loader = factory.create("AudioLoader",
+                                      "filename",   audioFilename,
+                                      "computeMD5", true);
+-  loader->output("audio")           >> NOWHERE;
++  Algorithm* mixer = factory.create("MonoMixer");
++  Algorithm* resample = factory.create("Resample");
++  VectorOutput<AudioSample>* output = new VectorOutput<AudioSample>(&audio);
++
++  loader->configure();
++  int inputSampleRate = (int)lastTokenProduced<Real>(loader->output("sampleRate"));
++
++  mixer->configure("type", downmix);
++  resample->configure("inputSampleRate", inputSampleRate,
++                      "outputSampleRate", analysisSampleRate);
++
++  loader->output("audio")           >> mixer->input("audio");
++  loader->output("numberChannels")  >> mixer->input("numberChannels");
++  mixer->output("audio")            >> resample->input("signal");
++  resample->output("signal")        >> output->input("data");
++
+   loader->output("md5")             >> PC(results, "metadata.audio_properties.md5_encoded");
+   loader->output("sampleRate")      >> PC(results, "metadata.audio_properties.sample_rate");
+-  loader->output("numberChannels")  >> NOWHERE;
+   loader->output("bit_rate")        >> PC(results, "metadata.audio_properties.bit_rate");
+   loader->output("codec")           >> PC(results, "metadata.audio_properties.codec");
+ 
+-  Network network(loader);
++  Network network(loader, false);
+   network.run();
+ 
+   // This is just our best guess as to if a file is in a lossless or lossy format
+@@ -317,71 +398,28 @@
+   results.set("metadata.audio_properties.lossless", isLossless);
+ }
+ 
+-void MusicExtractor::computeReplayGain(const string& audioFilename) {
++Real MusicExtractor::computeReplayGainFromBuffer(const vector<AudioSample>& audio) {
+ 
+   AlgorithmFactory& factory = AlgorithmFactory::instance();
+ 
+-  replayGain = 0.0;
+-  int length = 0;
+-
+-  while (true) {
+-    Algorithm* audio = factory.create("EqloudLoader",
+-                                      "filename",   audioFilename,
+-                                      "sampleRate", analysisSampleRate,
+-                                      "startTime",  startTime,
+-                                      "endTime",    endTime,
+-                                      "downmix",    downmix);
+-    Algorithm* rgain = factory.create("ReplayGain", "applyEqloud", false);
+-
+-    audio->output("audio")      >> rgain->input("signal");
+-    rgain->output("replayGain") >> PC(results, "metadata.audio_properties.replay_gain");
+-
+-    try {
+-      Network network(audio);
+-      network.run();
+-      length = audio->output("audio").totalProduced();
+-      replayGain = results.value<Real>("metadata.audio_properties.replay_gain");
+-    }
+-
+-    catch (const EssentiaException&) {
+-      if (downmix == "mix") {
+-        downmix = "left";
+-      }
+-      else {
+-        cerr << "ERROR: File looks like a completely silent file... Aborting..." << endl;
+-        exit(4);
+-      }
+-
+-      try {
+-        results.remove("metadata.audio_properties.replay_gain");
+-      }
+-      catch (EssentiaException&) {}
+-      continue;
+-    }
++  // This is EqloudLoader (equal-loudness filter) + ReplayGain, identical to the
++  // old streaming chain, except that the samples come from the already decoded
++  // buffer instead of a fresh decode.
++  VectorInput<AudioSample, 4096>* input = new VectorInput<AudioSample, 4096>(&audio, false);
++  Algorithm* eqloud = factory.create("EqualLoudness",
++                                     "sampleRate", analysisSampleRate);
++  Algorithm* rgain = factory.create("ReplayGain",
++                                    "sampleRate", analysisSampleRate,
++                                    "applyEqloud", false);
+ 
+-    if (replayGain <= 40.0) {
+-      // normal replay gain value; threshold set to 20 was found too conservative
+-      break;
+-    }
++  input->output("data")       >> eqloud->input("signal");
++  eqloud->output("signal")    >> rgain->input("signal");
++  rgain->output("replayGain") >> PC(results, "metadata.audio_properties.replay_gain");
+ 
+-    // otherwise, a very high value for replayGain: we are probably analyzing a
+-    // silence even though it is not a pure digital silence. except if it was
+-    // some electro music where someone thought it was smart to have opposite
+-    // left and right channels... Try with only the left channel, then.
+-    if (downmix == "mix") {
+-      downmix = "left";
+-      results.remove("metadata.audio_properties.replay_gain");
+-    }
+-    else {
+-      cerr << "ERROR: File looks like a completely silent file... Aborting..." << endl;
+-      exit(5);
+-    }
+-  }
+-
+-  results.set("metadata.audio_properties.downmix", downmix);
++  Network network(input);
++  network.run();
+ 
+-  // set length (actually duration) of the file
+-  results.set("metadata.audio_properties.length", length/analysisSampleRate);
++  return results.value<Real>("metadata.audio_properties.replay_gain");
+ }
+ 
+ 
+--- a/src/examples/extractor_music/MusicExtractor.h
++++ b/src/examples/extractor_music/MusicExtractor.h
+@@ -67,8 +67,8 @@
+   void setExtractorDefaultOptions();
+   void mergeValues(Pool &pool);
+   void readMetadata(const string& audioFilename);
+-  void computeMetadata(const string& audioFilename);
+-  void computeReplayGain(const string& audioFilename);
++  void decodeAudio(const string& audioFilename, vector<AudioSample>& audio);
++  Real computeReplayGainFromBuffer(const vector<AudioSample>& audio);
+   void computeSVMDescriptors(Pool& pool);
+   void outputToFile(Pool& pool, const string& outputFilename);
+ 

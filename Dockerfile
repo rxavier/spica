@@ -3,10 +3,11 @@
 #   final   the picker: MIT, numpy and the web stack. ~200 MB on Alpine.
 #   worker  the picker plus spica_analyzer (AGPL, see spica_analyzer/NOTICE).
 #
-# The analyzer's Essentia extractor is fetched at runtime, not built here: it is a
-# static binary from the AcousticBrainz archive, and the beta1 models are fetched
-# beside it. That keeps the non-commercial artefacts out of the image and out of
-# this repository. Both images are Alpine; nothing needs glibc any more.
+# The analyzer's Essentia extractor is built here, once, from the pinned source
+# commit and Spica's patch (deploy/extractor). The result is a static x86_64
+# binary copied into the worker image; the beta1 models are still fetched at
+# runtime because they are CC BY-NC-SA. Both images are Alpine; the static
+# extractor needs no glibc at runtime.
 ARG BASE=python:3.14-alpine
 FROM ${BASE} AS builder
 
@@ -31,10 +32,21 @@ COPY spica ./spica
 EXPOSE 8030
 CMD ["python", "-m", "spica.app"]
 
+# The extractor is native code from the 2014 Essentia/waf generation, so the
+# build stage needs Python 2 and the EOL buster toolchain. It is a build stage:
+# none of this, and no Python 2, is in the worker image. On non-x86_64 hosts the
+# script exits without a binary and the worker uses the runtime fetch fallback.
+FROM python:2.7-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS extractor
+ARG JOBS=
+ENV JOBS=${JOBS}
+COPY deploy/extractor /build
+RUN bash /build/build.sh
+
 # The worker runs the analyzer, so it gets the AGPL package. Nothing in spica/
 # imports it; the boundary is the image, not just the module.
 FROM runtime AS worker
 COPY spica_analyzer ./spica_analyzer
+COPY --from=extractor /out /opt/spica-extractor
 CMD ["python", "-m", "spica.worker"]
 
 # The default target is the picker image. It comes last on purpose.

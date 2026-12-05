@@ -68,9 +68,9 @@ In the admin:
    merge and rename labels until the list makes sense to you.
 3. **Stations** → edit **Everything** or add another, tick the genres it should
    play, and add artists that walk outside them.
-4. **Library** → *Analyze the sound*. The worker downloads the extractor, the Gaia
-   models and the ranker weights into `state/models/`, then backfills. Progress and
-   both coverage numbers are on the same page.
+4. **Library** → *Analyze the sound*. The worker downloads the Gaia models and the
+   ranker weights into `state/models/`, uses the extractor built into the worker
+   image, then backfills. Progress and both coverage numbers are on the same page.
 5. **Settings** → optional Last.fm key and MusicBrainz contact for genres and
    similarity. Neither is needed to pick.
 
@@ -81,14 +81,21 @@ and nothing else, on Alpine (~200 MB) for amd64 and arm64. The worker runs a sec
 image, the same base plus the `spica_analyzer` package (AGPL, see
 `spica_analyzer/NOTICE`); it carries no ffmpeg and no ONNX runtime.
 
-The analyzer runs AcousticBrainz's published `streaming_extractor_music` v2.1_beta2, a
-static x86_64 binary, plus MTG's beta1 Gaia chains and the MIT ranker. All three are
-fetched into `state/models/` on first use (~110 MB); none is baked into the image, and
-none is vendored in the repository. The extractor has no arm64 build: on an arm64 host
-the worker logs the reason, and stations pick randomly with the guards.
+The analyzer runs `streaming_extractor_music` v2.1_beta2. The worker image builds it
+from the pinned Essentia commit (`e3940c0`) and the same libav/fftw/taglib versions
+AcousticBrainz used, with Spica's decode-once patch; the recipe, patch and SHA-256
+pins are in `deploy/extractor/`. It is a static x86_64 binary, so the build stage
+needs no glibc at runtime and is cached by Docker. The first `docker compose build`
+therefore takes a few minutes longer and needs network access.
 
-If the extractor or the models are already in `state/models/` (a restored backup, a
-mirror), the worker uses them and downloads nothing.
+The extractor is x86_64 only. On other architectures the build stage is skipped and
+the worker falls back to the published binary, which AcousticBrainz never built for
+arm64; those hosts run and pick randomly with the guards. A source checkout without
+the worker image can still fetch the published binary at runtime.
+
+MTG's beta1 Gaia chains and the MIT ranker are fetched into `state/models/` on first
+use (~100 MB); the non-commercial Gaia models are never baked into the image. Set
+`SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
 
 If you build locally, build two:
 

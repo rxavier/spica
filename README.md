@@ -160,24 +160,29 @@ The analysis pass runs once per track and stores what the picker needs:
 
 1. **Audio from Subsonic.** The worker fetches `/rest/stream?id=…`, writes one temporary
    file and deletes it. It never reads `/media`.
-2. **Low-level features.** AcousticBrainz's own published `streaming_extractor_music`
-   v2.1_beta2 (self-reports `music 1.0`). It is a static x86_64 binary fetched from the
-   MetaBrainz archive and SHA-1 verified; 443 numeric scalar leaves, including all 377
-   columns the ranker selects. It reports replay gain and the audio md5.
+2. **Low-level features.** `streaming_extractor_music` v2.1_beta2 (self-reports
+   `music 1.0`), the Essentia commit AcousticBrainz used. The worker image builds it
+   from pinned sources with a decode-once patch (`deploy/extractor/`); the published
+   static binary is the fallback for source checkouts or non-x86_64 hosts. 443 numeric
+   scalar leaves, including all 377 columns the ranker selects. It reports replay gain
+   and the audio md5.
 3. **High-level features.** The 18 beta1 Gaia/SVM chains produce the 71 probabilities
    (danceability, gender, genres, moods, timbre, voice). They reproduce
    AcousticBrainz's published values to 0.0072 on matched audio.
 4. **The embedding.** The ranker's track encoder turns `71 + 377 + year` into one
    256-d vector, stored beside the features.
 
-The extractor and the Gaia models are fetched into `state/models/` on first use; the
-ranker weights come from Hugging Face. A slice of 200 tracks is one job; the rest is
-requeued, so the cheap jobs interleave with a backfill.
+The Gaia models are fetched into `state/models/` on first use; the ranker weights come
+from Hugging Face. The extractor is built into the worker image (or fetched as the
+fallback described above). A slice of 200 tracks is one job; the rest is requeued, so
+the cheap jobs interleave with a backfill.
 
-**Cost.** A four-minute track takes about ten seconds of one core, extraction included.
-100,000 tracks is roughly 290 core-hours, so run the worker with a few processes and
-expect the first backfill to take days. Tracks that share audio are extracted once,
-keyed by md5; a new embedding model re-embeds from stored features without decoding
+**Cost.** A four-minute track takes about six or seven seconds of one core, extraction
+included (the bundled extractor decodes once, where the published binary decodes four
+times). 100,000 tracks is roughly 190 core-hours, so run the worker with a few
+processes and expect the first backfill to take days. Tracks that share audio are
+extracted once, keyed by md5; a new embedding model re-embeds from stored features
+without decoding
 anything.
 
 **Coverage.** A track with features but no embedding is not scored; a track with no
@@ -344,8 +349,9 @@ backfill catches up.
 The picker, the station code and the ranker model are MIT. The analyzer — the Gaia
 chain applier and the Essentia extractor it runs — is AGPL-3.0-or-later, and the beta1
 SVM models are CC BY-NC-SA 4.0 (non-commercial). The two ship as separate images; see
-[`spica_analyzer/NOTICE`](spica_analyzer/NOTICE). The extractor and the models are
-fetched at runtime, never vendored.
+[`spica_analyzer/NOTICE`](spica_analyzer/NOTICE). The extractor is built from pinned
+upstream sources with a patch in [`deploy/extractor/`](deploy/extractor/); no compiled
+binary is vendored, and the non-commercial models are fetched at runtime.
 
 ## Contributing
 

@@ -417,7 +417,16 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
     from spica_analyzer.pipeline import Analyzer, embed_pending
     from . import ranker as ranker_module
 
-    binary = extractor_module.fetch(config.EXTRACTOR_DIR, log=log)
+    if config.EXTRACTOR_BINARY:
+        binary = Path(config.EXTRACTOR_BINARY)
+        if not binary.is_file():
+            raise extractor_module.ExtractorError(
+                f"SPICA_EXTRACTOR points to {binary}, which does not exist")
+    elif config.BUNDLED_EXTRACTOR.is_file():
+        binary = config.BUNDLED_EXTRACTOR
+    else:
+        binary = extractor_module.fetch(config.EXTRACTOR_DIR, log=log)
+    log(f"analysis: extractor {binary}")
     models = extractor_module.fetch_models(config.GAIA_MODELS_DIR, log=log)
     ranker_module.fetch(config.RANKER_DIR, log=log)
     ranker = ranker_module.Ranker.load(config.RANKER_DIR)

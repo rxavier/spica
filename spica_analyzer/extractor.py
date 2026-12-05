@@ -1,9 +1,13 @@
-"""The AcousticBrainz extractor: fetch the v2.1_beta2 binary, run it, flatten it.
+"""The AcousticBrainz extractor: locate, run and flatten it.
 
-The binary is the one AcousticBrainz published, not a local Essentia build:
-different compilers and libav versions shift the descriptors, and the whole
-point is matching the archive. It is statically linked (verified on the x86_64
-release), so it runs on Alpine; there is no arm64 build.
+Two binaries are supported, both built from the same Essentia commit and the
+same libav/fftw/taglib pins, so they agree within the extractor's own run-to-run
+noise:
+
+- the x86_64 binary AcousticBrainz published for v2.1_beta2, fetched and
+  SHA-1 verified on first use (the fallback for source checkouts and arm64);
+- a local static build of that commit with Spica's decode-once patch, baked
+  into the worker image by ``deploy/extractor`` (x86_64 only).
 
 The output has 443 numeric scalar leaves, including all 377 columns the ranker
 selects. Vectors (barkbands, hpcp, ...) are not needed by the model and are not
