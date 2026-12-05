@@ -68,9 +68,9 @@ In the admin:
    merge and rename labels until the list makes sense to you.
 3. **Stations** → edit **Everything** or add another, tick the genres it should
    play, and add artists that walk outside them.
-4. **Library** → *Analyze the sound*. The worker downloads the Gaia models and the
-   ranker weights into `state/models/`, uses the extractor built into the worker
-   image, then backfills. Progress and both coverage numbers are on the same page.
+4. **Library** → *Analyze the sound*. The worker downloads the ranker weights into
+   `state/models/`, uses the extractor built into the worker image, then backfills.
+   Progress and both coverage numbers are on the same page.
 5. **Settings** → optional Last.fm key and MusicBrainz contact for genres and
    similarity. Neither is needed to pick.
 
@@ -93,8 +93,9 @@ the worker falls back to the published binary, which AcousticBrainz never built 
 arm64; those hosts run and pick randomly with the guards. A source checkout without
 the worker image can still fetch the published binary at runtime.
 
-MTG's beta1 Gaia chains and the MIT ranker are fetched into `state/models/` on first
-use (~100 MB); the non-commercial Gaia models are never baked into the image. Set
+The MIT ranker weights are fetched into `state/models/` on first use (~7 MB). The
+released ranker uses the low-level descriptors and the year only; the Gaia/SVM
+classifier models are not fetched or run. Set
 `SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
 
 If you build locally, build two:

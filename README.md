@@ -36,7 +36,7 @@ to costs a decode, not an encode; with two stations on air the process sits at r
   On top of that, every pick removes what is on air, everything queued, the last 40
   plays, the last 12 record artists and the album that just finished.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
-  own extractor and MTG's beta1 classifiers; the picker scores the stored embedding.
+  own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
   random with repeat guards, not "less good".
 - **Repeat penalties, when you want them.** Off by default. Three independent toggles
@@ -169,20 +169,18 @@ The analysis pass runs once per track and stores what the picker needs:
    static binary is the fallback for source checkouts or non-x86_64 hosts. 443 numeric
    scalar leaves, including all 377 columns the ranker selects. It reports replay gain
    and the audio md5.
-3. **High-level features.** The 18 beta1 Gaia/SVM chains produce the 71 probabilities
-   (danceability, gender, genres, moods, timbre, voice). They reproduce
-   AcousticBrainz's published values to 0.0072 on matched audio.
-4. **The embedding.** The ranker's track encoder turns `71 + 377 + year` into one
-   256-d vector, stored beside the features.
+3. **The embedding.** The ranker's track encoder turns `377 + year` into one 256-d
+   vector, stored beside the features. The published ranker no longer uses the 71
+   AcousticBrainz high-level classifier probabilities; the Gaia chains and their
+   non-commercial model files are not fetched or run.
 
-The Gaia models are fetched into `state/models/` on first use; the ranker weights come
-from Hugging Face. The extractor is built into the worker image (or fetched as the
-fallback described above). A slice of 200 tracks is one job; the rest is requeued, so
-the cheap jobs interleave with a backfill.
+The ranker weights come from Hugging Face. The extractor is built into the worker image
+(or fetched as the fallback described above). A slice of 200 tracks is one job; the
+rest is requeued, so the cheap jobs interleave with a backfill.
 
-**Cost.** A four-minute track takes about six or seven seconds of one core, extraction
+**Cost.** A four-minute track takes about five or six seconds of one core, extraction
 included (the bundled extractor decodes once, where the published binary decodes four
-times). 100,000 tracks is roughly 190 core-hours, so run the worker with a few
+times). 100,000 tracks is roughly 160 core-hours, so run the worker with a few
 processes and expect the first backfill to take days. Tracks that share audio are
 extracted once, keyed by md5; a new embedding model re-embeds from stored features
 without decoding
@@ -325,7 +323,7 @@ the state lives in `state/analysis.db` and `state/models/`.
 A station nobody listens to is cheap: the picker only picks for a station with a live
 mount and a listener, and the encoders close after `IDLE_STOP_S`. Idle, the picker is
 about 190 MB and about 4% of one core with two stations on air. One analysis process
-adds ~90 MB for the Gaia chains and the extractor's own short-lived process.
+adds ~10 MB for the ranker plus the extractor's own short-lived process.
 
 ## State
 
@@ -333,8 +331,8 @@ adds ~90 MB for the Gaia chains and the extractor's own short-lived process.
 config/                     stations.json, icecast.xml, spica.liq, providers.json
 state/
   index.db                  the library index, genres, popularity, similarity
-  analysis.db               features (443 + 71) and the 256-d embeddings
-  models/                   the extractor, the Gaia chains, the ranker weights
+  analysis.db               the 443 low-level features and the 256-d embeddings
+  models/                   the extractor and the ranker weights
   pools/<station>.m3u       the fallback rotation
   queue/<station>.txt       the one track waiting for the mixer
   now/<station>.txt         what the mixer has on air
@@ -349,15 +347,14 @@ backfill catches up.
 
 ## Licence
 
-The picker, the station code and the ranker model are MIT. The analyzer — the Gaia
-chain applier and the Essentia extractor it runs — is AGPL-3.0-or-later, and the beta1
-SVM models are CC BY-NC-SA 4.0 (non-commercial). The two ship as separate images; see
+The picker, the station code and the ranker model are MIT. The analyzer — the Essentia
+extractor it runs — is AGPL-3.0-or-later. The two ship as separate images; see
 [`spica_analyzer/NOTICE`](spica_analyzer/NOTICE). The extractor is built from pinned
 upstream sources with a patch in [`deploy/extractor/`](deploy/extractor/); no compiled
-binary is vendored, and the non-commercial models are fetched at runtime.
+binary is vendored. The ranker weights are MIT and fetched at runtime.
 
 ## Contributing
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md). The tests never touch the network, a model or
-a real station; the analyzer and the real-chain parity test skip unless their
-directories are pointed at by `SPICA_RANKER_DIR` / `SPICA_GAIA_MODELS`.
+a real station; the real-model parity test skips unless `SPICA_RANKER_DIR` points at a
+checkpoint.

@@ -2,17 +2,16 @@
 
 Two stages write here and one reads:
 
-- the analysis pass fetches audio, runs the AcousticBrainz extractor and the Gaia
-  chain, and saves :class:`Feature` (all 527 low-level values, the 71 high-level
-  probabilities, the year);
+- the analysis pass fetches audio, runs the AcousticBrainz extractor, and saves
+  :class:`Feature` (all 527 low-level values and the year);
 - the embedding pass runs :class:`spica.ranker.Ranker` over stored features and
   saves the vector, keyed by the model id;
 - the picker loads the vectors and never touches the raw features.
 
-The feature version covers the extractor, the Gaia models and the flattening. The
-embedding model id covers the checkpoint and its preprocessing. Bumping either one
-invalidates exactly its stage: a new model re-embeds without decoding audio, a new
-extractor recomputes everything.
+The feature version covers the extractor and the flattening. The embedding model id
+covers the checkpoint and its preprocessing. Bumping either one invalidates exactly
+its stage: a new model re-embeds without decoding audio, a new extractor recomputes
+everything.
 """
 
 from __future__ import annotations
@@ -28,12 +27,11 @@ from . import ranker as ranker_module
 from .queries import features as feature_queries
 from .queries import tracks as track_queries
 
-# The extractor's self-reported vintage, the beta1 Gaia models and the flattening.
-EXTRACTOR = "essentia 2.1-beta2 / music 1.0 / gaia beta1"
-FEATURE_VERSION = "ab-music-1.0/gaia-beta1/1"
+# The extractor's self-reported vintage and the flattening.
+EXTRACTOR = "essentia 2.1-beta2 / music 1.0 / lowlevel"
+FEATURE_VERSION = "ab-music-1.0/lowlevel/1"
 
 LOW = "low"
-HIGH = "high"
 
 
 class FeatureError(RuntimeError):
@@ -46,7 +44,6 @@ class Feature:
 
     track_id: str
     lowlevel: np.ndarray
-    highlevel: np.ndarray
     year: int = 0
     replay_gain: float | None = None
     md5: str = ""
@@ -94,7 +91,6 @@ def _feature(row) -> Feature:
     return Feature(
         track_id=row["track_id"],
         lowlevel=_array(row["lowlevel"], np.float32),
-        highlevel=_array(row["highlevel"], np.float32),
         year=int(row["year"]),
         replay_gain=row["replay_gain"],
         md5=row["audio_md5"],
@@ -108,37 +104,31 @@ def dimensions(conn, kind: str = LOW) -> list[str]:
     return feature_queries.dims(conn, kind)
 
 
-def register_dimensions(conn, low_names: list[str], high_names: list[str]) -> None:
+def register_dimensions(conn, low_names: list[str]) -> None:
     """Record the extractor's scalar names once, in order.
 
     A changed set is a different feature contract, not a migration: bump
     ``FEATURE_VERSION`` and re-analyse rather than silently mixing columns.
     """
-    for kind, names in ((LOW, low_names), (HIGH, high_names)):
-        if len(set(names)) != len(names):
-            raise FeatureError(f"duplicate {kind} dimensions")
-        existing = feature_queries.dims(conn, kind)
-        if existing and existing != list(names):
-            raise FeatureError(
-                f"{kind} dimensions changed; bump FEATURE_VERSION and re-analyse")
-        if not existing:
-            feature_queries.set_dims(conn, kind, list(names))
+    if len(set(low_names)) != len(low_names):
+        raise FeatureError("duplicate low dimensions")
+    existing = feature_queries.dims(conn, LOW)
+    if existing and existing != list(low_names):
+        raise FeatureError(
+            "low dimensions changed; bump FEATURE_VERSION and re-analyse")
+    if not existing:
+        feature_queries.set_dims(conn, LOW, list(low_names))
 
 
 def save(conn, feature: Feature) -> None:
     low = np.asarray(feature.lowlevel, dtype=np.float32).reshape(-1)
-    high = np.asarray(feature.highlevel, dtype=np.float32).reshape(-1)
     low_dims = feature_queries.dims(conn, LOW)
-    high_dims = feature_queries.dims(conn, HIGH)
     if not low_dims or len(low) != len(low_dims):
         raise FeatureError(
             f"low-level vector has {len(low)} values, store expects {len(low_dims)}")
-    if not high_dims or len(high) != len(high_dims):
-        raise FeatureError(
-            f"high-level vector has {len(high)} values, store expects {len(high_dims)}")
     feature_queries.insert_feature(conn, (
         feature.track_id, feature.md5, feature.extractor, feature.version,
-        _blob(low, np.float32), _blob(high, np.float32), feature.replay_gain,
+        _blob(low, np.float32), feature.replay_gain,
         int(feature.year), int(feature.analyzed_at or time.time()),
     ))
 

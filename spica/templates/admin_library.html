@@ -81,7 +81,7 @@
           <div class="sub">{{ coverage.analysis.features.known }} of {{ coverage.analysis.features.total }} tracks have features{% if coverage.analysis.embeddings %} · {{ coverage.analysis.embeddings.percent }}% embedded{% endif %}</div>
         </td>
         <td class="sub">AcousticBrainz features and the 256-d embedding the ranker scores.</td>
-        <td class="sub">Essentia v2.1_beta2 and the beta1 Gaia chains on the worker; about 6 s per track.</td>
+        <td class="sub">Essentia v2.1_beta2 and the low-level ranker on the worker; about 6 s per track.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="analysis">
@@ -94,7 +94,7 @@
         <td class="strong">Audio analysis</td>
         <td class="sub">not analysed yet</td>
         <td class="sub">The ranker needs features before it can score a track.</td>
-        <td class="sub">Essentia v2.1_beta2 and the beta1 Gaia chains on the worker; about 6 s per track.</td>
+        <td class="sub">Essentia v2.1_beta2 and the low-level ranker on the worker; about 6 s per track.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="analysis">

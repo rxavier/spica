@@ -1,14 +1,7 @@
-"""The analyzer pipeline: flatten, version checks, dedupe, storage and embedding.
-
-The real extractor and the 83 MB Gaia models are not used here; the pipeline is
-tested with a fake extractor output and a fake classifier. The chain itself is
-exercised by the skipped test when SPICA_GAIA_MODELS points at a model directory.
-"""
+"""The analyzer pipeline: flatten, version checks, dedupe, storage and embedding."""
 
 from __future__ import annotations
 
-import json
-import os
 from pathlib import Path
 
 import numpy as np
@@ -17,9 +10,7 @@ import pytest
 from spica import features
 from spica_analyzer import extractor
 from spica_analyzer import pipeline
-from spica_analyzer.gaia import Classifier, ModelsMissing
 
-HIGH = [f"hl_test_{i}" for i in range(71)]
 LOW = [f"ll_lowlevel_f{i:03d}" for i in range(377)]
 
 
@@ -34,22 +25,16 @@ def _doc(replay_gain=-7.5):
     }
 
 
-class FakeGaia:
-    def vector(self, doc, columns):
-        return np.full(len(columns), 1.0 / len(columns), dtype=np.float32)
-
-
 class FakeRanker:
-    config = {"lowlevel_columns": LOW, "highlevel_columns": HIGH}
+    config = {"lowlevel_columns": LOW}
 
-    def encode(self, highlevel, lowlevel, year):
+    def encode(self, lowlevel, year):
         assert len(lowlevel) == len(LOW)
         return np.ones((1, 256), dtype=np.float32)
 
 
 def _analyzer():
-    return pipeline.Analyzer(binary=None, gaia=FakeGaia(), ranker=FakeRanker(),
-                             model="model-1", high_columns=HIGH)
+    return pipeline.Analyzer(binary=None, ranker=FakeRanker(), model="model-1")
 
 
 @pytest.fixture()
@@ -119,7 +104,6 @@ def test_analyze_saves_features_and_embedding(store, tmp_path, monkeypatch):
     assert feature.replay_gain == -7.5
     assert np.array_equal(feature.lowlevel[:377], np.arange(377, dtype=np.float32))
     assert len(feature.lowlevel) == 380
-    assert len(feature.highlevel) == 71
     assert len(features.dimensions(store)) == 380     # 377 + bpm + length + gain
     stored = features.get(store, "t1")
     assert stored is not None and np.array_equal(stored.lowlevel, feature.lowlevel)
@@ -146,7 +130,6 @@ def test_analyze_reuses_features_for_the_same_audio(store, tmp_path, monkeypatch
     assert len(calls) == 1, "the second track must not be extracted again"
     assert two.year == 2004
     assert np.array_equal(one.lowlevel, two.lowlevel)
-    assert np.array_equal(one.highlevel, two.highlevel)
     assert features.get(store, "t2").replay_gain == -7.5
 
 
@@ -161,36 +144,6 @@ def test_embed_pending_fills_a_changed_model(store, tmp_path, monkeypatch):
     assert analyzer.embed_pending(store) == 1
     assert features.embedding_todo(store, "model-1") == []
     assert analyzer.embed_pending(store) == 0
-
-
-MODELS = os.environ.get("SPICA_GAIA_MODELS")
-
-
-def test_classifier_needs_the_eighteen_chains(tmp_path):
-    with pytest.raises(ModelsMissing):
-        Classifier(tmp_path)
-
-
-@pytest.mark.skipif(not MODELS, reason="set SPICA_GAIA_MODELS to the svm_beta1 directory")
-def test_real_chains_produce_71_probabilities():
-    classifier = Classifier(MODELS)
-    out = classifier.classify(_doc())
-    assert len(out) == 18
-    assert all(abs(sum(chain.values()) - 1.0) < 1e-6 for chain in out.values())
-    assert sum(len(chain) for chain in out.values()) == 71
-
-
-@pytest.mark.skipif(not MODELS, reason="set SPICA_GAIA_MODELS to the svm_beta1 directory")
-def test_the_vectorised_chain_matches_the_reference_output():
-    """The numpy kernel must reproduce the scalar reference exactly."""
-    classifier = Classifier(MODELS)
-    columns = [f"hl_{chain.name}_{label}"
-               for chain in classifier.chains for label in chain.classes]
-    fixture = json.loads(
-        (Path(__file__).parent / "fixtures" / "gaia_synthetic.json").read_text())
-    assert columns == fixture["columns"]
-    vector = classifier.vector(_doc(), columns)
-    assert np.max(np.abs(vector - np.array(fixture["vector"], dtype=np.float32))) < 1e-9
 
 
 def _id3(seed: bytes) -> bytes:

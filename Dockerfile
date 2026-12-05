@@ -5,9 +5,8 @@
 #
 # The analyzer's Essentia extractor is built here, once, from the pinned source
 # commit and Spica's patch (deploy/extractor). The result is a static x86_64
-# binary copied into the worker image; the beta1 models are still fetched at
-# runtime because they are CC BY-NC-SA. Both images are Alpine; the static
-# extractor needs no glibc at runtime.
+# binary copied into the worker image; the ranker weights are fetched at runtime.
+# Both images are Alpine; the static extractor needs no glibc at runtime.
 ARG BASE=python:3.14-alpine
 FROM ${BASE} AS builder
 

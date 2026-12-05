@@ -1,9 +1,9 @@
 """Reads and writes over the Essentia feature store in analysis.db.
 
-The extractor and the Gaia chain stay in their own modules; this holds the schema
-and the statements. The store is versioned twice: one version for the feature
-pipeline (extractor + model files + flattening) and one per embedding model, so a
-changed model re-embeds from stored features without decoding audio again.
+The extractor stays in its own module; this holds the schema and the statements.
+The store is versioned twice: one version for the feature pipeline (extractor +
+flattening) and one per embedding model, so a changed model re-embeds from stored
+features without decoding audio again.
 
 ``track_features`` and ``track_embeddings`` are new tables in the same
 ``analysis.db`` the old EffNet pipeline uses; the old ``track_analysis`` table is
@@ -27,7 +27,6 @@ CREATE TABLE IF NOT EXISTS track_features (
     extractor   TEXT NOT NULL DEFAULT '',
     version     TEXT NOT NULL,
     lowlevel    BLOB NOT NULL,
-    highlevel   BLOB NOT NULL,
     replay_gain REAL,
     year        INTEGER NOT NULL DEFAULT 0,
     analyzed_at INTEGER NOT NULL DEFAULT 0
@@ -51,7 +50,7 @@ CREATE TABLE IF NOT EXISTS analysis_skips (
 CREATE INDEX IF NOT EXISTS analysis_skips_version ON analysis_skips(version);
 """
 
-FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel, highlevel,"
+FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel,"
                    " replay_gain, year, analyzed_at")
 
 
@@ -76,7 +75,7 @@ def insert_feature(conn: sqlite3.Connection, values: tuple) -> None:
     with conn:
         conn.execute(
             f"INSERT OR REPLACE INTO track_features ({FEATURE_COLUMNS})"
-            " VALUES (?,?,?,?,?,?,?,?,?)", values)
+            " VALUES (?,?,?,?,?,?,?,?)", values)
 
 
 def feature_row(conn: sqlite3.Connection, track_id: str) -> sqlite3.Row | None:
@@ -142,7 +141,7 @@ def embedding_todo(conn: sqlite3.Connection, model: str,
                    version: str) -> list[sqlite3.Row]:
     """Feature rows that have no current embedding: missing, old model, old year."""
     return conn.execute(
-        "SELECT f.track_id, f.highlevel, f.lowlevel, f.year"
+        "SELECT f.track_id, f.lowlevel, f.year"
         " FROM track_features f"
         " LEFT JOIN track_embeddings e ON e.track_id = f.track_id"
         "   AND e.model = ? AND e.year = f.year"

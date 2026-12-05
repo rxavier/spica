@@ -1,21 +1,9 @@
-Spica's analyzer is not MIT. It combines three third-party works, each with its
-own licence, and the combination is AGPL-3.0-or-later.
+Spica's analyzer is not MIT. It runs Essentia's extractor, which is
+AGPL-3.0-or-later, and the combination is AGPL-3.0-or-later. The picker
+package, spica/, and the ranker model (rxavier/spica-ranker) are MIT and do
+not depend on anything in this directory.
 
-1. spica_analyzer/gaia/history.py, svm.py, classify.py
-
-   Adapted from Lempi (https://github.com/MangoCats/Lempi), files
-   tools/gaia_history.py, tools/gaia_predict.py and tools/gaia_classify.py at
-   commit d7280eb1d11c0584b7651214626e514d32df9b96, AGPL-3.0-or-later.
-
-   Changes: the reference-database verification and command-line entry points
-   were removed; the model directory is explicit; Classifier.vector maps the 71
-   probabilities into the released ranker's column order; imports were adapted
-   for this package. The transform applier, the libsvm parser and the
-   probability coupling are unchanged.
-
-   Source: https://github.com/MangoCats/Lempi
-
-2. AcousticBrainz's extractor
+1. AcousticBrainz's extractor
 
    Essentia streaming_extractor_music v2.1_beta2 (self-reports "music 1.0"),
    by the Music Technology Group, Universitat Pompeu Fabra, AGPL-3.0.
@@ -41,13 +29,9 @@ own licence, and the combination is AGPL-3.0-or-later.
    SHA-256 in deploy/extractor/build.sh. If you run Spica as a network service,
    keep that file and the patch available to users, as AGPL section 13 asks.
 
-3. The beta1 SVM models (fetched at runtime, never in this repository)
+2. The released ranker
 
-   18 Gaia .history chains and their libsvm .param files, by MTG,
-   CC BY-NC-SA 4.0. Non-commercial use only; commercial use needs a licence
-   from MTG.
-
-   Source: https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/svm_models/
-
-The picker package, spica/, and the ranker model (rxavier/spica-ranker) are
-MIT and do not depend on anything in this directory.
+   rxavier/spica-ranker, MIT. It uses the extractor's 377 low-level
+   descriptors and the release year; it does not use the AcousticBrainz
+   high-level classifier probabilities or the Gaia/SVM chains. The
+   non-commercial Gaia model files are no longer fetched or used.

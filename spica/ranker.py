@@ -1,9 +1,11 @@
 """The published next-track ranker, as numpy.
 
-``rxavier/spica-ranker`` (MIT) is a 1.8M-parameter model that scores one track as the
-continuation of a short context. This module is the whole forward pass without torch
-or onnxruntime: the track encoder (used once per track by the analysis pass), the
-context transformer, the cross-attention head (used once per pick).
+``rxavier/spica-ranker`` (MIT) is a 1.7M-parameter model that scores one track as the
+continuation of a short context. It uses the 377 low-level Essentia descriptors plus
+the release year; the 71 high-level classifier probabilities are deliberately not an
+input. This module is the whole forward pass without torch or onnxruntime: the track
+encoder (used once per track by the analysis pass), the context transformer, the
+cross-attention head (used once per pick).
 
 Weights are the published ``model.safetensors`` plus ``config.json``. Nothing here
 downloads them; the caller points at a directory that holds both.
@@ -137,13 +139,27 @@ WEIGHTS_BASE = "https://huggingface.co/rxavier/spica-ranker/resolve/main/"
 WEIGHTS_FILES = ("config.json", "model.safetensors")
 
 
+def _current(directory: Path) -> bool:
+    """True for the released low-level checkpoint, false for the old high-level one."""
+    try:
+        config = json.loads((directory / "config.json").read_text())
+    except (OSError, ValueError):
+        return False
+    return "high_dim" not in (config.get("model") or {})
+
+
 def fetch(directory: str | Path, log=print) -> Path:
-    """Download the published checkpoint into ``directory`` on first use."""
+    """Download the published checkpoint into ``directory`` on first use.
+
+    A directory written by the old high-level checkpoint is replaced in place:
+    the architecture changed, so its config and weights are both stale.
+    """
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
+    refresh = not _current(directory)
     for name in WEIGHTS_FILES:
         target = directory / name
-        if target.exists():
+        if target.exists() and not refresh:
             continue
         log(f"ranker: downloading {name}")
         part = target.with_name(target.name + ".part")
@@ -201,7 +217,6 @@ class Ranker:
             raise RankerError(f"expected nhead={N_HEAD}, got {model.get('nhead')}")
         self.config = config
         self.weights = weights
-        self.high_dim = int(model["high_dim"])
         self.low_dim = int(model["low_dim"])
         self.low_mean = np.asarray(config["lowlevel_mean"], dtype=np.float32)
         self.low_std = np.asarray(config["lowlevel_std"], dtype=np.float32)
@@ -235,27 +250,21 @@ class Ranker:
         z = np.where(year > 0, (year - self.year_mean) / self.year_std, 0.0)
         return np.stack([z.astype(np.float32), known], axis=-1)
 
-    def encode(self, highlevel: np.ndarray, lowlevel: np.ndarray,
-               year: np.ndarray) -> np.ndarray:
+    def encode(self, lowlevel: np.ndarray, year: np.ndarray) -> np.ndarray:
         """Track features -> 256-d vectors. Raw low-level units in, float32 out."""
-        high = np.atleast_2d(np.asarray(highlevel, dtype=np.float32))
         low = np.atleast_2d(np.asarray(lowlevel, dtype=np.float32))
-        if high.shape[-1] != self.high_dim or low.shape[-1] != self.low_dim:
+        if low.shape[-1] != self.low_dim:
             raise RankerError(
-                f"expected {self.high_dim} high-level and {self.low_dim} low-level "
-                f"values, got {high.shape[-1]} and {low.shape[-1]}")
-        if len(high) != len(low):
-            raise RankerError("highlevel and lowlevel rows differ")
+                f"expected {self.low_dim} low-level values, got {low.shape[-1]}")
+        years = np.asarray(year, dtype=np.float32).reshape(-1)
+        if len(years) != len(low):
+            raise RankerError("lowlevel and year rows differ")
         w = self.weights
-        h = _gelu(_linear(high, w, "encoder.highlevel_net.0"))
-        h = _gelu(_linear(h, w, "encoder.highlevel_net.3"))
-        h = _layernorm(h, w["encoder.highlevel_net.5.weight"],
-                       w["encoder.highlevel_net.5.bias"])
         lo = _gelu(_linear(self.standardise(low), w, "encoder.lowlevel_net.0"))
         lo = _layernorm(lo, w["encoder.lowlevel_net.3.weight"],
                         w["encoder.lowlevel_net.3.bias"])
         yr = _gelu(_linear(self._year_features(year), w, "encoder.year_net.0"))
-        z = _linear(np.concatenate([h, lo, yr], axis=-1), w, "encoder.proj.0")
+        z = _linear(np.concatenate([lo, yr], axis=-1), w, "encoder.proj.0")
         z = _layernorm(z, w["encoder.proj.1.weight"], w["encoder.proj.1.bias"])
         return _gelu(z)
 

@@ -48,13 +48,12 @@ EXTRACTOR_DIR = MODELS_DIR / "extractor"
 # worker falls back to fetching AcousticBrainz's published binary.
 BUNDLED_EXTRACTOR = Path("/opt/spica-extractor/streaming_extractor_music")
 EXTRACTOR_BINARY = os.environ.get("SPICA_EXTRACTOR", "").strip()
-GAIA_MODELS_DIR = MODELS_DIR / "gaia"
 RANKER_DIR = MODELS_DIR / "ranker"
 # Tracks per job slice: enough to make progress, few enough that genre and
 # MusicBrainz work is not starved behind a multi-hour backfill.
 ANALYSIS_SLICE = int(os.environ.get("SPICA_ANALYSIS_SLICE", "200"))
-# Processes for one analysis job. Each loads the 18 Gaia chains (~7 s, ~90 MB);
-# the extractor itself is one short-lived process per track.
+# Processes for one analysis job. Each loads the ranker (~7 MB); the extractor
+# itself is one short-lived process per track.
 ANALYSIS_WORKERS = int(os.environ.get("SPICA_ANALYSIS_WORKERS", "0")) or min(2, os.cpu_count() or 1)
 # How much of a station must have an embedding before the ranker is trusted with
 # it. Below this the station draws uniformly from its guards, so a half-analysed

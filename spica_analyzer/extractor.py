@@ -21,7 +21,6 @@ import hashlib
 import json
 import os
 import platform
-import re
 import shutil
 import subprocess
 import tarfile
@@ -33,7 +32,6 @@ import numpy as np
 EXTRACTOR_VERSION = "music 1.0"
 ESSENTIA_VERSION = "2.1-beta2"
 BASE = "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/extractors/"
-MODELS_BASE = "https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/svm_models/"
 
 ARCHIVES = {
     "x86_64": ("essentia-extractor-v2.1_beta2-linux-x86_64.tar.gz",
@@ -110,24 +108,6 @@ def fetch(directory: str | Path, log=print) -> Path:
     if not binary.exists():
         raise ExtractorError(f"{name} did not contain {BINARY}")
     return binary
-
-
-def fetch_models(directory: str | Path, log=print) -> Path:
-    """The 18 beta1 chains (.history + .param), downloaded on first use."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    if len(list(directory.glob("*.history"))) == 18:
-        return directory
-    with urllib.request.urlopen(MODELS_BASE, timeout=60) as response:
-        listing = response.read().decode("utf-8", "replace")
-    names = sorted(set(re.findall(r'href="([^"]+\.(?:history|param))"', listing)))
-    if len(names) != 36:
-        raise ExtractorError(f"expected 36 model files in {MODELS_BASE}, found {len(names)}")
-    for name in names:
-        if not (directory / name).exists():
-            log(f"gaia: downloading {name}")
-            _download(MODELS_BASE + name, directory / name, timeout=300.0)
-    return directory
 
 
 def check_version(doc: dict) -> None:

@@ -255,21 +255,19 @@ def run_similarity(conn, job_id: int, log=print) -> dict:
 
 # ------------------------------------------------------- audio analysis (optional)
 #
-# One extractor subprocess per track; the 18 Gaia chains and the ranker encoder
-# load once per worker process. A slice, not the whole backlog: the other
-# follow-ups should not wait behind a multi-hour backfill.
+# One extractor subprocess per track; the ranker encoder loads once per worker
+# process. A slice, not the whole backlog: the other follow-ups should not wait
+# behind a multi-hour backfill.
 
 _ANALYZER = None
 _STORE = None
 
 
-def _analysis_init(binary: str, models_dir: str, ranker_dir: str,
-                   store_path: str) -> None:
+def _analysis_init(binary: str, ranker_dir: str, store_path: str) -> None:
     global _ANALYZER, _STORE
     from spica_analyzer.pipeline import Analyzer
 
-    _ANALYZER = Analyzer.build(binary=binary, models_dir=models_dir,
-                               ranker_dir=ranker_dir)
+    _ANALYZER = Analyzer.build(binary=binary, ranker_dir=ranker_dir)
     _STORE = features.connect(store_path)
 
 
@@ -427,7 +425,6 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
     else:
         binary = extractor_module.fetch(config.EXTRACTOR_DIR, log=log)
     log(f"analysis: extractor {binary}")
-    models = extractor_module.fetch_models(config.GAIA_MODELS_DIR, log=log)
     ranker_module.fetch(config.RANKER_DIR, log=log)
     ranker = ranker_module.Ranker.load(config.RANKER_DIR)
     model = ranker_module.model_id(config.RANKER_DIR)
@@ -467,11 +464,11 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
                     tasks, _analysis_task, on_result, on_error, workers, conn,
                     job_id, total, process_pool=True,
                     initializer=_analysis_init,
-                    initargs=(str(binary), str(models), str(config.RANKER_DIR),
+                    initargs=(str(binary), str(config.RANKER_DIR),
                               str(features.store_path())),
                 )
             else:
-                analyzer = Analyzer.build(binary=binary, models_dir=models,
+                analyzer = Analyzer.build(binary=binary,
                                           ranker_dir=config.RANKER_DIR)
                 for i, (track_id, year, suffix) in enumerate(tasks, 1):
                     try:

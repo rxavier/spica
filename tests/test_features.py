@@ -10,13 +10,12 @@ from spica.features import Feature, FeatureError
 from tests.factories import insert_track
 
 LOW = [f"low.{i}" for i in range(4)]
-HIGH = [f"high.{i}" for i in range(3)]
 
 
 @pytest.fixture()
 def store(tmp_path):
     conn = features.connect(tmp_path / "analysis.db", create=True)
-    features.register_dimensions(conn, LOW, HIGH)
+    features.register_dimensions(conn, LOW)
     yield conn
     conn.close()
 
@@ -35,7 +34,6 @@ def _index(tmp_path):
 def _feature(track_id="a", *, year=1998, md5="", version=features.FEATURE_VERSION):
     return Feature(track_id=track_id,
                    lowlevel=np.arange(4, dtype=np.float32) + 0.5,
-                   highlevel=np.array([0.1, 0.2, 0.3], dtype=np.float32),
                    year=year, md5=md5, version=version, replay_gain=-6.5)
 
 
@@ -46,21 +44,19 @@ def test_feature_roundtrip(store):
     assert got.md5 == "abc" and got.year == 1998
     assert got.replay_gain == -6.5
     assert np.array_equal(got.lowlevel, np.arange(4, dtype=np.float32) + 0.5)
-    assert np.array_equal(got.highlevel, np.array([0.1, 0.2, 0.3], dtype=np.float32))
     assert features.get(store, "missing") is None
 
 
 def test_dimensions_are_stable_and_a_change_is_rejected(store):
     assert features.dimensions(store) == LOW
     with pytest.raises(FeatureError):
-        features.register_dimensions(store, ["other"] * 4, HIGH)
+        features.register_dimensions(store, ["other"] * 4)
     with pytest.raises(FeatureError):
-        features.register_dimensions(store, ["x", "x", "y", "z"], HIGH)
+        features.register_dimensions(store, ["x", "x", "y", "z"])
 
 
 def test_save_rejects_a_wrong_width(store):
-    bad = Feature(track_id="a", lowlevel=np.zeros(3, np.float32),
-                  highlevel=np.zeros(3, np.float32))
+    bad = Feature(track_id="a", lowlevel=np.zeros(3, np.float32))
     with pytest.raises(FeatureError):
         features.save(store, bad)
 
