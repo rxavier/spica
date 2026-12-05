@@ -161,11 +161,7 @@ def now_playing(st, states: dict | None = None) -> dict:
 
 SOURCE_LABELS = {
     "dj": "Pick",
-    "llm": "Pick",                 # entries written before the rename
     "fallback_rotation": "Rotation",
-    "standby": "Rotation",         # entries written before the rename
-    "pool": "Rotation",
-    "manual": "Manual",
 }
 
 
