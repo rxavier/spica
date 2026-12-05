@@ -42,6 +42,13 @@ CREATE TABLE IF NOT EXISTS track_embeddings (
     updated_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS track_embeddings_model ON track_embeddings(model);
+CREATE TABLE IF NOT EXISTS analysis_skips (
+    track_id   TEXT PRIMARY KEY,
+    version    TEXT NOT NULL,
+    reason     TEXT NOT NULL DEFAULT '',
+    skipped_at INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS analysis_skips_version ON analysis_skips(version);
 """
 
 FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel, highlevel,"
@@ -89,6 +96,18 @@ def feature_ids(conn: sqlite3.Connection, version: str) -> set[str]:
         "SELECT track_id FROM track_features WHERE version = ?", (version,))}
 
 
+def skip_ids(conn: sqlite3.Connection, version: str) -> set[str]:
+    return {row["track_id"] for row in conn.execute(
+        "SELECT track_id FROM analysis_skips WHERE version = ?", (version,))}
+
+
+def insert_skip(conn: sqlite3.Connection, values: tuple) -> None:
+    with conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO analysis_skips"
+            " (track_id, version, reason, skipped_at) VALUES (?,?,?,?)", values)
+
+
 def feature_rows(conn: sqlite3.Connection, version: str) -> list[sqlite3.Row]:
     return conn.execute(
         f"SELECT {FEATURE_COLUMNS} FROM track_features WHERE version = ?",
@@ -134,3 +153,4 @@ def delete_track(conn: sqlite3.Connection, track_id: str) -> None:
     with conn:
         conn.execute("DELETE FROM track_features WHERE track_id = ?", (track_id,))
         conn.execute("DELETE FROM track_embeddings WHERE track_id = ?", (track_id,))
+        conn.execute("DELETE FROM analysis_skips WHERE track_id = ?", (track_id,))

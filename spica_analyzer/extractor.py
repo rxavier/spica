@@ -53,6 +53,14 @@ class ExtractorError(RuntimeError):
     """The extractor is missing, failed, or is not the release Spica expects."""
 
 
+class SilentAudioError(ExtractorError):
+    """The extractor found no usable audio (its exit-4/exit-5 path).
+
+    This is a property of the file, not a transient failure: the backfill should
+    record it and stop retrying that track.
+    """
+
+
 def _download(url: str, target: Path, timeout: float = 120.0) -> None:
     if target.exists():
         return
@@ -139,7 +147,10 @@ def run(binary: str | Path, audio: str | Path, output: str | Path,
                           capture_output=True, timeout=timeout, check=False)
     if proc.returncode != 0 or not Path(output).is_file():
         tail = (proc.stderr or proc.stdout or b"").decode("utf-8", "replace")[-400:]
-        raise ExtractorError(f"extractor exited {proc.returncode}: {tail.strip()}")
+        detail = f"extractor exited {proc.returncode}: {tail.strip()}"
+        if proc.returncode in (4, 5) or "completely silent" in tail:
+            raise SilentAudioError(detail)
+        raise ExtractorError(detail)
     doc = json.loads(Path(output).read_text())
     check_version(doc)
     return doc

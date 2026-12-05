@@ -89,6 +89,15 @@ def test_todo_is_playable_newest_first(store, tmp_path):
     assert features.todo(index, store, limit=0) == []
 
 
+def test_todo_excludes_skipped_audio(store, tmp_path):
+    index = _index(tmp_path)
+    features.save(store, _feature("a"))
+    features.save_skip(store, "c", "completely silent")
+    assert features.todo(index, store) == []
+    assert features.skipped_ids(store) == {"c"}
+    assert features.skipped_ids(store, version="old") == set()
+
+
 def test_embeddings_roundtrip_and_model_scope(store):
     vectors = [np.array([1, 2, 3], np.float16), np.array([4, 5, 6], np.float16)]
     features.save_embedding(store, "a", vectors[0], "model-1", year=1998)

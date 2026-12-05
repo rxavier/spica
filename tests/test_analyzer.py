@@ -83,6 +83,17 @@ def test_version_is_checked():
         extractor.check_version(bad)
 
 
+def test_run_marks_silent_audio(tmp_path, monkeypatch):
+    class Proc:
+        returncode = 5
+        stdout = b""
+        stderr = b"ERROR: File looks like a completely silent file... Aborting..."
+
+    monkeypatch.setattr(extractor.subprocess, "run", lambda *args, **kwargs: Proc())
+    with pytest.raises(extractor.SilentAudioError):
+        extractor.run("extractor", tmp_path / "a.flac", tmp_path / "out.json")
+
+
 def test_md5_and_replay_gain_are_read_from_the_output():
     doc = _doc()
     doc["metadata"]["audio_properties"]["md5_encoded"] = "abc123"

@@ -439,7 +439,7 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
         rows = features.todo(conn, store, limit=config.ANALYSIS_SLICE)
         total = len(rows)
         jobs.progress(conn, job_id, 0, total)
-        done = failed = 0
+        done = failed = skipped = 0
         errors: list[str] = []
         started = time.time()
 
@@ -448,7 +448,12 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
             done += 1
 
         def on_error(args, exc) -> None:
-            nonlocal failed
+            nonlocal failed, skipped
+            if isinstance(exc, extractor_module.SilentAudioError):
+                features.save_skip(store, args[0], str(exc))
+                skipped += 1
+                log(f"analysis: {args[0]}: silent audio, skipped")
+                return
             failed += 1
             errors.append(str(exc))
             log(f"analysis: {args[0]}: {exc}")
@@ -479,11 +484,12 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
 
         embedded = embed_pending(store, ranker, model)
         remaining = len(features.todo(conn, store))
-        if total and not done:
+        if total and not done and failed:
             detail = errors[0] if errors else "no track could be analysed"
             raise RuntimeError(f"no track could be analysed ({failed} failed): {detail}")
-        return {"tracks": done, "failed": failed, "embedded": embedded,
-                "remaining": remaining, "seconds": int(time.time() - started)}
+        return {"tracks": done, "failed": failed, "skipped": skipped,
+                "embedded": embedded, "remaining": remaining,
+                "seconds": int(time.time() - started)}
     finally:
         store.close()
 

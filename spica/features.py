@@ -148,6 +148,21 @@ def get(conn, track_id: str) -> Feature | None:
     return _feature(row) if row else None
 
 
+def save_skip(conn, track_id: str, reason: str,
+              version: str = FEATURE_VERSION) -> None:
+    """Remember a track that has no usable audio, so the backfill stops retrying it.
+
+    This is keyed by track id and feature version, not by audio md5: a silent file
+    is a property of that library entry. Replacing the audio under the same id needs
+    a manual clear (``DELETE FROM analysis_skips``) or a version bump.
+    """
+    feature_queries.insert_skip(conn, (track_id, version, reason, int(time.time())))
+
+
+def skipped_ids(conn, version: str = FEATURE_VERSION) -> set[str]:
+    return feature_queries.skip_ids(conn, version)
+
+
 def find_md5(conn, md5: str, version: str = FEATURE_VERSION) -> Feature | None:
     """The first track with the same audio, to copy features without re-extracting."""
     if not md5:
@@ -172,11 +187,12 @@ def todo(index_conn, conn, *, limit: int | None = None,
     (id, artist, album_artist, uri, fetched_at, duration); the caller fetches.
     """
     analysed = feature_queries.feature_ids(conn, version)
+    skipped = feature_queries.skip_ids(conn, version)
     if limit == 0:
         return []
     out = []
     for row in track_queries.playable_rows(index_conn):
-        if row["id"] in analysed:
+        if row["id"] in analysed or row["id"] in skipped:
             continue
         if limit is not None and len(out) >= limit:
             break
