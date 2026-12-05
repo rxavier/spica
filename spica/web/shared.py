@@ -214,12 +214,6 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
     return rows
 
 
-def history_blocks(rows: list[dict]) -> list[dict]:
-    """Every airing is one row; the picker no longer plays in sets."""
-    return [{"kind": "track", "row": row} for row in rows]
-
-
-templates.env.globals["history_blocks"] = history_blocks
 
 
 def pool_preview(st) -> dict:

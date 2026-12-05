@@ -296,24 +296,6 @@
     }
   }
 
-  function wireTabs() {
-    const tabs = [...document.querySelectorAll("[data-tabs] .tab")];
-    const panes = [...document.querySelectorAll(".pane")];
-    tabs.forEach((tab) => {
-      if (tab.dataset.wired === "1") return;
-      tab.dataset.wired = "1";
-      tab.addEventListener("click", () => {
-        tabs.forEach((other) => other.classList.toggle("is-on", other === tab));
-        const name = tab.dataset.pane;
-        panes.forEach((pane) => (pane.hidden = pane.id !== "pane-" + name));
-        const pane = document.getElementById("pane-" + name);
-        if (pane && pane.dataset.src && window.htmx) {
-          htmx.ajax("GET", pane.dataset.src, { target: "#" + pane.dataset.target, swap: "innerHTML" });
-        }
-      });
-    });
-  }
-
   /* Arriving on a station opens its mount so the first track is already being
      encoded when play is pressed — but a mount with no listener closes itself
      after IDLE_STOP_S, so a page nobody touches costs ninety seconds of encoding
@@ -348,7 +330,6 @@
     if (!bar) return;
     if (bar.dataset.name) document.title = bar.dataset.name + " · Spica";
     wireBar();
-    wireTabs();
     if (!isPlaying()) restArc();
     bar.dataset.ready = "1";
     if (!current) {
@@ -405,40 +386,5 @@
   window.initPlayer = init;
   document.body.addEventListener("htmx:afterSettle", init);
 
-  /* ---- DJ sets in the ledger keep their open state across the ten-second refresh ---- */
-
-  const SETS_KEY = "spica.closedSets";
-
-  function restoreSetState() {
-    let closed = [];
-    try {
-      closed = JSON.parse(sessionStorage.getItem(SETS_KEY) || "[]");
-    } catch {
-      return;
-    }
-    const hidden = new Set(closed);
-    document.querySelectorAll("#hist details.set-details").forEach((el) => {
-      el.open = !hidden.has(el.dataset.set);
-    });
-  }
-
-  const swapTarget = (event) => event.detail?.target || event.target;
-
-  document.body.addEventListener("htmx:beforeSwap", (event) => {
-    if (swapTarget(event).id !== "hist") return;
-    const closed = [...document.querySelectorAll("#hist details.set-details:not([open])")]
-      .map((el) => el.dataset.set);
-    try {
-      sessionStorage.setItem(SETS_KEY, JSON.stringify(closed));
-    } catch {
-      /* private mode: open state is a nicety, not a requirement */
-    }
-  });
-  document.body.addEventListener("htmx:afterSwap", (event) => {
-    if (swapTarget(event).id === "hist") restoreSetState();
-  });
-  document.body.addEventListener("htmx:afterSettle", restoreSetState);
-
   init();
-  restoreSetState();
 })();

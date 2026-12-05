@@ -1,7 +1,5 @@
 <ul class="ledger">
-  {% for block in history_blocks(history) %}
-    {% with h = block.row %}{% include "_history_row.html" %}{% endwith %}
-  {% else %}
+  {% for h in history %}{% include "_history_row.html" %}{% else %}
     <li class="muted">nothing played yet</li>
   {% endfor %}
 </ul>
