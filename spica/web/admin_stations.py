@@ -159,34 +159,33 @@ def _pick_temperature(value: str) -> float:
     return min(5.0, max(0.05, number))
 
 
-def _variety_mode(value: str) -> str:
-    return value if value in ("off", "capped", "pause") else "off"
+def _flag(value: str) -> bool:
+    return str(value).strip().lower() not in ("", "0", "false", "no", "off")
 
 
-def _bounded_int(value: str, low: int, high: int, default: int) -> int:
-    number = _int_or_none(value)
-    return number if number is not None and low <= number <= high else default
-
-
-def _bounded_float(value: str, low: float, high: float, default: float) -> float:
-    try:
-        number = float(value)
-    except (TypeError, ValueError):
-        return default
-    return number if low <= number <= high else default
+def _durations(minimum: str, maximum: str) -> tuple[int | None, int | None]:
+    low, high = _int_or_none(minimum), _int_or_none(maximum)
+    if low is not None and low < 0:
+        low = None
+    if high is not None and high < 0:
+        high = None
+    if low is not None and high is not None and low > high:
+        low, high = high, low
+    return low, high
 
 
 def _apply_form(item: dict, station_id: str, *, name: str, description: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
                 pick_mode: str, pick_k: str, pick_temperature: str,
-                variety_mode: str, variety_window: str, variety_trigger: str,
-                variety_cap: str, year_from: str, year_to: str,
+                penalize_genre: str, penalize_year: str, penalize_artist: str,
+                year_from: str, year_to: str, min_duration: str, max_duration: str,
                 stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when its stream set changed."""
     # Checkboxes: whatever arrived, in the canonical order, and never nothing.
     wanted_streams = config.parse_codecs(stream_codec) or config.DEFAULT_CODECS
     before = config.parse_codecs(item.get("streams"))
+    duration_min, duration_max = _durations(min_duration, max_duration)
     item.update(
         {
             "streams": list(wanted_streams),
@@ -199,12 +198,13 @@ def _apply_form(item: dict, station_id: str, *, name: str, description: str,
             "pick_mode": _pick_mode(pick_mode),
             "pick_k": _pick_k(pick_k),
             "pick_temperature": _pick_temperature(pick_temperature),
-            "variety_mode": _variety_mode(variety_mode),
-            "variety_window": _bounded_int(variety_window, 4, 100, 10),
-            "variety_trigger": _bounded_float(variety_trigger, 0.05, 1.0, 0.4),
-            "variety_cap": _bounded_float(variety_cap, 0.05, 1.0, 0.4),
+            "penalize_genre": _flag(penalize_genre),
+            "penalize_year": _flag(penalize_year),
+            "penalize_artist": _flag(penalize_artist),
             "year_from": _int_or_none(year_from),
             "year_to": _int_or_none(year_to),
+            "min_duration": duration_min,
+            "max_duration": duration_max,
         }
     )
     return before != wanted_streams
@@ -227,12 +227,13 @@ async def admin_station_save(
     pick_mode: str = Form("topk"),
     pick_k: str = Form("32"),
     pick_temperature: str = Form("1.0"),
-    variety_mode: str = Form("off"),
-    variety_window: str = Form("10"),
-    variety_trigger: str = Form("0.4"),
-    variety_cap: str = Form("0.4"),
+    penalize_genre: str = Form(""),
+    penalize_year: str = Form(""),
+    penalize_artist: str = Form(""),
     year_from: str = Form(""),
     year_to: str = Form(""),
+    min_duration: str = Form(""),
+    max_duration: str = Form(""),
     new_id: str = Form(""),
     stream_codec: list[str] = Form(default=[]),
 ):
@@ -251,9 +252,11 @@ async def admin_station_save(
                 exclude_genres=exclude_genres, include_artists=include_artists,
                 exclude_artists=exclude_artists, pick_mode=pick_mode,
                 pick_k=pick_k, pick_temperature=pick_temperature,
-                variety_mode=variety_mode, variety_window=variety_window,
-                variety_trigger=variety_trigger, variety_cap=variety_cap,
-                year_from=year_from, year_to=year_to, stream_codec=stream_codec,
+                penalize_genre=penalize_genre, penalize_year=penalize_year,
+                penalize_artist=penalize_artist,
+                year_from=year_from, year_to=year_to,
+                min_duration=min_duration, max_duration=max_duration,
+                stream_codec=stream_codec,
             )
             break
     write_stations(raw)
@@ -308,12 +311,13 @@ async def admin_station_create(
             "pick_mode": "topk",
             "pick_k": 32,
             "pick_temperature": 1.0,
-            "variety_mode": "off",
-            "variety_window": 10,
-            "variety_trigger": 0.4,
-            "variety_cap": 0.4,
+            "penalize_genre": False,
+            "penalize_year": False,
+            "penalize_artist": False,
             "year_from": None,
             "year_to": None,
+            "min_duration": None,
+            "max_duration": None,
         }
     )
     write_stations(raw)

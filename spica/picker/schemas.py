@@ -16,11 +16,11 @@ class Pick:
     strategy: str = ""
     coverage: float | None = None
     score: float | None = None
-    # The best score before a variation cap, to see what the budget cost.
+    # The best raw score before repeat penalties, to see what they cost.
     ceiling: float | None = None
     candidates: int = 0
-    # The over-budget keys the picker enforced, e.g. ("genre:Rock", "era:3").
-    variety: tuple[str, ...] = ()
+    # The repeat-penalty toggles that were on, e.g. ("genre", "artist").
+    penalties: tuple[str, ...] = ()
 
     def detail(self) -> dict:
         return {
@@ -29,5 +29,5 @@ class Pick:
             "score": self.score,
             "ceiling": self.ceiling,
             "candidates": self.candidates,
-            "variety": list(self.variety),
+            "penalties": list(self.penalties),
         }

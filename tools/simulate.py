@@ -11,8 +11,9 @@ Run it against a real deployment (features must be backfilled):
     SPICA_STATE=/srv/spica/state SPICA_CONFIG=/srv/spica/config \
         uv run python -m tools.simulate --station alt --steps 200
 
-Useful comparisons: ``--mode topk --k 8`` (tight) vs ``--k 64`` (looser), and
-``--mode argmax`` (deterministic). ``--json`` prints the numbers for a notebook.
+Useful comparisons: ``--mode topk --k 8`` (tight) vs ``--k 64`` (looser),
+``--mode argmax`` (deterministic), and ``--penalize-genre`` / ``--penalize-year`` /
+``--penalize-artist``. ``--json`` prints the numbers for a notebook.
 """
 
 from __future__ import annotations
@@ -27,7 +28,7 @@ from dataclasses import replace
 import numpy as np
 
 from spica import config, queue, store
-from spica.picker import rank, variety
+from spica.picker import penalties, rank
 from spica.picker.library import Library
 from spica.queries import tracks as track_queries
 
@@ -115,15 +116,15 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         row["id"]: row for row in track_queries.tracks_by_ids(
             lib.conn, ids, "id, genre, year, mbz_year")
     }
-    buckets = variety.era_buckets(lib.station_rows(station))
+    buckets = penalties.era_buckets(lib.station_rows(station))
     genres = Counter(str(picked_rows[tid]["genre"] or "") for tid in ids
                      if tid in picked_rows)
-    eras = Counter(buckets.of(variety.effective_year(picked_rows[tid]))
+    eras = Counter(buckets.of(penalties.effective_year(picked_rows[tid]))
                    for tid in ids if tid in picked_rows)
     eras.pop(None, None)
     ratios = [pick.score / pick.ceiling for pick in picks
               if pick.score is not None and pick.ceiling]
-    enforced = sum(1 for pick in picks if pick.variety)
+    penalized = sum(1 for pick in picks if pick.penalties)
 
     # Longest run of one primary label, and the pick-label distribution.
     streak = best = 0
@@ -166,11 +167,9 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         "cosine_to_first_mid": window(to_first, 10, 50),
         "cosine_to_first_tail": window(to_first, 50, len(to_first)),
         "cosine_to_first_last": round(to_first[-1], 3) if to_first else None,
-        "variety_mode": station.variety_mode,
-        "variety_window": station.variety_window,
-        "variety_trigger": station.variety_trigger,
-        "variety_cap": station.variety_cap,
-        "variety_enforced": enforced,
+        "penalties": list(penalties.enabled(station)),
+        "penalized_picks": penalized,
+        "repeat_window": penalties.REPEAT_WINDOW,
         "top_genres": genres.most_common(6),
         "top_eras": eras.most_common(6),
         "score_ratio": round(sum(ratios) / len(ratios), 3) if ratios else None,
@@ -194,9 +193,9 @@ def report(result: dict) -> str:
         f"  cosine: consecutive {result['cosine_consecutive']}, "
         f"head {result['cosine_to_first_head']} mid {result['cosine_to_first_mid']} "
         f"tail {result['cosine_to_first_tail']} last {result['cosine_to_first_last']}",
-        f"  variation: {result['variety_mode']} window={result['variety_window']} "
-        f"trigger={result['variety_trigger']} cap={result['variety_cap']} "
-        f"enforced {result['variety_enforced']}/{result['steps']}",
+        f"  repeat penalties: {', '.join(result['penalties']) or 'off'} "
+        f"window={result['repeat_window']} "
+        f"applied {result['penalized_picks']}/{result['steps']}",
         f"  genres {result['top_genres']}  eras {result['top_eras']}  "
         f"score ratio {result['score_ratio']}",
     ]
@@ -211,10 +210,9 @@ def main() -> int:
     parser.add_argument("--mode", choices=("topk", "argmax"))
     parser.add_argument("--k", type=int)
     parser.add_argument("--temperature", type=float)
-    parser.add_argument("--variety", choices=("off", "capped", "pause"))
-    parser.add_argument("--variety-window", type=int)
-    parser.add_argument("--variety-trigger", type=float)
-    parser.add_argument("--variety-cap", type=float)
+    parser.add_argument("--penalize-genre", action="store_true")
+    parser.add_argument("--penalize-year", action="store_true")
+    parser.add_argument("--penalize-artist", action="store_true")
     parser.add_argument("--start", help="comma-separated track ids for the initial context")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -230,14 +228,12 @@ def main() -> int:
         changes["pick_k"] = args.k
     if args.temperature is not None:
         changes["pick_temperature"] = args.temperature
-    if args.variety:
-        changes["variety_mode"] = args.variety
-    if args.variety_window:
-        changes["variety_window"] = args.variety_window
-    if args.variety_trigger is not None:
-        changes["variety_trigger"] = args.variety_trigger
-    if args.variety_cap is not None:
-        changes["variety_cap"] = args.variety_cap
+    if args.penalize_genre:
+        changes["penalize_genre"] = True
+    if args.penalize_year:
+        changes["penalize_year"] = True
+    if args.penalize_artist:
+        changes["penalize_artist"] = True
     if changes:
         station = replace(station, **changes)
 

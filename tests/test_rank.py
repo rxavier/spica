@@ -226,24 +226,35 @@ def test_a_queued_pick_enters_the_context(lib, station, monkeypatch):
     assert ranker.context_lengths == [2], "the aired track then the queued pick"
 
 
-def test_pause_mode_drops_the_over_budget_genre(lib, station, monkeypatch):
+def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
-    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(45)]
     with lib.conn:
-        lib.conn.execute("UPDATE tracks SET genre = 'Rock' WHERE id <= 't04'")
-        lib.conn.execute("UPDATE tracks SET genre = 'Pop' WHERE id > 't04'")
-        for i in range(10):
-            lib.conn.execute("UPDATE tracks SET year = ? WHERE id = ?",
-                             (1990 + i, f"t{i:02d}"))
-    ids = [f"t{i:02d}" for i in range(10)]
+        lib.conn.execute(
+            "UPDATE tracks SET artist = 'Repeat', album_artist = 'Repeat'"
+            " WHERE id IN ('t00', 't01', 't02', 't44')")
     lib.caches.embeddings = lambda: _embeddings(ids)
     lib.caches.ranker = lambda: FakeRanker()
     station = config.Station(id=station.id, name=station.name,
-                             variety_mode="pause", variety_window=4,
-                             variety_trigger=1.0)
+                             pick_mode="argmax", penalize_artist=True)
 
-    pick = rank.pick_next(lib, station, history=[{"id": f"t0{i}"} for i in range(4)],
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
                           queued=[], rng=random.Random(0))
 
-    assert pick.track.id in {f"t{i:02d}" for i in range(5, 10)}, pick.track.id
-    assert "genre:Rock" in pick.variety
+    # t44 has the highest raw score, but its artist appeared 40 picks ago.
+    assert pick.track.id == "t43", pick.track.id
+    assert pick.penalties == ("artist",)
+
+
+def test_station_duration_bounds_filter_candidates(lib, station):
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET duration = 100 WHERE id = 't00'")
+        lib.conn.execute("UPDATE tracks SET duration = 900 WHERE id = 't01'")
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    assert {"t00", "t01"} <= got
+    bounded = config.Station(id=station.id, name=station.name,
+                             min_duration=150, max_duration=600)
+    got = {row["id"] for row in rank.candidates(lib, bounded)}
+    assert "t00" not in got and "t01" not in got
+    assert "t02" in got

@@ -60,7 +60,7 @@ def _stations_view() -> list[dict]:
                     "score": entry.get("score"),
                     "ceiling": entry.get("ceiling"),
                     "candidates": entry.get("candidates"),
-                    "variety": entry.get("variety") or [],
+                    "penalties": entry.get("penalties") or [],
                 }
             )
         out.append(

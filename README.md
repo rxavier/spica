@@ -39,10 +39,10 @@ to costs a decode, not an encode; with two stations on air the process sits at r
   own extractor and MTG's beta1 classifiers; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
   random with repeat guards, not "less good".
-- **A variation budget, when you want it.** Off by default. It counts the top genre
-  and the year decile of the last picks and either caps the dominant one's seats in the
-  top k or pauses it until the window slides — the ranker still picks the best of every
-  key, it just cannot stay in one lane forever.
+- **Repeat penalties, when you want them.** Off by default. Three independent toggles
+  (genre, year, artist) lower the score of a candidate whose key is common in the last
+  40 picks. They never remove a track; the ranker still picks the best of what is on
+  offer, just with a nudge away from the recent lane.
 - **The rotation is the fallback.** A pool of the station's tracks keeps it on air when
   nobody is listening or a pick cannot be made, with no album adjacency and no artist
   within twelve placements.
@@ -91,13 +91,11 @@ A station is a set of rules, not a playlist:
 | `include_artists` | always welcome, whatever their genres |
 | `exclude_artists` | never plays |
 | `year_from` / `year_to` | optional bounds on the release year |
+| `min_duration` / `max_duration` | optional bounds in seconds; empty means no bound |
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
 | `pick_k` | how many candidates the sample chooses from (1–500, default 32) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 1.0) |
-| `variety_mode` | `off`, `capped` (fewer seats in the top k) or `pause` (not offered) |
-| `variety_window` | how many recent picks the budget counts (default 10) |
-| `variety_trigger` | share of the window that puts a key over budget (default 0.4) |
-| `variety_cap` | capped mode: the most seats a key may hold in the top k (default 0.4) |
+| `penalize_genre` / `penalize_year` / `penalize_artist` | soft repeat penalties over the last 40 picks |
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -106,28 +104,33 @@ guard.
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
 
-### Variation
+### Repeat penalties
 
 Temperature is not the same lever as offering fewer tracks. Raising it samples
-lower-ranked tracks from the *same* neighbourhood; a variation budget changes what the
-ranker is allowed to rank.
+lower-ranked tracks from the *same* neighbourhood; a repeat penalty nudges the score
+away from whatever has been over-represented recently.
 
-When `variety_mode` is on, Spica keeps two budgets over the last `variety_window` picks:
+Three independent toggles: **genre**, **year** and **artist**. When one is on, every
+candidate loses score in proportion to that key's share of the last 40 picks:
 
-- **top genre**, `tracks.genre` — the first canonical label, never the full label set;
-- **era**, an equal-population decile of the station's own known years (`mbz_year` or
-  the album year). A 1955–1965 library and a 2008–2012 library both get ten meaningful
-  buckets; calendar decades would put a clustered library in one.
+```
+genre/year: penalty = weight × count_in_last_40 / 40
+artist:     penalty = weight × max(0, count_in_last_40 - 1)
+```
 
-When a key reaches `variety_trigger` of the window, `capped` keeps it to `variety_cap`
-of the top-k seats and fills the rest by score from the other keys; `pause` stops
-offering it until the window slides. The ranker still picks the best of every key. Both
-relax when the station has too few keys to fill the k, and year 0 is never an era.
+The weights are 8 (genre), 8 (year) and 2 (artist). The artist term is count-based:
+its first appearance costs nothing, the second costs 2, the third 4. The year axis
+uses equal-population deciles of the station's own known years, not calendar
+decades.
 
-The defaults are off; the simulator has `--variety capped|pause` and the four numbers,
-so the cost is measurable before a station turns it on. The `score ratio` it reports is
-the chosen score over the best possible one: a forced pick at half the score is a jump,
-not variation.
+Nothing is removed and no seats are reserved. The hard guards (last 40 tracks, last 12
+artists, album adjacency) stay, and a candidate with a high enough score can still win.
+The defaults are off; the simulator has `--penalize-genre`, `--penalize-year` and
+`--penalize-artist`, and reports the chosen score against the best raw score so the
+cost is measurable before a station turns one on.
+
+Duration bounds are separate: they are hard filters on the station's candidate set,
+like the year bounds. An unknown duration is not a veto.
 
 ## Streams
 
@@ -197,8 +200,8 @@ shows both percentages and has the **Analyze the sound** button; `POST /jobs` wi
 python -m tools.simulate --station alt --steps 200
 python -m tools.simulate --station alt --steps 200 --mode argmax
 python -m tools.simulate --station alt --steps 200 --k 8 --temperature 0.5
-python -m tools.simulate --station alt --steps 200 --variety capped
-python -m tools.simulate --station alt --steps 200 --variety pause
+python -m tools.simulate --station alt --steps 200 --penalize-artist
+python -m tools.simulate --station alt --steps 200 --penalize-genre --penalize-year
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports

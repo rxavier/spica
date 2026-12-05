@@ -22,5 +22,5 @@ model-facing concept any more.
 | shelf (genres) | rollup | The operator's grouping of fine genre labels for station selection. |
 | known / popularity | `track_popularity` | Collected by its job; the ranker does not read it. |
 | similarity | `artist_similarity` | Collected by its job; the ranker does not read it. |
-| era bucket | `picker/variety.py` | An equal-population decile of the station's known years, not a calendar decade. |
-| variation budget | `picker/variety.py`, `Station.variety_*` | A genre or era over its share of the recent window, capped or paused. |
+| era bucket | `picker/penalties.py` | An equal-population decile of the station's known years, not a calendar decade. |
+| repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a genre, year bucket or artist's share of the last 40 picks. |

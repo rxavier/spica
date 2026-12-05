@@ -187,6 +187,23 @@ def test_editing_a_station_keeps_the_rest_of_the_rack(console):
     assert "all" in stations, "saving one station must not drop another"
 
 
+def test_editing_a_station_saves_repeat_penalties_and_durations(console):
+    client, cfg, _ = console
+    login(client)
+    client.post(
+        "/admin/stations/alt",
+        data={"name": "Alternative", "description": "Nudged.",
+              "penalize_artist": "on", "min_duration": "120",
+              "max_duration": "600"},
+    )
+    stations = {item["id"]: item for item in saved_stations(cfg)}
+    alt = stations["alt"]
+    assert alt["penalize_artist"] is True
+    assert alt["penalize_genre"] is False
+    assert alt["min_duration"] == 120
+    assert alt["max_duration"] == 600
+
+
 def test_deleting_a_station_removes_it_and_only_it(console):
     client, cfg, _ = console
     login(client)

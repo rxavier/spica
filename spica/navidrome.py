@@ -406,6 +406,10 @@ def station_matcher(conn: sqlite3.Connection, st: config.Station, by_track=None)
             duration = int(row["duration"] or 0)
             if config.MIN_TRACK_S and duration and duration < config.MIN_TRACK_S:
                 return False
+            if st.min_duration and duration and duration < st.min_duration:
+                return False
+            if st.max_duration and duration and duration > st.max_duration:
+                return False
         year = row["year"] or 0
         if st.year_from and year and year < st.year_from:
             return False

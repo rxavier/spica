@@ -125,8 +125,8 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
             entry["ceiling"] = detail["ceiling"]
         if detail.get("candidates") is not None:
             entry["candidates"] = detail["candidates"]
-        if detail.get("variety"):
-            entry["variety"] = list(detail["variety"])[:12]
+        if detail.get("penalties"):
+            entry["penalties"] = list(detail["penalties"])[:12]
     path = picks_path(station)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")

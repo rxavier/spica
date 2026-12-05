@@ -18,7 +18,7 @@ from .. import config, features, navidrome
 from .. import genres as genres_module
 from .. import ranker as ranker_module
 from ..queries import tracks as track_queries
-from . import variety
+from . import penalties
 
 _warned: set[str] = set()
 
@@ -65,7 +65,7 @@ class LibraryCaches:
             aliases = genres_module.alias_path().stat().st_mtime_ns
         except OSError:
             aliases = None
-        key = (station.id, self.index_stamp(), aliases)
+        key = (station, self.index_stamp(), aliases)
         if self._matcher_cache is not None and self._matcher_cache[0] == key:
             return self._matcher_cache[1]
         ok = navidrome.station_matcher(self.conn, station, self.labels_by_track())
@@ -89,10 +89,10 @@ class LibraryCaches:
 
     def era_buckets(self, station: config.Station):
         """Equal-population year buckets over the station's own eligible rows."""
-        key = (station.id, self.index_stamp())
+        key = (station, self.index_stamp())
         if self._era_cache is not None and self._era_cache[0] == key:
             return self._era_cache[1]
-        buckets = variety.era_buckets(self.station_rows(station))
+        buckets = penalties.era_buckets(self.station_rows(station))
         self._era_cache = (key, buckets)
         return buckets
 

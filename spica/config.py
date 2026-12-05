@@ -137,21 +137,25 @@ class Station:
     exclude_artists: tuple[str, ...] = ()
     year_from: int | None = None
     year_to: int | None = None
+    # Station-level duration bounds, in seconds. None means no bound; an unknown
+    # duration (0) is left alone, like the other no-data rules.
+    min_duration: int | None = None
+    max_duration: int | None = None
     description: str = ""
     # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
-    # How the ranker turns scores into a pick: "topk" samples from the k best
-    # (variety), "argmax" takes the single best (deterministic). Temperature is
-    # the softmax temperature before sampling.
+    # How the ranker turns scores into a pick: "topk" samples from the k best,
+    # "argmax" takes the single best (deterministic). Temperature is the softmax
+    # temperature before sampling.
     pick_mode: str = "topk"
     pick_k: int = 32
     pick_temperature: float = 1.0
-    # Variation budgets: off, capped (fewer seats in the top-k for an over-budget
-    # genre/era) or pause (do not offer it until the window slides).
-    variety_mode: str = "off"
-    variety_window: int = 10
-    variety_trigger: float = 0.4
-    variety_cap: float = 0.4
+    # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
+    # whose genre, year bucket or artist is common in the last REPEAT_WINDOW
+    # picks. They never remove a candidate.
+    penalize_genre: bool = False
+    penalize_year: bool = False
+    penalize_artist: bool = False
 
     def __post_init__(self) -> None:
         if self.pick_mode not in ("topk", "argmax"):
@@ -161,15 +165,14 @@ class Station:
         if not 0.05 <= self.pick_temperature <= 5.0:
             raise ValueError(
                 f"pick_temperature must be 0.05..5, got {self.pick_temperature}")
-        if self.variety_mode not in ("off", "capped", "pause"):
-            raise ValueError(f"unknown variety mode {self.variety_mode!r}")
-        if not 4 <= self.variety_window <= 100:
-            raise ValueError(f"variety_window must be 4..100, got {self.variety_window}")
-        if not 0.05 <= self.variety_trigger <= 1.0:
+        for name, value in (("min_duration", self.min_duration),
+                            ("max_duration", self.max_duration)):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be >= 0, got {value}")
+        if (self.min_duration is not None and self.max_duration is not None
+                and self.min_duration > self.max_duration):
             raise ValueError(
-                f"variety_trigger must be 0.05..1, got {self.variety_trigger}")
-        if not 0.05 <= self.variety_cap <= 1.0:
-            raise ValueError(f"variety_cap must be 0.05..1, got {self.variety_cap}")
+                f"min_duration {self.min_duration} > max_duration {self.max_duration}")
 
     @property
     def stream_set(self) -> tuple[str, ...]:
@@ -241,15 +244,16 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 exclude_artists=tuple(item.get("exclude_artists", ()) or ()),
                 year_from=item.get("year_from"),
                 year_to=item.get("year_to"),
+                min_duration=item.get("min_duration"),
+                max_duration=item.get("max_duration"),
                 description=item.get("description", ""),
                 streams=parse_codecs(item.get("streams")),
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
                 pick_k=int(item.get("pick_k") or 32),
                 pick_temperature=float(item.get("pick_temperature") or 1.0),
-                variety_mode=str(item.get("variety_mode") or "off").lower(),
-                variety_window=int(item.get("variety_window") or 10),
-                variety_trigger=float(item.get("variety_trigger") or 0.4),
-                variety_cap=float(item.get("variety_cap") or 0.4),
+                penalize_genre=bool(item.get("penalize_genre", False)),
+                penalize_year=bool(item.get("penalize_year", False)),
+                penalize_artist=bool(item.get("penalize_artist", False)),
             )
         )
     return out

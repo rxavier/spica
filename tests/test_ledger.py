@@ -48,13 +48,13 @@ def test_record_pick_keeps_the_strategy_and_coverage(station):
     queue.record_pick(station, "a" * 22, "x", "One", "the ranker",
                       detail={"strategy": "topk", "coverage": 0.81, "score": 2.5,
                               "ceiling": 3.0, "candidates": 120,
-                              "variety": ["genre:Rock"]})
+                              "penalties": ["genre"]})
     entry = json.loads(station.history_file.with_suffix(".picks.jsonl").read_text())
     assert entry["strategy"] == "topk"
     assert entry["coverage"] == 0.81
     assert entry["score"] == 2.5
     assert entry["ceiling"] == 3.0
-    assert entry["variety"] == ["genre:Rock"]
+    assert entry["penalties"] == ["genre"]
     assert entry["candidates"] == 120
 
 

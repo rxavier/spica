@@ -23,7 +23,7 @@ import numpy as np
 
 from .. import air, config, queue, store
 from ..queries import tracks as track_queries
-from . import memory, variety
+from . import memory, penalties
 from .schemas import Pick
 
 CONTEXT = 6
@@ -74,62 +74,20 @@ def _context(lib, station, embeddings, history=None, queued=None):
     return vectors
 
 
-def top_candidates(scores: np.ndarray, station: config.Station, *,
-                   keys=None, budget=None) -> np.ndarray:
-    """The pool the final sample draws from: one best, or the (capped) top k.
-
-    With a ``capped`` budget, an over-budget genre or era may hold only
-    ``variety_cap × k`` seats. Everything is still scored; the ranker keeps the
-    best of every key, the dominant one just has fewer places in the pool.
-    """
+def top_candidates(scores: np.ndarray, station: config.Station) -> np.ndarray:
+    """The best candidate, or the top k by score."""
     if len(scores) == 1:
         return np.array([0])
-    if station.pick_mode == "argmax" or not budget or keys is None:
-        if station.pick_mode == "argmax":
-            return np.array([int(np.argmax(scores))])
-        k = min(max(1, station.pick_k), len(scores))
-        top = np.argpartition(-scores, k - 1)[:k]
-        return top[np.argsort(-scores[top])]
-
+    if station.pick_mode == "argmax":
+        return np.array([int(np.argmax(scores))])
     k = min(max(1, station.pick_k), len(scores))
-    order = np.argsort(-scores)
-    seat = max(1, int(round(station.variety_cap * k)))
-    counts: dict[tuple[str, str], int] = {}
-    chosen: list[int] = []
-    for raw in order:
-        idx = int(raw)
-        genre, era = keys[idx]
-        genre_key = ("genre", genre) if genre and genre in budget.genres else None
-        if genre_key is not None and counts.get(genre_key, 0) >= seat:
-            continue
-        era_key = ("era", str(era)) if era is not None and era in budget.eras else None
-        if era_key is not None and counts.get(era_key, 0) >= seat:
-            continue
-        chosen.append(idx)
-        if genre_key is not None:
-            counts[genre_key] = counts.get(genre_key, 0) + 1
-        if era_key is not None:
-            counts[era_key] = counts.get(era_key, 0) + 1
-        if len(chosen) >= k:
-            break
-    if len(chosen) < k:
-        # The station has too few candidates outside the over-budget keys: fill
-        # the remaining seats in score order rather than going empty.
-        taken = set(chosen)
-        for raw in order:
-            idx = int(raw)
-            if idx not in taken:
-                chosen.append(idx)
-                taken.add(idx)
-                if len(chosen) >= k:
-                    break
-    return np.array(chosen)
+    top = np.argpartition(-scores, k - 1)[:k]
+    return top[np.argsort(-scores[top])]
 
 
-def choose(scores: np.ndarray, station: config.Station, rng: random.Random, *,
-           keys=None, budget=None) -> int:
-    """Argmax, or a softmax draw from the (possibly capped) top k."""
-    top = top_candidates(scores, station, keys=keys, budget=budget)
+def choose(scores: np.ndarray, station: config.Station, rng: random.Random) -> int:
+    """Argmax, or a softmax draw from the top k."""
+    top = top_candidates(scores, station)
     if len(top) == 1:
         return int(top[0])
     logits = scores[top].astype(np.float64)
@@ -149,33 +107,13 @@ def pick_next(lib, station: config.Station, *,
     """
     rng = rng or random.Random()
     queued = memory.live_queued(station) if queued is None else list(queued)
-    span = max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT,
-               station.variety_window)
+    span = max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT)
     plays = list(history) if history is not None else queue.recent(station, span)
     rows = candidates(lib, station, history=plays, queued=queued)
     if not rows:
         return None
 
-    budget = variety.Budget()
-    keys = None
-    if station.variety_mode != "off":
-        buckets = lib.caches.era_buckets(station)
-        recent_ids = [str(entry.get("id") or "") for entry in plays]
-        recent_ids += [str(track_id) for track_id in queued]
-        recent = variety.recent_keys(
-            lib, recent_ids[-max(station.variety_window, 1):], buckets)
-        budget = variety.budgets(recent, station)
-        keys = variety.keys_for_rows(rows, buckets)
-        if station.variety_mode == "pause" and budget:
-            kept = [(row, key) for row, key in zip(rows, keys)
-                    if not budget.over(key)]
-            if kept:
-                rows = [row for row, _ in kept]
-                keys = [key for _, key in kept]
-            else:
-                # The station is one genre or one era; enforcing would empty it.
-                budget = variety.Budget()
-                keys = variety.keys_for_rows(rows, buckets)
+    axes = penalties.enabled(station)
 
     embeddings = lib.caches.embeddings()
     ranker = lib.caches.ranker()
@@ -185,7 +123,6 @@ def pick_next(lib, station: config.Station, *,
     if embeddings is not None:
         analysed = [row for row in rows if row["id"] in embeddings]
     coverage = len(analysed) / len(rows) if rows else 0.0
-    variety_labels = budget.labels() if budget else ()
 
     if (ranker is None or not context or not analysed
             or coverage < config.ANALYSIS_COVERAGE_FLOOR):
@@ -198,27 +135,32 @@ def pick_next(lib, station: config.Station, *,
             strategy, reason = "random-partial", "random — analysis incomplete"
         return Pick(track=lib.full(row), reason=reason, strategy=strategy,
                     coverage=round(coverage, 3), candidates=len(rows),
-                    variety=variety_labels)
+                    penalties=axes)
 
     matrix = embeddings.vectors[[embeddings.rows[row["id"]] for row in analysed]]
-    scores = ranker.score(np.stack(context), matrix, chunk=config.RANKER_CHUNK)
-    if not np.all(np.isfinite(scores)):
+    raw = ranker.score(np.stack(context), matrix, chunk=config.RANKER_CHUNK)
+    if not np.all(np.isfinite(raw)):
         row = rng.choice(analysed)
         return Pick(track=lib.full(row), reason="random — the ranker returned no score",
                     strategy="random", coverage=round(coverage, 3),
-                    candidates=len(rows), variety=variety_labels)
+                    candidates=len(rows), penalties=axes)
 
-    keys_by_id = ({row["id"]: key for row, key in zip(rows, keys)}
-                  if keys is not None else None)
-    candidate_keys = ([keys_by_id[row["id"]] for row in analysed]
-                      if keys_by_id is not None else None)
-    ceiling = float(np.max(scores))
-    index = choose(scores, station, rng, keys=candidate_keys, budget=budget)
+    ceiling = float(np.max(raw))
+    scores = raw
+    if axes:
+        recent_ids = [str(entry.get("id") or "") for entry in plays]
+        recent_ids += [str(track_id) for track_id in queued]
+        buckets = lib.caches.era_buckets(station)
+        counts = penalties.recent_counts(
+            lib, recent_ids[-penalties.REPEAT_WINDOW:], buckets)
+        scores = raw - penalties.penalty_for_rows(analysed, counts, buckets, axes)
+
+    index = choose(scores, station, rng)
     row = analysed[index]
     return Pick(track=lib.full(row), reason="the ranker",
                 strategy=station.pick_mode, coverage=round(coverage, 3),
-                score=round(float(scores[index]), 3), ceiling=round(ceiling, 3),
-                candidates=len(rows), variety=variety_labels)
+                score=round(float(raw[index]), 3), ceiling=round(ceiling, 3),
+                candidates=len(rows), penalties=axes)
 
 
 def pick_and_air(station: config.Station, *, displace: bool = False,
