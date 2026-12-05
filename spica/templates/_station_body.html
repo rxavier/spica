@@ -49,7 +49,7 @@
   </div>
 
   <div id="hist" hx-get="/s/{{ station.id }}/history"
-       hx-trigger="every 10s [document.visibilityState === 'visible'], refresh"
+       hx-trigger="every 60s [document.visibilityState === 'visible'], refresh"
        data-refresh-visible hx-swap="innerHTML">
     {% include "_history.html" %}
   </div>

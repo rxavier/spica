@@ -386,5 +386,32 @@
   window.initPlayer = init;
   document.body.addEventListener("htmx:afterSettle", init);
 
+  /* The ledger changes only when the track changes, and the 5 s live swap is the
+     signal. The 60 s poll is a safety net, not the primary path. */
+  let lastTrack = null;
+
+  function noteTrack() {
+    const el = document.querySelector("#live [data-track]");
+    const track = el ? el.dataset.track || "" : "";
+    if (lastTrack === null) {
+      lastTrack = track;
+      return;
+    }
+    if (track === lastTrack) return;
+    lastTrack = track;
+    if (window.htmx) htmx.trigger("#hist", "refresh");
+  }
+
+  document.body.addEventListener("htmx:afterSwap", (event) => {
+    const target = event.detail?.target || event.target;
+    if (!target) return;
+    if (target.id === "live") noteTrack();
+    else if (target.id === "station") {
+      lastTrack = null;
+      noteTrack();
+    }
+  });
+
   init();
+  noteTrack();
 })();
