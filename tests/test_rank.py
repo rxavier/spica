@@ -224,3 +224,26 @@ def test_a_queued_pick_enters_the_context(lib, station, monkeypatch):
                    rng=random.Random(0))
 
     assert ranker.context_lengths == [2], "the aired track then the queued pick"
+
+
+def test_pause_mode_drops_the_over_budget_genre(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET genre = 'Rock' WHERE id <= 't04'")
+        lib.conn.execute("UPDATE tracks SET genre = 'Pop' WHERE id > 't04'")
+        for i in range(10):
+            lib.conn.execute("UPDATE tracks SET year = ? WHERE id = ?",
+                             (1990 + i, f"t{i:02d}"))
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    station = config.Station(id=station.id, name=station.name,
+                             variety_mode="pause", variety_window=4,
+                             variety_trigger=1.0)
+
+    pick = rank.pick_next(lib, station, history=[{"id": f"t0{i}"} for i in range(4)],
+                          queued=[], rng=random.Random(0))
+
+    assert pick.track.id in {f"t{i:02d}" for i in range(5, 10)}, pick.track.id
+    assert "genre:Rock" in pick.variety

@@ -18,6 +18,7 @@ from .. import config, features, navidrome
 from .. import genres as genres_module
 from .. import ranker as ranker_module
 from ..queries import tracks as track_queries
+from . import variety
 
 _warned: set[str] = set()
 
@@ -35,6 +36,7 @@ class LibraryCaches:
         self._labels_cache = None
         self._matcher_cache = None
         self._rows_cache = None
+        self._era_cache = None
         self._feature_conn = None
         self._feature_at: float | None = None
         self._embeddings = None
@@ -84,6 +86,15 @@ class LibraryCaches:
 
     def station_rows(self, station: config.Station | None) -> list:
         return self.station_state(station)[0]
+
+    def era_buckets(self, station: config.Station):
+        """Equal-population year buckets over the station's own eligible rows."""
+        key = (station.id, self.index_stamp())
+        if self._era_cache is not None and self._era_cache[0] == key:
+            return self._era_cache[1]
+        buckets = variety.era_buckets(self.station_rows(station))
+        self._era_cache = (key, buckets)
+        return buckets
 
     # ------------------------------------------------------------- features
 

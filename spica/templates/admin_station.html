@@ -115,8 +115,31 @@
       <input type="number" id="pick_k" name="pick_k" min="1" max="500" value="{{ item.pick_k or 32 }}">
     </div>
     <div class="field">
-      <label for="pick_temperature">variety</label>
+      <label for="pick_temperature">sampling temperature</label>
       <input type="number" id="pick_temperature" name="pick_temperature" min="0.05" max="5" step="0.05" value="{{ item.pick_temperature or 1.0 }}">
+    </div>
+    <div class="field">
+      <label for="variety_mode">variation</label>
+      <select id="variety_mode" name="variety_mode">
+        <option value="off" {% if item.variety_mode in (none, '', 'off') %}selected{% endif %}>off — the ranker decides</option>
+        <option value="capped" {% if item.variety_mode == 'capped' %}selected{% endif %}>cap the dominant genre / era</option>
+        <option value="pause" {% if item.variety_mode == 'pause' %}selected{% endif %}>pause the dominant genre / era</option>
+      </select>
+      <p class="sub">Counts the top genre and the year decile of recent picks. Capped keeps the best of every genre but gives the dominant one fewer seats in the top k; pause stops offering it until the window slides.</p>
+    </div>
+    <div class="field">
+      <label for="variety_window">variation window</label>
+      <input type="number" id="variety_window" name="variety_window" min="4" max="100" value="{{ item.variety_window or 10 }}">
+    </div>
+    <div class="field">
+      <label for="variety_trigger">variation trigger</label>
+      <input type="number" id="variety_trigger" name="variety_trigger" min="0.05" max="1" step="0.05" value="{{ item.variety_trigger or 0.4 }}">
+      <p class="sub">Share of the window a genre or era may reach before it is over budget.</p>
+    </div>
+    <div class="field">
+      <label for="variety_cap">variation cap</label>
+      <input type="number" id="variety_cap" name="variety_cap" min="0.05" max="1" step="0.05" value="{{ item.variety_cap or 0.4 }}">
+      <p class="sub">Capped mode: the most seats that key may hold in the top k.</p>
     </div>
     <div class="field">
       <label for="year_from">year from</label>

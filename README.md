@@ -39,6 +39,10 @@ to costs a decode, not an encode; with two stations on air the process sits at r
   own extractor and MTG's beta1 classifiers; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
   random with repeat guards, not "less good".
+- **A variation budget, when you want it.** Off by default. It counts the top genre
+  and the year decile of the last picks and either caps the dominant one's seats in the
+  top k or pauses it until the window slides — the ranker still picks the best of every
+  key, it just cannot stay in one lane forever.
 - **The rotation is the fallback.** A pool of the station's tracks keeps it on air when
   nobody is listening or a pick cannot be made, with no album adjacency and no artist
   within twelve placements.
@@ -90,6 +94,10 @@ A station is a set of rules, not a playlist:
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
 | `pick_k` | how many candidates the sample chooses from (1–500, default 32) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 1.0) |
+| `variety_mode` | `off`, `capped` (fewer seats in the top k) or `pause` (not offered) |
+| `variety_window` | how many recent picks the budget counts (default 10) |
+| `variety_trigger` | share of the window that puts a key over budget (default 0.4) |
+| `variety_cap` | capped mode: the most seats a key may hold in the top k (default 0.4) |
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -97,6 +105,29 @@ guard.
 
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
+
+### Variation
+
+Temperature is not the same lever as offering fewer tracks. Raising it samples
+lower-ranked tracks from the *same* neighbourhood; a variation budget changes what the
+ranker is allowed to rank.
+
+When `variety_mode` is on, Spica keeps two budgets over the last `variety_window` picks:
+
+- **top genre**, `tracks.genre` — the first canonical label, never the full label set;
+- **era**, an equal-population decile of the station's own known years (`mbz_year` or
+  the album year). A 1955–1965 library and a 2008–2012 library both get ten meaningful
+  buckets; calendar decades would put a clustered library in one.
+
+When a key reaches `variety_trigger` of the window, `capped` keeps it to `variety_cap`
+of the top-k seats and fills the rest by score from the other keys; `pause` stops
+offering it until the window slides. The ranker still picks the best of every key. Both
+relax when the station has too few keys to fill the k, and year 0 is never an era.
+
+The defaults are off; the simulator has `--variety capped|pause` and the four numbers,
+so the cost is measurable before a station turns it on. The `score ratio` it reports is
+the chosen score over the best possible one: a forced pick at half the score is a jump,
+not variation.
 
 ## Streams
 
@@ -161,6 +192,8 @@ shows both percentages and has the **Analyze the sound** button; `POST /jobs` wi
 python -m tools.simulate --station alt --steps 200
 python -m tools.simulate --station alt --steps 200 --mode argmax
 python -m tools.simulate --station alt --steps 200 --k 8 --temperature 0.5
+python -m tools.simulate --station alt --steps 200 --variety capped
+python -m tools.simulate --station alt --steps 200 --variety pause
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports

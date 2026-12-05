@@ -141,6 +141,12 @@ class Station:
     pick_mode: str = "topk"
     pick_k: int = 32
     pick_temperature: float = 1.0
+    # Variation budgets: off, capped (fewer seats in the top-k for an over-budget
+    # genre/era) or pause (do not offer it until the window slides).
+    variety_mode: str = "off"
+    variety_window: int = 10
+    variety_trigger: float = 0.4
+    variety_cap: float = 0.4
 
     def __post_init__(self) -> None:
         if self.pick_mode not in ("topk", "argmax"):
@@ -150,6 +156,15 @@ class Station:
         if not 0.05 <= self.pick_temperature <= 5.0:
             raise ValueError(
                 f"pick_temperature must be 0.05..5, got {self.pick_temperature}")
+        if self.variety_mode not in ("off", "capped", "pause"):
+            raise ValueError(f"unknown variety mode {self.variety_mode!r}")
+        if not 4 <= self.variety_window <= 100:
+            raise ValueError(f"variety_window must be 4..100, got {self.variety_window}")
+        if not 0.05 <= self.variety_trigger <= 1.0:
+            raise ValueError(
+                f"variety_trigger must be 0.05..1, got {self.variety_trigger}")
+        if not 0.05 <= self.variety_cap <= 1.0:
+            raise ValueError(f"variety_cap must be 0.05..1, got {self.variety_cap}")
 
     @property
     def stream_set(self) -> tuple[str, ...]:
@@ -226,6 +241,10 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
                 pick_k=int(item.get("pick_k") or 32),
                 pick_temperature=float(item.get("pick_temperature") or 1.0),
+                variety_mode=str(item.get("variety_mode") or "off").lower(),
+                variety_window=int(item.get("variety_window") or 10),
+                variety_trigger=float(item.get("variety_trigger") or 0.4),
+                variety_cap=float(item.get("variety_cap") or 0.4),
             )
         )
     return out

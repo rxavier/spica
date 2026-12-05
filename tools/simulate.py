@@ -27,8 +27,9 @@ from dataclasses import replace
 import numpy as np
 
 from spica import config, queue, store
-from spica.picker import rank
+from spica.picker import rank, variety
 from spica.picker.library import Library
+from spica.queries import tracks as track_queries
 
 
 def _cos(a: np.ndarray, b: np.ndarray) -> float:
@@ -110,6 +111,20 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
     artist_gap, artist_repeats = _gaps([artists.get(track_id, "") for track_id in ids])
     track_gap, track_repeats = _gaps(ids)
 
+    picked_rows = {
+        row["id"]: row for row in track_queries.tracks_by_ids(
+            lib.conn, ids, "id, genre, year, mbz_year")
+    }
+    buckets = variety.era_buckets(lib.station_rows(station))
+    genres = Counter(str(picked_rows[tid]["genre"] or "") for tid in ids
+                     if tid in picked_rows)
+    eras = Counter(buckets.of(variety.effective_year(picked_rows[tid]))
+                   for tid in ids if tid in picked_rows)
+    eras.pop(None, None)
+    ratios = [pick.score / pick.ceiling for pick in picks
+              if pick.score is not None and pick.ceiling]
+    enforced = sum(1 for pick in picks if pick.variety)
+
     # Longest run of one primary label, and the pick-label distribution.
     streak = best = 0
     previous = None
@@ -151,6 +166,14 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         "cosine_to_first_mid": window(to_first, 10, 50),
         "cosine_to_first_tail": window(to_first, 50, len(to_first)),
         "cosine_to_first_last": round(to_first[-1], 3) if to_first else None,
+        "variety_mode": station.variety_mode,
+        "variety_window": station.variety_window,
+        "variety_trigger": station.variety_trigger,
+        "variety_cap": station.variety_cap,
+        "variety_enforced": enforced,
+        "top_genres": genres.most_common(6),
+        "top_eras": eras.most_common(6),
+        "score_ratio": round(sum(ratios) / len(ratios), 3) if ratios else None,
         "picks": ids,
     }
 
@@ -171,6 +194,11 @@ def report(result: dict) -> str:
         f"  cosine: consecutive {result['cosine_consecutive']}, "
         f"head {result['cosine_to_first_head']} mid {result['cosine_to_first_mid']} "
         f"tail {result['cosine_to_first_tail']} last {result['cosine_to_first_last']}",
+        f"  variation: {result['variety_mode']} window={result['variety_window']} "
+        f"trigger={result['variety_trigger']} cap={result['variety_cap']} "
+        f"enforced {result['variety_enforced']}/{result['steps']}",
+        f"  genres {result['top_genres']}  eras {result['top_eras']}  "
+        f"score ratio {result['score_ratio']}",
     ]
     return "\n".join(lines)
 
@@ -183,6 +211,10 @@ def main() -> int:
     parser.add_argument("--mode", choices=("topk", "argmax"))
     parser.add_argument("--k", type=int)
     parser.add_argument("--temperature", type=float)
+    parser.add_argument("--variety", choices=("off", "capped", "pause"))
+    parser.add_argument("--variety-window", type=int)
+    parser.add_argument("--variety-trigger", type=float)
+    parser.add_argument("--variety-cap", type=float)
     parser.add_argument("--start", help="comma-separated track ids for the initial context")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -198,6 +230,14 @@ def main() -> int:
         changes["pick_k"] = args.k
     if args.temperature is not None:
         changes["pick_temperature"] = args.temperature
+    if args.variety:
+        changes["variety_mode"] = args.variety
+    if args.variety_window:
+        changes["variety_window"] = args.variety_window
+    if args.variety_trigger is not None:
+        changes["variety_trigger"] = args.variety_trigger
+    if args.variety_cap is not None:
+        changes["variety_cap"] = args.variety_cap
     if changes:
         station = replace(station, **changes)
 

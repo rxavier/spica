@@ -159,11 +159,29 @@ def _pick_temperature(value: str) -> float:
     return min(5.0, max(0.05, number))
 
 
+def _variety_mode(value: str) -> str:
+    return value if value in ("off", "capped", "pause") else "off"
+
+
+def _bounded_int(value: str, low: int, high: int, default: int) -> int:
+    number = _int_or_none(value)
+    return number if number is not None and low <= number <= high else default
+
+
+def _bounded_float(value: str, low: float, high: float, default: float) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if low <= number <= high else default
+
+
 def _apply_form(item: dict, station_id: str, *, name: str, description: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
                 pick_mode: str, pick_k: str, pick_temperature: str,
-                year_from: str, year_to: str,
+                variety_mode: str, variety_window: str, variety_trigger: str,
+                variety_cap: str, year_from: str, year_to: str,
                 stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when its stream set changed."""
     # Checkboxes: whatever arrived, in the canonical order, and never nothing.
@@ -181,6 +199,10 @@ def _apply_form(item: dict, station_id: str, *, name: str, description: str,
             "pick_mode": _pick_mode(pick_mode),
             "pick_k": _pick_k(pick_k),
             "pick_temperature": _pick_temperature(pick_temperature),
+            "variety_mode": _variety_mode(variety_mode),
+            "variety_window": _bounded_int(variety_window, 4, 100, 10),
+            "variety_trigger": _bounded_float(variety_trigger, 0.05, 1.0, 0.4),
+            "variety_cap": _bounded_float(variety_cap, 0.05, 1.0, 0.4),
             "year_from": _int_or_none(year_from),
             "year_to": _int_or_none(year_to),
         }
@@ -205,6 +227,10 @@ async def admin_station_save(
     pick_mode: str = Form("topk"),
     pick_k: str = Form("32"),
     pick_temperature: str = Form("1.0"),
+    variety_mode: str = Form("off"),
+    variety_window: str = Form("10"),
+    variety_trigger: str = Form("0.4"),
+    variety_cap: str = Form("0.4"),
     year_from: str = Form(""),
     year_to: str = Form(""),
     new_id: str = Form(""),
@@ -225,6 +251,8 @@ async def admin_station_save(
                 exclude_genres=exclude_genres, include_artists=include_artists,
                 exclude_artists=exclude_artists, pick_mode=pick_mode,
                 pick_k=pick_k, pick_temperature=pick_temperature,
+                variety_mode=variety_mode, variety_window=variety_window,
+                variety_trigger=variety_trigger, variety_cap=variety_cap,
                 year_from=year_from, year_to=year_to, stream_codec=stream_codec,
             )
             break
@@ -280,6 +308,10 @@ async def admin_station_create(
             "pick_mode": "topk",
             "pick_k": 32,
             "pick_temperature": 1.0,
+            "variety_mode": "off",
+            "variety_window": 10,
+            "variety_trigger": 0.4,
+            "variety_cap": 0.4,
             "year_from": None,
             "year_to": None,
         }
