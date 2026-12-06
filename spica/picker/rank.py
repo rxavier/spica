@@ -1,7 +1,7 @@
 """The pick: score the station's live candidate set and choose one track.
 
     E  the station's rules (the matcher), cached against the index
-    X  on-air + queued + the last 40 plays + the last 12 artists + the last 20 albums
+    X  on-air + queued + the last 40 plays + the last 12 artists + the last album
     C  E minus X, recomputed at every pick
 
 The context is the last six *aired* tracks, oldest first. The ranker scores every
@@ -10,11 +10,11 @@ the top k. Before sampling, the top k is thinned to one track per artist and alb
 so a single record cannot fill the pool, then topped back up from the best
 remaining scores. When the context is empty or too little of C has an embedding,
 the station draws uniformly from C: without analysis Spica is random with repeat
-guards.
+guards, not "less good".
 
 The windows relax in a fixed order when C is empty — track window, artist window,
-album window, album adjacency, then the whole station — but the on-air and queued
-exclusions never relax.
+album adjacency, then the whole station — but the on-air and queued exclusions
+never relax.
 """
 
 from __future__ import annotations
@@ -33,11 +33,10 @@ CONTEXT = 6
 TRANSITION_WEIGHT = 8.0
 TRANSITION_DEADBAND = 0.15
 LADDER = (
-    (memory.TRACK_WINDOW, memory.ARTIST_WINDOW, memory.ALBUM_WINDOW),
-    (1, memory.ARTIST_WINDOW, memory.ALBUM_WINDOW),
-    (1, memory.ARTIST_WINDOW, 1),
-    (1, 1, 1),
-    (1, 1, 0),
+    (memory.TRACK_WINDOW, memory.ARTIST_WINDOW, True),
+    (1, memory.ARTIST_WINDOW, True),
+    (1, 1, True),
+    (1, 1, False),
 )
 
 
@@ -51,10 +50,9 @@ def candidates(lib, station, *, log=None, history=None, queued=None):
         rows = track_queries.playable_tracks(lib.conn)
         if log:
             log(f"picker: {station.id} matched nothing; using the whole library")
-    for track_window, artist_window, album_window in LADDER:
+    for track_window, artist_window, albums in LADDER:
         blocked = memory.guards(lib, station, track_window=track_window,
-                                artist_window=artist_window,
-                                album_window=album_window,
+                                artist_window=artist_window, albums=albums,
                                 history=history, queued=queued)
         out = [row for row in rows if blocked.allows(row)]
         if out:
@@ -157,8 +155,7 @@ def pick_next(lib, station: config.Station, *,
     """
     rng = rng or random.Random()
     queued = memory.live_queued(station) if queued is None else list(queued)
-    span = max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, memory.ALBUM_WINDOW,
-               CONTEXT)
+    span = max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT)
     plays = list(history) if history is not None else queue.recent(station, span)
     rows = candidates(lib, station, history=plays, queued=queued)
     if not rows:

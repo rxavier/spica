@@ -99,20 +99,6 @@ def test_the_album_of_the_track_that_just_finished_is_out(lib, station, monkeypa
     assert not {"t40", "t41", "t42"} & got
 
 
-def test_the_album_window_blocks_more_than_the_track_that_just_finished(
-        lib, station, monkeypatch):
-    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
-    with lib.conn:
-        lib.conn.execute("UPDATE tracks SET album_id = 'shared' WHERE id IN"
-                         " ('t30', 't40', 't41')")
-    _history(station, [f"t{i:02d}" for i in range(40)])
-    got = {row["id"] for row in rank.candidates(lib, station)}
-    # t30 is inside the last 20 plays, so its album blocks t40 and t41; the last
-    # track alone (t39) would not.
-    assert not {"t40", "t41"} & got
-    assert "t42" in got
-
-
 def test_top_k_keeps_one_track_per_artist_and_album():
     scores = np.array([5.0, 4.9, 4.8, 4.7, 4.6], dtype=np.float32)
     rows = [

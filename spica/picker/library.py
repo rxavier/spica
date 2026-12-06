@@ -40,11 +40,9 @@ class Library:
             self.conn, list(track_ids), "id, album_artist, artist")
         return {row["id"]: (row["album_artist"] or row["artist"] or "") for row in rows}
 
-    def albums_by_ids(self, track_ids) -> dict[str, str]:
-        """Album id per track id; empty when the track has no album."""
-        rows = track_queries.tracks_by_ids(
-            self.conn, list(track_ids), "id, album_id")
-        return {row["id"]: row["album_id"] or "" for row in rows}
+    def album_of(self, track_id: str) -> str:
+        row = track_queries.track_by_id(self.conn, track_id)
+        return (row["album_id"] or "") if row else ""
 
     def replay_gain(self, track_id: str) -> float | None:
         store = self.caches.feature_store()

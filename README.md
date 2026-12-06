@@ -34,7 +34,7 @@ to costs a decode, not an encode; with two stations on air the process sits at r
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
   On top of that, every pick removes what is on air, everything queued, the last 40
-  plays, the last 12 record artists and the last 20 albums.
+  plays, the last 12 record artists and the album that just finished.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
@@ -128,7 +128,7 @@ uses equal-population deciles of the station's own known years, not calendar
 decades.
 
 Nothing is removed and no seats are reserved. The hard guards (last 40 tracks, last 12
-artists, last 20 albums) stay, and a candidate with a high enough score can still win.
+artists, album adjacency) stay, and a candidate with a high enough score can still win.
 The defaults are off; the simulator has `--penalize-genre`, `--penalize-year` and
 `--penalize-artist`, and reports the chosen score against the best raw score so the
 cost is measurable before a station turns one on.
