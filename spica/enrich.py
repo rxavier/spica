@@ -7,10 +7,9 @@ breaking a pick. Providers, cheapest first:
   1. Navidrome's own artist records — one call per artist, no search, no guessing
   2. MusicBrainz web service  — album MBID -> release -> artist MBID (1 req/s)
   3. ListenBrainz             — recording MBID -> listen counts (keyless)
-  4. Last.fm                  — artist NAME -> tags (needs a key)
 
-Nothing here is required: with no network and no key, the picker falls back to
-search/filter over names.
+Nothing here is required: with no network, the picker falls back to search/filter
+over names.
 """
 
 from __future__ import annotations
@@ -207,23 +206,6 @@ def mb_search_recording_year(artist: str, title: str) -> tuple[str, int] | None:
     return "", 0
 
 
-def lfm_tags(name: str) -> list[str]:
-    key = config.provider_settings()["lastfm_key"]
-    if not key or not name:
-        return []
-    _throttle("lfm", 0.2)
-    q = urllib.parse.urlencode(
-        {"method": "artist.gettoptags", "artist": name, "autocorrect": 1,
-         "api_key": key, "format": "json"}
-    )
-    try:
-        d = _get_json(f"{LF}/?{q}")
-        tags = d.get("toptags", {}).get("tag", [])
-        return [t["name"] for t in tags if int(t.get("count", 0)) > 0][:15]
-    except Exception:
-        return []
-
-
 # ------------------------------------------------------------------- store
 
 
@@ -287,7 +269,7 @@ def _mb_get(url: str, attempts: int = 3) -> dict:
     call is otherwise fine a few seconds later."""
     return _http_json(
         url,
-        headers={"User-Agent": config.provider_settings()["mb_user_agent"]},
+        headers={"User-Agent": config.MB_USER_AGENT},
         timeout=25,
         attempts=attempts,
     )
@@ -400,50 +382,3 @@ def mb_artist_genres(artist: str, albums: list[str] | None = None, pause=1.1,
 
 
 _VOCAB_FILE = "mb-genres.json"
-
-
-def mb_genre_vocabulary(force: bool = False, pause: float = 1.0) -> set[str]:
-    """MusicBrainz's own genre list — 2,200 names it considers genres.
-
-    This is the difference between a tag and a genre: `psychedelic rock` and `stoner
-    rock` are in it, `france`, `genius` and `cuatro puertorriqueno` are not. Cached for
-    a month because it changes slowly and costs twenty-three throttled calls.
-    """
-    from . import config, genres
-
-    path = config.STATE_DIR / _VOCAB_FILE
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not force and time.time() - float(data.get("fetched_at") or 0) < 30 * 86400:
-            return set(data.get("genres") or [])
-    except (OSError, ValueError):
-        pass
-
-    names: list[str] = []
-    offset = 0
-    # No blanket except here: an outage must not look like an empty vocabulary, or
-    # the caller imports every mood, nationality and file-manager artefact Last.fm
-    # has for the artist.
-    while True:
-        page = _mb_get(
-            f"https://musicbrainz.org/ws/2/genre/all?fmt=json&limit=100&offset={offset}"
-        )
-        batch = page.get("genres") or []
-        if not batch:
-            break
-        names.extend(g["name"] for g in batch)
-        offset += len(batch)
-        if offset >= int(page.get("genre-count") or 0):
-            break
-        time.sleep(pause)
-    if not names:
-        raise RuntimeError("MusicBrainz returned an empty genre list")
-
-    folded = sorted({genres.fold(n) for n in names if n})
-    try:
-        path.write_text(
-            json.dumps({"fetched_at": int(time.time()), "genres": folded}), encoding="utf-8"
-        )
-    except OSError:
-        pass
-    return set(folded)

@@ -68,7 +68,6 @@ def _library_context() -> dict:
         "coverage": coverage,
         "coverage_floor": int(config.ANALYSIS_COVERAGE_FLOOR * 100),
         "analysis_enabled": config.ANALYSIS,
-        "providers": config.provider_settings(),
         "jobs": jobs.recent(conn, 10),
         "index_tracks": track_queries.library_size(conn),
         "library_tracks": library_tracks,

@@ -7,13 +7,12 @@ stays responsive and the worker can be capped or stopped on its own.
 The job is resumable: it recomputes what is still missing when it starts, so a
 restart continues rather than redoing the work.
 
-Kinds: refresh (re-index, rewrite the pools), genre_tags (Last.fm tags for artists
-with no label), musicbrainz (genres per artist), years (first-release years per
-release, with a name search for libraries whose tags carry no MusicBrainz id),
-popularity (ListenBrainz listen counts), analysis (the AcousticBrainz feature
-backfill) and reembed (rebuild the embeddings whose year changed). While idle, one
-tick every REFRESH_CHECK_S notices a changed library and queues the follow-ups the
-new gaps call for.
+Kinds: refresh (re-index, rewrite the pools), musicbrainz (genres per artist),
+years (first-release years per release, with a name search for libraries whose tags
+carry no MusicBrainz id), popularity (ListenBrainz listen counts), analysis (the
+AcousticBrainz feature backfill) and reembed (rebuild the embeddings whose year
+changed). While idle, one tick every REFRESH_CHECK_S notices a changed library and
+queues the follow-ups the new gaps call for.
 """
 
 from __future__ import annotations
@@ -28,72 +27,15 @@ from pathlib import Path
 
 from . import bootstrap
 from . import genres as genre_lib
-from . import config, enrich, features, genres, jobs, navidrome, pool, queue, subsonic
+from . import config, enrich, features, jobs, navidrome, pool, queue, subsonic
 from . import tagger as tagger_module
 from . import tags as tag_store
 from . import years as year_lib
 from .queries import enrichment as enrich_queries
 from .queries import jobs as job_queries
-from .queries import labels as label_queries
 from .queries import tracks as track_queries
 
 POLL_SECONDS = 5
-
-
-def _artist_labels(conn, artist: str) -> list[str]:
-    """Last.fm tags for an artist, cached in `artist_tags` so it is fetched once."""
-    cached = enrich_queries.tags_for(conn, artist)
-    if cached:
-        return cached
-    tags = enrich.lfm_tags(artist)
-    if not tags:
-        return []
-    now = int(time.time())
-    with conn:
-        enrich_queries.remember_tags(conn, artist, tags, "lastfm", now)
-    return tags
-
-
-def run_genre_tags(conn, job_id: int, log=print) -> dict:
-    # Group by the primary artist: a "feat." credit is the same act for tagging
-    # purposes, and Last.fm has no entry for the combination.
-    by_artist: dict[str, list[str]] = {}
-    for row in track_queries.tracks_missing_external_genres(conn):
-        by_artist.setdefault(row["artist"], []).append(row["id"])
-    # Only names MusicBrainz itself calls genres survive; a provider tag that is not
-    # in that vocabulary is somebody's mood, nationality or file-manager debris.
-    vocabulary = enrich.mb_genre_vocabulary()
-    log(f"genre_tags: validating against {len(vocabulary)} known genres")
-    pending = sorted(by_artist.items(), key=lambda kv: -len(kv[1]))
-    total = len(pending)
-    jobs.progress(conn, job_id, 0, total)
-    if not total:
-        return {"artists": 0, "tagged": 0, "note": "every track already has a genre"}
-
-    tagged = 0
-    for i, (artist, track_ids) in enumerate(pending, 1):
-        labels: list[str] = []
-        for tag in _artist_labels(conn, artist):
-            if not genres.is_genre_like(tag):
-                continue
-            if genres.fold(tag) not in vocabulary:
-                continue
-            label = genres.canonical(tag, operator=False)
-            if label and label.casefold() not in {x.casefold() for x in labels}:
-                labels.append(label)
-        if labels:
-            ids = track_ids
-            with conn:
-                label_queries.insert(
-                    conn,
-                    [(tid, label) for tid in ids for label in labels[:3]],
-                    "external",
-                )
-            tagged += 1
-        if i % 5 == 0 or i == total:
-            jobs.progress(conn, job_id, i, total)
-            log(f"genre_tags {i}/{total} artists ({tagged} tagged)")
-    return {"artists": total, "tagged": tagged}
 
 
 def run_refresh(conn, job_id: int, log=print) -> dict:
@@ -601,9 +543,9 @@ def stale_reason(conn) -> str:
     return ""
 
 
-HANDLERS = {"genre_tags": run_genre_tags, "refresh": run_refresh,
-            "popularity": run_popularity, "musicbrainz": run_musicbrainz,
-            "years": run_years, "analysis": run_analysis, "reembed": run_reembed}
+HANDLERS = {"refresh": run_refresh, "popularity": run_popularity,
+            "musicbrainz": run_musicbrainz, "years": run_years,
+            "analysis": run_analysis, "reembed": run_reembed}
 # Refuse to start when a queued kind has no handler, rather than failing with a
 # KeyError after the job has waited its turn.
 if set(HANDLERS) != set(jobs.KINDS):

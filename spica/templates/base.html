@@ -26,8 +26,7 @@
     {% block nav %}
     {% if here.startswith("/admin") and not here.endswith("/login") %}
       {% set admin_links = [("/admin/stations", "stations"), ("/admin/queue", "queue"),
-                            ("/admin/library", "library"), ("/admin/genres", "genres"),
-                            ("/admin/settings", "settings")] %}
+                            ("/admin/library", "library"), ("/admin/genres", "genres")] %}
       {% for href, label in admin_links %}
         <a href="{{ href }}"{% if here == href or (href != "/admin" and here.startswith(href)) %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}

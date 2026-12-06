@@ -64,8 +64,8 @@ In the admin:
 
 1. **Library** → *Recheck the library now*. It pages your Navidrome library into a
    local index; a few seconds per thousand tracks.
-2. **Genres** → wait for a *Genres from Last.fm* or *MusicBrainz genres* job, then
-   merge and rename labels until the list makes sense to you.
+2. **Genres** → wait for a *MusicBrainz genres* job, then merge and rename labels
+   until the list makes sense to you.
 3. **Stations** → edit **Everything** or add another, tick the genres it should
    play, and add artists that walk outside them.
 4. **Library** → *Fetch years*, then *Analyze*. The years job resolves each
@@ -73,8 +73,6 @@ In the admin:
    analysis job downloads the ranker weights into `state/models/`, uses the
    extractor built into the worker image, then backfills. Progress and both coverage
    numbers are on the same page.
-5. **Settings** → optional Last.fm key and MusicBrainz contact for genres. Neither
-   is needed to pick.
 
 ## Audio analysis
 

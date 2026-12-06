@@ -25,7 +25,7 @@ asked for, never broader.
     station "Rap"       ← track "Trap"             ✗ not a word boundary
 
 Two registers use these layers. The INDEX and the picker's tools use layers 1-2 only
-(the fine vocabulary the library, MusicBrainz and Last.fm actually carry). STATION
+(the fine vocabulary the library and MusicBrainz actually carry). STATION
 MATCHING and the admin console use all three: an operator alias like
 "nu disco -> Electronic" is how the operator ticks one rollup instead of twelve, and
 it is applied when a station is matched — never when a label is stored. Applying it
@@ -102,9 +102,9 @@ BUILTIN: dict[str, str] = {
 }
 
 
-# Last.fm artist tags are mostly real genres but carry a few that are not genres
-# at all — a country, a decade, a listening habit. Only used for labels the picker
-# IMPORT from a provider; a tag the library itself carries is left alone.
+# Provider genre lists carry a few names that are not genres at all — a country, a
+# decade, a listening habit. Only used for labels the picker imports from a provider;
+# a tag the library itself carries is left alone.
 NON_GENRE = {
     "seen live", "favorites", "favourites", "favorite", "favourite", "love",
     "awesome", "good", "best", "all", "misc", "unknown", "albums i own", "want to see live",

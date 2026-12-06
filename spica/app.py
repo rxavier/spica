@@ -327,7 +327,7 @@ async def coverage() -> dict:
 
 @app.post("/jobs")
 async def create_job(body: dict) -> dict:
-    """Queue background work: {"kind": "genre_tags"}."""
+    """Queue background work: {"kind": "refresh"}."""
     kind = str(body.get("kind") or "")
     try:
         job_id = await asyncio.to_thread(jobs.create, store.library().conn, kind)

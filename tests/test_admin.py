@@ -99,7 +99,6 @@ def test_logging_out_closes_the_door(console):
         "/admin/queue",
         "/admin/library",
         "/admin/genres",
-        "/admin/settings",
         "/admin/stations",
         "/admin/stations/alt",
     ],
@@ -255,50 +254,12 @@ def test_the_library_names_each_job_and_the_current_offer(console):
     login(client)
     page = client.get("/admin/library").text
     for phrase in ("How the picker works", "What the picker knows", "Fetch MB",
-                   "Fetch Last.fm", "Years", "Fetch years", "top rank scores",
+                   "Years", "Fetch years", "top rank scores",
                    "max rank score", "Audio analysis", "Analyze"):
         assert phrase in page, phrase
     assert "Navidrome reports" not in page
     assert "Rebuild the library index" not in page
     assert "Similarity" not in page
-
-
-
-def test_provider_settings_are_saved_and_cleared(console):
-    client, cfg, _ = console
-    login(client)
-    client.post("/admin/settings/providers",
-                data={"lastfm_key": "lfm-123", "mb_user_agent": "ops@example.com"})
-    settings = config.provider_settings()
-    assert settings["lastfm_key"] == "lfm-123"
-    assert settings["mb_user_agent"] == "ops@example.com"
-    saved = json.loads((cfg / "providers.json").read_text(encoding="utf-8"))
-    assert saved["lastfm_key"] == "lfm-123"
-    assert "a key is saved" in client.get("/admin/settings").text
-
-    client.post("/admin/settings/providers",
-                data={"lastfm_key": "", "mb_user_agent": "", "clear_lastfm": "1"})
-    settings = config.provider_settings()
-    assert settings["lastfm_key"] == ""
-    assert settings["mb_user_agent"] == config.MB_USER_AGENT
-
-
-def test_enrich_reads_the_saved_lastfm_key(tmp_path, monkeypatch):
-    from spica import enrich
-
-    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
-    config.save_provider_settings("saved-key", "")
-    seen = {}
-
-    def fake_get(url, headers=None, timeout=20.0):
-        seen["url"] = url
-        return {"toptags": {"tag": [{"name": "rock", "count": 3}]}}
-
-    monkeypatch.setattr(enrich, "_get_json", fake_get)
-    monkeypatch.setattr(enrich, "_throttle", lambda *args, **kwargs: None)
-    assert enrich.lfm_tags("Artist") == ["rock"]
-    assert "api_key=saved-key" in seen["url"]
-
 
 
 
@@ -360,25 +321,6 @@ def test_the_station_artist_list_groups_by_album_artist(console):
 
     form = client.get("/admin/stations/alt").text
     assert "Guest Credit" not in form
-
-
-def test_provider_settings_are_parsed_once(tmp_path, monkeypatch):
-    """Enrichment asks for the key constantly; the JSON is read once, not once per call."""
-    import json as json_mod
-
-    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
-    (tmp_path / "providers.json").write_text(
-        json_mod.dumps({"lastfm_key": "k", "mb_user_agent": "ops@example.com"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(config, "_provider_cache", None)
-    parses: list[int] = []
-    real = json_mod.loads
-    monkeypatch.setattr(json_mod, "loads", lambda text: parses.append(1) or real(text))
-
-    assert config.provider_settings()["lastfm_key"] == "k"
-    assert config.provider_settings()["lastfm_key"] == "k"
-    assert len(parses) == 1
 
 
 def test_an_unauthenticated_write_is_401_not_a_login_page(console):

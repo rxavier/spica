@@ -9,8 +9,8 @@ hundred plays, or half the tracks at zero. Those are left alone — every track 
 that artist passes the band. The same happens when the band would empty the
 station: a filter that removes everything is worse than no filter.
 
-ListenBrainz is the only source. The Last.fm fallback used a different scale and is
-gone; a track with no figure (usually no recording MBID) is unknown and passes.
+ListenBrainz is the only source; a track with no figure (usually no recording MBID)
+is unknown and passes.
 """
 
 from __future__ import annotations

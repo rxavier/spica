@@ -64,17 +64,17 @@ def test_a_pile_of_zeros_is_ignored(conn):
     assert popularity.profiles(conn) == {}
 
 
-def test_lastfm_is_not_a_source(conn):
+def test_other_sources_are_not_popularity(conn):
     ids = _seed(conn, "Band", [0, 100, 200, 300, 400])
     insert_track(conn, id="lfm-only", uri="http://navidrome/lfm.flac",
-                 title="Last.fm only", artist="Band", album_artist="Band")
+                 title="Other source only", artist="Band", album_artist="Band")
     with conn:
         enrichment.replace_popularity(
-            conn, [("lfm-only", 999_999, 999_999, "lastfm", 2)])
+            conn, [("lfm-only", 999_999, 999_999, "other", 2)])
     rank = popularity.profiles(conn)
     assert rank[ids[4]] == 100.0
     assert rank[ids[0]] == 0.0
-    assert "lfm-only" not in rank, "a Last.fm figure is not a popularity source"
+    assert "lfm-only" not in rank, "another source is not a popularity source"
 
 
 def test_the_band_keeps_the_ranked_rows_and_lets_guarded_artists_through(conn):

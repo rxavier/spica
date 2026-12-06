@@ -25,7 +25,6 @@ from .queries import jobs as job_queries
 # `worker.HANDLERS` is validated against this at import, and the admin page's
 # buttons are checked against it by the tests, so a new kind cannot half-exist.
 KIND_LABELS: dict[str, str] = {
-    "genre_tags": "Genres from Last.fm",
     "refresh": "Library refresh",
     "popularity": "Popularity",
     "musicbrainz": "MusicBrainz genres",

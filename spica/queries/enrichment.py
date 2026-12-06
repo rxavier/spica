@@ -19,13 +19,6 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             source TEXT NOT NULL,
             fetched_at INTEGER
         );
-        CREATE TABLE IF NOT EXISTS artist_tags (
-            name TEXT NOT NULL,
-            tag TEXT NOT NULL,
-            source TEXT NOT NULL,
-            fetched_at INTEGER,
-            PRIMARY KEY (name, tag)
-        );
         -- One row per release or recording the years job has looked up. A row with
         -- year = 0 is a *checked miss*, not an absence: without it the same unfindable
         -- record is re-asked on every refresh. `key` is the album/recording identity
@@ -60,26 +53,6 @@ def remember_mbid(
         " ON CONFLICT(name) DO UPDATE SET mbid=excluded.mbid, source=excluded.source,"
         " fetched_at=excluded.fetched_at",
         (name, mbid, source, fetched_at),
-    )
-
-
-# --------------------------------------------------------------------- tags
-
-
-def tags_for(conn: sqlite3.Connection, name: str) -> list[str]:
-    return [
-        row["tag"]
-        for row in conn.execute("SELECT tag FROM artist_tags WHERE name = ?", (name,))
-    ]
-
-
-def remember_tags(
-    conn: sqlite3.Connection, name: str, tags: list[str], source: str, fetched_at: int
-) -> None:
-    conn.executemany(
-        "INSERT OR IGNORE INTO artist_tags (name, tag, source, fetched_at)"
-        " VALUES (?,?,?,?)",
-        [(name, tag, source, fetched_at) for tag in tags],
     )
 
 

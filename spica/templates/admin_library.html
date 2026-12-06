@@ -37,15 +37,11 @@
           <div class="sub">{{ coverage.genres.known }} of {{ coverage.genres.total }} tracks</div>
         </td>
         <td class="sub">Which tracks a station may play, and the vocabulary its rules are written in.</td>
-        <td class="sub">MusicBrainz genres, then Last.fm tags for artists MusicBrainz does not know.</td>
+        <td class="sub">MusicBrainz genres per artist. File tags are already in the index and need no job.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="musicbrainz">
             <button class="job-action" type="submit">Fetch MB</button>
-          </form>
-          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
-            <input type="hidden" name="kind" value="genre_tags">
-            <button class="job-action" type="submit">Fetch Last.fm</button>
           </form>
         </td>
       </tr>

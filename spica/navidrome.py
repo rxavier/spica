@@ -285,8 +285,8 @@ def apply_genre_precedence(conn: sqlite3.Connection, log=print) -> dict:
     """One source per track, in the order the operator asked for.
 
     A file tag is the operator's own assertion and wins outright. Where there is no
-    tag, MusicBrainz speaks next, and Last.fm only fills what is left. Keeping every
-    layer would rebuild the exact noise this is meant to remove.
+    tag, MusicBrainz speaks next. Keeping every layer would rebuild the exact noise
+    this is meant to remove.
 
     Runs inside the caller's transaction and never commits: it is one step of a
     rebuild, and stepping out of that transaction halfway left a partial index.
@@ -320,7 +320,7 @@ def apply_genre_precedence(conn: sqlite3.Connection, log=print) -> dict:
     for row in rows:
         names = mb.get(genre_lib.fold(row["artist"]))
         if not names:
-            # No MusicBrainz answer: whatever Last.fm said stands.
+            # No MusicBrainz answer: the file tag (or nothing) stands.
             continue
         # MusicBrainz is consulted for every artist it knows, file tag or not.
         informed_ids.append(row["id"])

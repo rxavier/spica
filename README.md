@@ -75,7 +75,6 @@ Open `http://localhost:8030`; the console is at `/admin`, with the password you 
 - `NAVIDROME_URL`, `NAVIDROME_USER`, `NAVIDROME_PASS` — a Navidrome account for the
   radio. The Subsonic token is minted from a salt kept in `state/` and never expires, so
   treat a leaked stream URL like a leaked password. Give the radio its own user.
-- `LASTFM_KEY` — optional: Last.fm tag backfill.
 - `MB_USER_AGENT` — optional contact string for MusicBrainz.
 
 Running behind a reverse proxy, building the image yourself, and the full deployment
@@ -272,8 +271,8 @@ features.
 
 Genres live in `track_genres` (canonical, with source) and `track_raw_genres` (as the
 library spells it). The console merges and renames labels; a removed label is a veto a
-rebuild will not put back. Genres are the station rule; MusicBrainz, Last.fm and file
-tags fill the gaps.
+rebuild will not put back. Genres are the station rule; MusicBrainz and file tags
+fill the gaps.
 
 The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
 index, which is a disposable projection. Every track keeps two names: `artist`, the
@@ -290,12 +289,11 @@ each published stream. `/admin` is the console:
 
 - **Stations** — rules, picker controls, stream switches, a live preview of what the
   rules select, and the artist lists.
-'- **Library** — what the picker knows: genres, years, popularity and analysis coverage,
+- **Library** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
 - **Queue** — what is on air, what is in hand, and the last picks with their strategy,
   coverage, score and candidate count.
 - **Genres** — merge, add, assign and veto labels.
-- **Settings** — the Last.fm key and the MusicBrainz contact.
 
 There is no DJ mode, no persona prompt, no listener request form and no LLM endpoint to
 configure.
@@ -326,12 +324,11 @@ rack.
 | variable | default | what |
 |---|---|---|
 | `SPICA_STATE` | `./state` | index, feature store, queue, ledger, pools, models |
-| `SPICA_CONFIG` | `./config` | stations, icecast, Liquidsoap, providers |
+| `SPICA_CONFIG` | `./config` | stations, icecast, Liquidsoap |
 | `NAVIDROME_URL` / `_USER` / `_PASS` | — | the Subsonic API |
 | `ICECAST_URL` | `http://127.0.0.1:8020` | where the picker reads listener counts |
 | `SPICA_PUBLIC_URL` | — | the address in stream URLs and links |
 | `SPICA_ADMIN_PASSWORD` | — | console password; empty disables writes |
-| `LASTFM_KEY` | — | optional enrichment |
 | `MB_USER_AGENT` | the project default | MusicBrainz contact |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_ANALYSIS_SLICE` | `200` | tracks per analysis job |
@@ -352,9 +349,9 @@ The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`) live i
 
 The picker is the web process; the worker is a second container that runs one job at a
 time. Jobs are resumable by construction: each one recomputes what is missing when it
-starts, and the sliced ones requeue the rest. Kinds are `refresh`, `genre_tags`,
-`musicbrainz` (genres), `years` (release years), `popularity`, `analysis` and `reembed`
-(a changed year).
+starts, and the sliced ones requeue the rest. Kinds are `refresh`, `musicbrainz`
+(genres), `years` (release years), `popularity`, `analysis` and `reembed` (a changed
+year).
 
 The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. The picker
 image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;
@@ -368,7 +365,7 @@ adds ~10 MB for the ranker plus the extractor's own short-lived process.
 ## State
 
 ```
-config/                     stations.json, icecast.xml, spica.liq, providers.json
+config/                     stations.json, icecast.xml, spica.liq
 state/
   index.db                  the library index, genres, popularity, cover art
   analysis.db               the 443 low-level features and the 256-d embeddings
