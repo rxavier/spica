@@ -324,29 +324,24 @@ rack.
 
 | variable | default | what |
 |---|---|---|
-| `SPICA_STATE` | `./state` | index, feature store, queue, ledger, pools, models |
-| `SPICA_CONFIG` | `./config` | stations, icecast, Liquidsoap |
-| `NAVIDROME_URL` / `_USER` / `_PASS` | — | the Subsonic API |
-| `ICECAST_URL` | `http://127.0.0.1:8020` | where the picker reads listener counts |
-| `SPICA_PUBLIC_URL` | — | the address in stream URLs and links |
+| `NAVIDROME_URL` / `_USER` / `_PASS` | — | the Subsonic API (required) |
 | `SPICA_ADMIN_PASSWORD` | — | console password; empty disables writes |
+| `ICECAST_SOURCE_PASSWORD` | — | Icecast source password (the mixer) |
+| `ICECAST_ADMIN_PASSWORD` | generated | Icecast's own admin pages, first run |
+| `TZ` | `UTC` | logs and the console's fallback clock |
+| `SPICA_PUBLIC_URL` | — | the address in stream URLs and links; also the first-run Icecast hostname |
 | `MB_USER_AGENT` | the project default | MusicBrainz contact |
-| `SPICA_MB_GENRES_DAYS` | `30` | how long a cached genre answer (including a miss) is trusted |
-| `SPICA_MB_YEARS_DAYS` | `30` | how long a cached year answer (including a miss) is trusted |
-| `SPICA_YEARS_SLICE` | `200` | release units per years job slice |
-| `SPICA_MB_SLICE` | `200` | artists/releases per MusicBrainz job slice |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
-| `SPICA_ANALYSIS_SLICE` | `200` | tracks per analysis job |
 | `SPICA_ANALYSIS_WORKERS` | `min(2, cpu)` | processes per analysis job |
-| `SPICA_ANALYSIS_COVERAGE` | `0.5` | below this, a station picks randomly |
-| `SPICA_RANKER_CHUNK` | `8192` | candidates scored per batch |
 | `SPICA_LOUDNESS` | `1` | apply the replay gain |
 | `SPICA_LOUDNESS_TARGET` | `-14` | integrated loudness target |
-| `SPICA_MIN_TRACK` | `30` | shortest track a station will play, seconds |
-| `POLL_S` | `20` | how often the pick loop looks at a station |
-| `KEEP_AHEAD` | `1` | tracks kept waiting in the mixer |
-| `IDLE_STOP_S` | `90` | close an encoder after this long with no listeners |
+| `SPICA_STATE` / `SPICA_CONFIG` | `./state` / `./config` | set by the compose |
+
+`PUID`, `PGID`, `SPICA_TAG`, `ICECAST_PORT` and `SPICA_PORT` are compose settings.
+The slice sizes, MusicBrainz TTL, poll cadence, gain margins, encoder idle window and
+the 30 s minimum track are constants in `spica/config.py`; they are tuned together
+rather than per install.
 
 The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`) live in
 `stations.json` and are edited in the console.

@@ -349,8 +349,8 @@ def main() -> None:
     # loopback is unreachable through docker's port mapping.
     uvicorn.run(
         app,
-        host=os.environ.get("HOST", "0.0.0.0"),
-        port=int(os.environ.get("PORT", "8030")),
+        host="0.0.0.0",
+        port=8030,
         log_level="info",
     )
 

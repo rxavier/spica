@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+from urllib.parse import urlsplit
 
 from . import config, liqgen
 from .atomic import atomic_write
@@ -99,9 +100,10 @@ def ensure(verbose: bool = True) -> list[str]:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(
                 ICECAST_XML.format(
-                    location=_env("SPICA_LOCATION", "Somewhere"),
-                    admin=_env("SPICA_ADMIN_EMAIL", "admin@example.com"),
-                    hostname=_env("SPICA_HOSTNAME", "localhost"),
+                    location="Spica",
+                    admin="admin@example.com",
+                    # The address listeners use: the same one in stream links.
+                    hostname=urlsplit(config.PUBLIC_URL).hostname or "localhost",
                     source_password=source_password,
                     admin_password=admin_password,
                 )

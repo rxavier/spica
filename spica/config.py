@@ -48,23 +48,20 @@ BUNDLED_EXTRACTOR = Path("/opt/spica-extractor/streaming_extractor_music")
 EXTRACTOR_BINARY = os.environ.get("SPICA_EXTRACTOR", "").strip()
 RANKER_DIR = MODELS_DIR / "ranker"
 TAGGER_DIR = MODELS_DIR / "tagger"
-# Tracks per job slice: enough to make progress, few enough that genre and
-# MusicBrainz work is not starved behind a multi-hour backfill.
-ANALYSIS_SLICE = int(os.environ.get("SPICA_ANALYSIS_SLICE", "200"))
-# Release-year units per job slice. One album is one unit, so a slice unlocks
-# enough years for the first analysis slices to start while the rest are fetched.
-YEARS_SLICE = int(os.environ.get("SPICA_YEARS_SLICE", "200"))
-# MusicBrainz lookups per job slice: one artist or one release group is one unit.
-MB_SLICE = int(os.environ.get("SPICA_MB_SLICE", "200"))
+# One backfill slice size for every kind: enough to make progress, few enough
+# that the other jobs are not starved behind a multi-hour pass. The three sizes
+# are tuned together, so this is a constant, not three knobs.
+BACKFILL_SLICE = 200
+ANALYSIS_SLICE = YEARS_SLICE = MB_SLICE = BACKFILL_SLICE
 # Processes for one analysis job. Each loads the ranker (~7 MB); the extractor
 # itself is one short-lived process per track.
 ANALYSIS_WORKERS = int(os.environ.get("SPICA_ANALYSIS_WORKERS", "0")) or min(2, os.cpu_count() or 1)
 # How much of a station must have an embedding before the ranker is trusted with
 # it. Below this the station draws uniformly from its guards, so a half-analysed
-# library is honestly random instead of half-model.
-ANALYSIS_COVERAGE_FLOOR = float(os.environ.get("SPICA_ANALYSIS_COVERAGE", "0.5"))
+# library is honestly random instead of half-model. A product decision, not a knob.
+ANALYSIS_COVERAGE_FLOOR = 0.5
 # Candidates scored per batch; bounds the intermediate arrays at any library size.
-RANKER_CHUNK = int(os.environ.get("SPICA_RANKER_CHUNK", "8192"))
+RANKER_CHUNK = 8192
 
 # --- gain -----------------------------------------------------------------
 # One static gain per track, taken from the extractor's replay gain. There is no
@@ -73,8 +70,9 @@ RANKER_CHUNK = int(os.environ.get("SPICA_RANKER_CHUNK", "8192"))
 LOUDNESS = os.environ.get("SPICA_LOUDNESS", "1").strip().lower() not in ("0", "false", "no", "off")
 LOUDNESS_TARGET_LUFS = float(os.environ.get("SPICA_LOUDNESS_TARGET", "-14"))
 # The extractor reports a gain, not a peak, so a lift is capped conservatively.
-LOUDNESS_MAX_BOOST_DB = float(os.environ.get("SPICA_LOUDNESS_MAX_BOOST", "6"))
-LOUDNESS_MAX_CUT_DB = float(os.environ.get("SPICA_LOUDNESS_MAX_CUT", "12"))
+# These are safety margins, not a taste: leave them alone.
+LOUDNESS_MAX_BOOST_DB = 6.0
+LOUDNESS_MAX_CUT_DB = 12.0
 
 
 # --- web UI ---------------------------------------------------------------
@@ -87,36 +85,34 @@ SESSION_SECRET_FILE = STATE_DIR / ".session-secret"
 SESSION_HOURS = 12
 # Liquidsoap's control server, for restarting the mixer after a station change.
 LIQ_TELNET = os.environ.get("LIQ_TELNET", "mixer:1234")
-# Poll interval for the loop, seconds.
-POLL_S = int(os.environ.get("POLL_S", "20"))
+# Loop timings. These are tuned together with the picker's queue math; changing one
+# without the others is how a station stacks picks or runs hours ahead. Constants.
+POLL_S = 20
 # Only used when Liquidsoap's control server is unreachable: without it the loop
 # would pick a track every POLL_S and the picker would run hours ahead.
-PICK_COOLDOWN = int(os.environ.get("PICK_COOLDOWN", "240"))
+PICK_COOLDOWN = 240
 # Tracks kept waiting in the mixer. Liquidsoap lists only what is waiting, so 1
 # means "always have the next track ready": it then has a whole track to be fetched
 # and decoded before it is needed, instead of arriving at the last second and losing
 # the boundary to the pool.
-KEEP_AHEAD = int(os.environ.get("KEEP_AHEAD", "1"))
+KEEP_AHEAD = 1
 # Nothing encodes until someone tunes in; a station that goes quiet is closed
 # after this many seconds, so tuning back in within the window costs no wait.
-IDLE_STOP_S = int(os.environ.get("IDLE_STOP_S", "90"))
-# How often the worker compares the index with Navidrome's own count.
-REFRESH_CHECK_S = int(os.environ.get("REFRESH_CHECK_S", "900"))
+IDLE_STOP_S = 90
+# How often the worker compares the index with Navidrome's own scan mark.
+REFRESH_CHECK_S = 900
 # How often the Icecast status page is read into the snapshot everything shares.
 # One read costs ~200 ms of wall clock, so this is the only place it happens; the
 # page poll, /status and the picker all read the snapshot instead.
-ICECAST_POLL_S = float(os.environ.get("ICECAST_POLL_S", "2"))
+ICECAST_POLL_S = 2.0
 # Shortest track a station will play. Silent gaps and interludes are tracks to the
-# index but not music, so they are not eligible anywhere. Zero turns the rule off.
-MIN_TRACK_S = int(os.environ.get("SPICA_MIN_TRACK", "30"))
-# How long a MusicBrainz genre miss stands before the artist is asked about again. A miss
-# is cached as an empty answer, because leaving no trace is what made the follow-up queue
-# a forty-artist job on every refresh indefinitely. Long enough to stop the loop, short
-# enough that an artist edited upstream comes back.
-MB_GENRES_TTL_S = int(float(os.environ.get("SPICA_MB_GENRES_DAYS", "30")) * 86400)
-# The same rule for release years: an album MusicBrainz has no date for is remembered
-# as checked, or the years job would re-ask the same unfindable records on every tick.
-MB_YEARS_TTL_S = int(float(os.environ.get("SPICA_MB_YEARS_DAYS", "30")) * 86400)
+# index but not music, so they are not eligible anywhere. Stations can add their own
+# `min_duration`; this is the global floor.
+MIN_TRACK_S = 30
+# How long a MusicBrainz answer (including a miss) stands before it is asked again.
+# One TTL for genres and years: both are upstream facts that change on the same scale.
+MB_CACHE_TTL_S = 30 * 86400
+MB_GENRES_TTL_S = MB_YEARS_TTL_S = MB_CACHE_TTL_S
 
 
 # Three streams, one per codec, each at a bitrate that suits it. No knobs: the

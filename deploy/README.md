@@ -30,8 +30,9 @@ Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`, and `TZ`.
 derived from a salt kept in `state/` and never expires, so `state/` is worth as much as
 `.env` — see the credentials list in the main README.
 
-`SPICA_HOSTNAME` matters if you will listen from another machine: it is the host
-Icecast puts in its stream URLs.
+`SPICA_PUBLIC_URL` matters if you will listen from another machine: it is the address
+Icecast puts in its stream URLs, and the first-run `icecast.xml` hostname is derived
+from it.
 
 ## 3. Start it
 

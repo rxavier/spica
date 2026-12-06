@@ -76,7 +76,6 @@ services:
       - ICECAST_URL=http://icecast:8000
       - TZ=${TZ:-UTC}
       - SPICA_TZ=${TZ:-UTC}
-      - PORT=8030
     ports:
       - "${SPICA_PORT:-8030}:8030"
     volumes:
