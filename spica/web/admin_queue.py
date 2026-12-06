@@ -1,8 +1,8 @@
-"""What the queue is doing, and what the picker chose.
+"""What is on air and what the picker chose.
 
 The pane answers the midnight question: why *this* track, right after *that* one.
-Each row carries the picker's strategy, how much of the station had an embedding
-and the winning score, beside what the station actually aired.
+Each row carries the picker's strategy, the reason it chose the track and any
+variety penalties it applied.
 
 Read-only and deliberately plain: the pick log is the record, this page is a
 window onto it.
@@ -21,8 +21,8 @@ from .. import ledger
 from .. import icecast
 from .. import mixer
 from .. import presence
-from .. import queue
-from .. import store
+from .. import store, subsonic
+from ..queries import tracks as track_queries
 from .shared import LOCAL_TZ, now_playing, templates
 
 log = logging.getLogger("radio")
@@ -40,6 +40,21 @@ def _local(iso: str) -> str:
     return datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _next_track(station) -> dict:
+    """The first waiting request, resolved back to a library row."""
+    uris = mixer.pending_uris(station) or []
+    track_id = subsonic.song_id(uris[0]) if uris else ""
+    if not track_id:
+        return {}
+    rows = track_queries.tracks_by_ids(
+        store.conn(), [track_id], "id, artist, title, album")
+    if not rows:
+        return {}
+    row = rows[0]
+    return {"artist": row["artist"] or "", "title": row["title"] or "",
+            "album": row["album"] or ""}
+
+
 def _stations_view() -> list[dict]:
     states = icecast.listen_states()
     out = []
@@ -54,12 +69,7 @@ def _stations_view() -> list[dict]:
                     "title": entry.get("title", ""),
                     "artist": entry.get("artist", ""),
                     "why": entry.get("reason", ""),
-                    "presence": entry.get("presence", ""),
                     "strategy": entry.get("strategy", ""),
-                    "coverage": entry.get("coverage"),
-                    "score": entry.get("score"),
-                    "ceiling": entry.get("ceiling"),
-                    "candidates": entry.get("candidates"),
                     "penalties": entry.get("penalties") or [],
                 }
             )
@@ -67,11 +77,9 @@ def _stations_view() -> list[dict]:
             {
                 "station": st,
                 "now": now_playing(st),
+                "next": _next_track(st),
                 "listeners": n,
-                "listening": presence.listening(st.id, n),
                 "present_reason": presence.reason(st.id, n),
-                "slot": queue.queued(st),
-                "ahead": mixer.pending(st),
                 "picks": picks,
             }
         )
