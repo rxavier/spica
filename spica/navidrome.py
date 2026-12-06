@@ -11,6 +11,7 @@ so a schema or API change breaks a rebuild, not the data.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -125,16 +126,43 @@ def _tag_number(value) -> float | None:
 
 @dataclass(frozen=True)
 class IndexResult:
-    """What one API paging pass produced: tracks, albums, and failed albums."""
+    """What one API paging pass produced: tracks, albums, failures and whether
+    the library content actually moved."""
 
     tracks: int
     albums: int
     failed: int
+    changed: bool
+
+
+def _library_digest(rows, labels) -> str:
+    """A stable hash of what the API returned.
+
+    ``fetched_at`` is the row index the rebuild stamps with its own clock, so it is
+    skipped. Rows and labels are sorted so a changed page order is not a change.
+    """
+    digest = hashlib.sha256()
+    for row in sorted(rows, key=lambda values: values[0]):
+        content = row[:10] + row[11:]
+        digest.update("\x1f".join(
+            "" if value is None else str(value) for value in content).encode())
+        digest.update(b"\x1e")
+    for label in sorted(labels):
+        digest.update("\x1f".join(map(str, label)).encode())
+        digest.update(b"\x1e")
+    return digest.hexdigest()
 
 
 def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) -> IndexResult:
     """Page the whole library out of the API and rebuild the projection."""
     now = int(time.time())
+    previous = index_queries.meta(conn, "digest")
+    try:
+        # The mark is taken before paging: a scan that finishes mid-rebuild has a
+        # newer one, so the next check runs again instead of missing its changes.
+        scan_mark = str(subsonic.scan_status().get("lastScan") or "")
+    except Exception:
+        scan_mark = ""
     rows: list[tuple] = []
     labels: list[tuple[str, str, str]] = []
     raws: list[tuple[str, str]] = []
@@ -236,6 +264,13 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         if merged:
             log(f"genres: {merged} spelling variant(s) merged")
         index_queries.replace_raw_genres(conn, raws)
+        digest = _library_digest(rows, labels)
+        index_queries.set_meta(conn, "digest", digest)
+        if scan_mark:
+            # Advance the mark even when an album failed: the partial projection is
+            # not pruned, and retrying every check would rebuild forever over one
+            # unreadable album. The next Navidrome scan or a manual rebuild retries.
+            index_queries.set_meta(conn, "last_scan", scan_mark)
 
     by_source = Counter(row[2] for row in labels)
     log(
@@ -245,7 +280,8 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         f"({', '.join(f'{k} {v}' for k, v in sorted(by_source.items()))})"
         f" · {replaygain} with ReplayGain"
     )
-    return IndexResult(tracks=len(rows), albums=albums, failed=failed)
+    return IndexResult(tracks=len(rows), albums=albums, failed=failed,
+                       changed=digest != previous)
 
 
 def labels_by_track(conn: sqlite3.Connection) -> dict[str, list[str]]:

@@ -208,7 +208,7 @@ def test_rebuilding_reports_what_the_index_holds(console, monkeypatch):
     client, _, _, _ = console
     monkeypatch.setattr(
         navidrome, "rebuild_index",
-        lambda conn, log=None: navidrome.IndexResult(3, 1, 0))
+        lambda conn, log=None: navidrome.IndexResult(3, 1, 0, changed=True))
     response = client.post("/admin/rebuild")
     assert response.status_code == 200
     assert "3" in response.text

@@ -161,6 +161,14 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
                cover_id TEXT NOT NULL
            )"""
     )
+    # What the last rebuild saw: the Navidrome scan mark and a content digest, so
+    # the worker can tell a new scan from a scan that changed nothing.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS index_meta (
+               key   TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+           )"""
+    )
     conn.commit()
     if key is not None:
         _READY.add(key)
@@ -205,4 +213,18 @@ def replace_raw_genres(conn: sqlite3.Connection, rows) -> None:
     conn.execute("DELETE FROM track_raw_genres")
     conn.executemany(
         "INSERT OR IGNORE INTO track_raw_genres (track_id, raw) VALUES (?,?)", rows
+    )
+
+
+def meta(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Write one rebuild fact; the caller owns the transaction."""
+    conn.execute(
+        "INSERT INTO index_meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
     )

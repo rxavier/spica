@@ -79,7 +79,7 @@ def test_refresh_keeps_the_store_when_albums_failed(monkeypatch):
     monkeypatch.setattr(refresh.jobs, "progress", lambda *a, **k: None)
     monkeypatch.setattr(
         navidrome, "rebuild_index",
-        lambda conn, log=print: navidrome.IndexResult(10, 1, 2))
+        lambda conn, log=print: navidrome.IndexResult(10, 1, 2, changed=True))
     monkeypatch.setattr(features, "prune_library",
                         lambda conn: pruned.append(1) or 0)
     monkeypatch.setattr(config, "load_stations", lambda: [])
@@ -87,8 +87,56 @@ def test_refresh_keeps_the_store_when_albums_failed(monkeypatch):
                         lambda conn, stations, log=print: {})
 
     result = refresh.run_refresh(None, 1, log=lambda *a: None)
-    assert result == {"tracks": 10, "pools": {}, "pruned": 0}
+    assert result == {"tracks": 10, "pools": {}, "pruned": 0, "changed": True}
     assert pruned == [], "a partial index must not trigger a prune"
+
+
+def test_refresh_leaves_the_store_and_rotations_alone_when_nothing_changed(monkeypatch):
+    from spica import config, features, navidrome, pool
+    from spica.worker_jobs import refresh
+
+    calls: list[str] = []
+    monkeypatch.setattr(refresh.jobs, "progress", lambda *a, **k: None)
+    monkeypatch.setattr(
+        navidrome, "rebuild_index",
+        lambda conn, log=print: navidrome.IndexResult(10, 1, 0, changed=False))
+    monkeypatch.setattr(features, "prune_library",
+                        lambda conn: calls.append("prune") or 0)
+    monkeypatch.setattr(config, "load_stations", lambda: [])
+    monkeypatch.setattr(pool, "write_pools",
+                        lambda conn, stations, log=print: calls.append("pools") or {})
+
+    result = refresh.run_refresh(None, 1, log=lambda *a: None)
+    assert result == {"tracks": 10, "pools": {}, "pruned": 0, "changed": False}
+    assert calls == []
+
+
+def test_stale_reason_uses_the_navidrome_scan_mark(monkeypatch):
+    from spica import worker
+
+    monkeypatch.setattr(worker.track_queries, "library_size", lambda conn: 10)
+    monkeypatch.setattr(worker.subsonic, "scan_status", lambda: {
+        "scanning": False, "count": 10, "lastScan": "2026-12-06T05:12:54Z"})
+    monkeypatch.setattr(
+        worker.index_queries, "meta",
+        lambda conn, key, default="": "2026-12-05T00:00:00Z")
+    assert "scanned" in worker.stale_reason(None)
+
+    monkeypatch.setattr(
+        worker.index_queries, "meta",
+        lambda conn, key, default="": "2026-12-06T05:12:54Z")
+    assert worker.stale_reason(None) == ""
+
+
+def test_stale_reason_falls_back_to_the_count(monkeypatch):
+    from spica import worker
+
+    monkeypatch.setattr(worker.subsonic, "scan_status", lambda: {
+        "scanning": False, "count": 12, "lastScan": ""})
+    monkeypatch.setattr(
+        worker.index_queries, "meta", lambda conn, key, default="": "")
+    monkeypatch.setattr(worker.track_queries, "library_size", lambda conn: 10)
+    assert "12" in worker.stale_reason(None)
 
 
 def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):

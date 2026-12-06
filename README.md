@@ -355,7 +355,10 @@ The picker is the web process; the worker is a second container that runs one jo
 time. Jobs are resumable by construction: each one recomputes what is missing when it
 starts, and the sliced ones requeue the rest. Kinds are `refresh`, `musicbrainz`
 (genres), `years` (release years), `popularity`, `analysis` and `reembed` (a changed
-year).
+year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
+when the track count moves, so replacements and edits are caught too. The rebuild
+stores a digest of the library content; when a scan changed nothing, the analysis
+store and the rotations are left alone.
 
 The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. The picker
 image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;

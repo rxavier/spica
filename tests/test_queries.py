@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from spica import db, navidrome
-from spica.queries import enrichment, jobs, labels, tracks
+from spica.queries import enrichment, index as index_queries, jobs, labels, tracks
 from tests.factories import insert_track
 
 
@@ -197,3 +197,27 @@ def test_a_rebuild_replaces_file_labels_and_keeps_provider_labels(tmp_path):
     assert ("New Tag", "tag") in rows and ("Old Tag", "tag") not in rows
     assert {("Rock", "musicbrainz"), ("Latin Rock", "release-group"),
             ("Inferred", "inferred"), ("By hand", "manual")} <= rows
+
+
+def test_index_meta_roundtrip(tmp_path):
+    conn = navidrome.connect(tmp_path / "index.db")
+    index_queries.set_meta(conn, "digest", "abc")
+    conn.commit()
+
+    assert index_queries.meta(conn, "digest") == "abc"
+    assert index_queries.meta(conn, "missing", "fallback") == "fallback"
+
+
+def test_the_library_digest_ignores_the_rebuild_clock():
+    row = ("id", "uri", "title", "artist", "album", "album_id", 1, 1999, "Rock",
+           200, 111, "mbz-album", "mbz-track", "artist-id", "album artist",
+           "album-artist-id", "album artist", -6.0, 0.9, "flac")
+    later = row[:10] + (222,) + row[11:]
+    labels = [("id", "Rock", "tag")]
+
+    assert navidrome._library_digest([row], labels) == \
+        navidrome._library_digest([later], labels)
+
+    changed = row[:2] + ("another title",) + row[3:]
+    assert navidrome._library_digest([row], labels) != \
+        navidrome._library_digest([changed], labels)

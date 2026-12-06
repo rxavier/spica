@@ -95,8 +95,9 @@ async def admin_rebuild(request: Request):
         conn = store.conn()
         indexed = navidrome.rebuild_index(conn, log=lambda *_: None)
         store.forget_tracks()
-        pruned = 0 if indexed.failed else features.prune_library(conn)
-        counts = pool.write_pools(conn, store.reload_stations())
+        safe = indexed.changed and not indexed.failed
+        pruned = features.prune_library(conn) if safe else 0
+        counts = pool.write_pools(conn, store.reload_stations()) if safe else {}
         return indexed, counts, pruned
 
     indexed, counts, pruned = await asyncio.to_thread(_run)
@@ -106,7 +107,9 @@ async def admin_rebuild(request: Request):
         + "."
     )
     if indexed.failed:
-        message += f" {indexed.failed} album(s) failed — analysis kept."
+        message += f" {indexed.failed} album(s) failed — analysis and rotation kept."
+    elif not indexed.changed:
+        message += " No library changes — analysis and rotation kept."
     elif pruned:
         message += f" Pruned {pruned} analysis row(s)."
     return templates.TemplateResponse(

@@ -11,17 +11,26 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
     log("refresh: indexing the library")
     indexed = navidrome.rebuild_index(conn, log=log)
     jobs.progress(conn, job_id, 1, 2)
+    safe = indexed.changed and not indexed.failed
     if indexed.failed:
-        log(f"refresh: {indexed.failed} album(s) failed; keeping the analysis store")
+        log(f"refresh: {indexed.failed} album(s) failed; keeping the analysis store "
+            "and rotations")
+        pruned = 0
+    elif not indexed.changed:
+        log("refresh: library unchanged — keeping the analysis store and rotations")
         pruned = 0
     else:
         pruned = features.prune_library(conn)
     if pruned:
         log(f"refresh: pruned {pruned} analysis row(s) for tracks that left")
-    log(f"refresh: {indexed.tracks} tracks indexed, rewriting pools")
+    if safe:
+        log(f"refresh: {indexed.tracks} tracks indexed, rewriting pools")
+    else:
+        log(f"refresh: {indexed.tracks} tracks indexed")
     stations = config.load_stations()
-    counts = pool.write_pools(conn, stations, log=log)
+    counts = pool.write_pools(conn, stations, log=log) if safe else {}
     jobs.progress(conn, job_id, 2, 2)
-    return {"tracks": indexed.tracks, "pools": counts, "pruned": pruned}
+    return {"tracks": indexed.tracks, "pools": counts, "pruned": pruned,
+            "changed": indexed.changed}
 
 

@@ -19,6 +19,7 @@ from . import config, features, jobs, navidrome, subsonic
 from . import tags as tag_store
 from . import years as year_lib
 from .queries import jobs as job_queries
+from .queries import index as index_queries
 from .queries import tags as tag_queries
 from .queries import tracks as track_queries
 from .worker_jobs import (
@@ -93,12 +94,22 @@ def _analysis_due(conn) -> bool:
 
 
 def stale_reason(conn) -> str:
-    """Why the index should be rebuilt, or "" when it is current."""
+    """Why the index should be rebuilt, or "" when it is current.
+
+    The scan mark is the primary check: any completed Navidrome scan changes it, so
+    a replacement or a metadata edit is noticed even when the track count does not
+    move. A partial paging still advances the mark (otherwise one unreadable album
+    would rebuild every check forever); the refresh skips its destructive steps.
+    """
     # Raises when Navidrome is unreachable; the loop logs it and retries on the next
     # tick. That is distinct from the index being current.
     status = subsonic.scan_status()
     if status.get("scanning"):
         return ""  # never index a library that is mid-scan
+    last_scan = str(status.get("lastScan") or "")
+    indexed_scan = index_queries.meta(conn, "last_scan")
+    if last_scan and last_scan != indexed_scan:
+        return f"Navidrome scanned at {last_scan}"
     have = track_queries.library_size(conn)
     theirs = int(status.get("count") or 0)
     if theirs and theirs != have:
@@ -186,7 +197,8 @@ def main() -> int:
     if stale:
         print(f"{stale} interrupted job(s) queued again", flush=True)
     print(f"worker ready — polling for jobs every {POLL_SECONDS}s", flush=True)
-    last_check = 0.0
+    last_stale = 0.0
+    last_idle = 0.0
     # The backlog this process last saw, per job kind. Seeded from the current
     # index so a restart does not re-ask for gaps no provider can fill; a real
     # change still shows up as growth on the next tick.
@@ -197,6 +209,19 @@ def main() -> int:
         except Exception:
             seen[kind] = 0
     while True:
+        # Staleness has its own clock and runs even when slices are queued: a scan
+        # must not wait behind a whole backfill. The queue is FIFO, so the refresh
+        # waits at most for the job that is already running.
+        if time.time() - last_stale > config.REFRESH_CHECK_S:
+            last_stale = time.time()
+            try:
+                why = stale_reason(conn)
+            except Exception as exc:
+                print(f"staleness check failed: {exc}", flush=True)
+                why = ""
+            if why:
+                print(f"index stale ({why}) — queueing refresh", flush=True)
+                jobs.create(conn, "refresh")
         try:
             job = jobs.claim(conn)
         except sqlite3.Error as exc:
@@ -206,21 +231,11 @@ def main() -> int:
             time.sleep(POLL_SECONDS)
             continue
         if not job:
-            # Nothing queued. Every REFRESH_CHECK_S, notice whether the library
-            # changed and whether the gaps that follow changed with it. Doing this
-            # on a timer instead of every poll keeps two whole-library scans off the
-            # idle path.
-            if time.time() - last_check > config.REFRESH_CHECK_S:
-                last_check = time.time()
-                try:
-                    why = stale_reason(conn)
-                except Exception as exc:
-                    print(f"staleness check failed: {exc}", flush=True)
-                    why = ""
-                if why:
-                    print(f"index stale ({why}) — queueing refresh", flush=True)
-                    jobs.create(conn, "refresh")
-                    continue
+            # Nothing queued. Every REFRESH_CHECK_S, see whether the gaps the
+            # follow-ups fill have moved. This keeps the whole-library counts off
+            # the idle path; the scan check above already covers the library itself.
+            if time.time() - last_idle > config.REFRESH_CHECK_S:
+                last_idle = time.time()
                 if queue_followups(conn, seen):
                     continue
             time.sleep(POLL_SECONDS)
@@ -238,8 +253,8 @@ def main() -> int:
         except Exception as exc:  # a bad job must not kill the worker
             jobs.fail(conn, job_id, str(exc))
             print(f"job {job_id} {kind}: FAILED {exc}", flush=True)
-        # The backlog just moved; let the next timer tick judge it.
-        last_check = 0.0
+        # The backlog just moved; let the next idle tick judge it.
+        last_idle = 0.0
 
 
 if __name__ == "__main__":
