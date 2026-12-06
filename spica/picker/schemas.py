@@ -25,7 +25,7 @@ class Pick:
     top: tuple[dict[str, object], ...] = ()
 
     def detail(self) -> dict:
-        return {
+        values = {
             "strategy": self.strategy,
             "coverage": self.coverage,
             "score": self.score,
@@ -34,3 +34,4 @@ class Pick:
             "penalties": list(self.penalties),
             "top": list(self.top),
         }
+        return {key: value for key, value in values.items() if value is not None}

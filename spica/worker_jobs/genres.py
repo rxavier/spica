@@ -15,11 +15,7 @@ from ..queries import tracks as track_queries
 def _artists_without_mb_genres(conn) -> list[sqlite3.Row]:
     """Artists to ask MusicBrainz about, most records first.
 
-    A row in `mb_artist_genres` is a *check*, not an answer: `genres = '[]'` says
-    MusicBrainz had nothing for that artist. Counting those as done is what stops a name
-    the database cannot answer for from being asked again on every refresh — the job used
-    to run for eight minutes on every import, forty names at a time, finding one or two.
-    The TTL brings a miss back in case the artist was edited upstream.
+    A cached empty answer counts as checked; the TTL brings a miss back.
     """
     cutoff = int(time.time()) - config.MB_GENRES_TTL_S
     fresh = enrich_queries.fresh_mb_genre_keys(conn, cutoff)

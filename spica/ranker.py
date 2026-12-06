@@ -1,24 +1,11 @@
 """The published next-track ranker, as numpy.
 
-``rxavier/spica-ranker`` (MIT) is a 1.7M-parameter model that scores one track as the
-continuation of a short context. It uses the 377 low-level Essentia descriptors plus
-the release year; the 71 high-level classifier probabilities are deliberately not an
-input. This module is the whole forward pass without torch or onnxruntime: the track
-encoder (used once per track by the analysis pass), the context transformer, the
-cross-attention head (used once per pick).
+``rxavier/spica-ranker`` is a 1.7M-parameter model that scores one track as the
+continuation of a short context from 377 low-level descriptors and the release year.
+This is the whole forward pass without torch or onnxruntime.
 
-Weights are the published ``model.safetensors`` plus ``config.json``. Nothing here
-downloads them; the caller points at a directory that holds both.
-
-Two details worth knowing:
-
-- The published graph returns NaN for an empty context: every key is masked, so the
-  self-attention softmax is over an empty set. A station with no aired track cannot be
-  ranked; :meth:`Ranker.score` raises :class:`NoContext` instead of propagating NaN,
-  and the caller draws from the fallback.
-- GELU is the exact erf form, as in the checkpoint. numpy has no erf, so the
-  Abramowitz-Stegun 7.1.26 rational approximation is used, written in place; its error
-  is below 5e-7, which keeps the forward pass within 3e-6 of the ONNX graph.
+An empty context is masked out; :meth:`Ranker.score` raises :class:`NoContext` so the
+picker can fall back. GELU is the checkpoint's exact erf form, approximated in numpy.
 """
 
 from __future__ import annotations

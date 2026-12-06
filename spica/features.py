@@ -142,9 +142,8 @@ def save_skip(conn, track_id: str, reason: str,
               version: str = FEATURE_VERSION) -> None:
     """Remember a track that has no usable audio, so the backfill stops retrying it.
 
-    This is keyed by track id and feature version, not by audio md5: a silent file
-    is a property of that library entry. Replacing the audio under the same id needs
-    a manual clear (``DELETE FROM analysis_skips``) or a version bump.
+    Keyed by track id, not audio md5: a silent file is a property of the library
+    entry. Replacing the audio needs a manual clear or a version bump.
     """
     feature_queries.insert_skip(conn, (track_id, version, reason, int(time.time())))
 

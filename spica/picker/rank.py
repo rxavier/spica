@@ -1,22 +1,10 @@
 """The pick: score the station's live candidate set and choose one track.
 
-    E  the station's rules (the matcher), cached against the index
-    X  on-air + queued + the last 40 plays + the last 12 artists + the last album
-    C  E minus X, recomputed at every pick
-
-The context is the last six tracks the picker chose, oldest first — plus the track on
-air now when the fallback rotation is playing it, because that is what the next pick
-has to follow. The ranker scores every
-candidate embedding in chunks and the choice is either the argmax or a sample from
-the top k. Before sampling, the top k is thinned to one track per artist and album
-so a single record cannot fill the pool, then topped back up from the best
-remaining scores. When the context is empty or too little of C has an embedding,
-the station draws uniformly from C: without analysis Spica is random with repeat
-guards, not "less good".
-
-The windows relax in a fixed order when C is empty — track window, artist window,
-album adjacency, then the whole station — but the on-air and queued exclusions
-never relax.
+E is the station's rules, X the live guards and C = E - X. The ranker scores every
+candidate embedding against the last six picker picks (plus the track on air when it
+came from the rotation) and the choice is argmax or a sample from the top k, thinned
+to one track per artist and album. Without a context, or with too little of C
+embedded, the station draws uniformly from C.
 """
 
 from __future__ import annotations

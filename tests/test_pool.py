@@ -121,3 +121,45 @@ def test_a_fresh_pool_starts_after_the_track_on_air(tmp_path, monkeypatch, stati
            station.pool_file.read_text(encoding="utf-8").splitlines()]
 
     assert ids[0] != "b1", "the track on air is not the head a reload starts from"
+
+
+def _reference_order(station, rows, salt, seed_artists=None, seed_album=""):
+    """The original linear scan, kept here as the behavioural reference."""
+    scored = sorted(rows, key=lambda row: pool._score(station, row, salt))
+    out = []
+    recent_artists = list(seed_artists or [])[-pool.ARTIST_WINDOW:]
+    recent_albums = [seed_album] if seed_album else []
+    remaining = list(scored)
+    while remaining:
+        for i, row in enumerate(remaining):
+            if row["album_id"] in recent_albums[-1:]:
+                continue
+            who = row["album_artist"] or row["artist"]
+            if who in recent_artists[-pool.ARTIST_WINDOW:]:
+                continue
+            out.append(row)
+            recent_artists.append(who)
+            recent_albums.append(row["album_id"])
+            remaining.pop(i)
+            break
+        else:
+            row = remaining.pop(0)
+            out.append(row)
+            recent_artists.append(row["album_artist"] or row["artist"])
+            recent_albums.append(row["album_id"])
+    return [row["id"] for row in out]
+
+
+def test_the_heap_order_matches_the_linear_reference(station):
+    rows = [
+        {"id": f"t{i}", "artist": f"A{i // 2}", "album_artist": f"A{i // 2}",
+         "album_id": f"al{i // 2}"}
+        for i in range(30)
+    ]
+    for salt in range(5):
+        assert [row["id"] for row in pool.order(station, rows, salt=salt)] == \
+            _reference_order(station, rows, salt)
+
+    seeded = [row["id"] for row in pool.order(
+        station, rows, salt=1, seed_artists=["A3", "A4"], seed_album="al7")]
+    assert seeded == _reference_order(station, rows, 1, ["A3", "A4"], "al7")
