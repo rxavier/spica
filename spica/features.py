@@ -170,14 +170,18 @@ def rows(conn, version: str = FEATURE_VERSION) -> list:
 
 
 def todo(index_conn, conn, *, limit: int | None = None,
-         version: str = FEATURE_VERSION) -> list:
+         version: str = FEATURE_VERSION, skip=None) -> list:
     """Playable tracks with no current features, newest first.
+
+    ``skip`` is the set of tracks whose year is still being fetched. Analysis must
+    not bake the album year into an embedding just because the years job has not
+    reached the release yet, so those tracks wait for it instead of racing it.
 
     The analyzer reads the audio from the Subsonic API, so this returns index rows
     (id, artist, album_artist, uri, fetched_at, duration); the caller fetches.
     """
     analysed = feature_queries.feature_ids(conn, version)
-    skipped = feature_queries.skip_ids(conn, version)
+    skipped = feature_queries.skip_ids(conn, version) | (skip or set())
     if limit == 0:
         return []
     out = []
@@ -240,6 +244,26 @@ def embeddings(conn, model: str) -> Embeddings:
 def embedding_todo(conn, model: str, version: str = FEATURE_VERSION) -> list:
     """Feature rows whose embedding is missing, from an old model or an old year."""
     return feature_queries.embedding_todo(conn, model, version)
+
+
+def sync_years(index_conn, conn, version: str = FEATURE_VERSION) -> int:
+    """Copy the model's year from the index into the stored features.
+
+    The feature row keeps the year the embedding was built with. When the years job
+    replaces an album year with a first release, moving the feature year makes
+    `embedding_todo` rebuild exactly the vectors that depended on it — no audio
+    decoding, because the low-level features are unchanged.
+    """
+    rows = feature_queries.feature_years(conn, version)
+    years = track_queries.years_by_ids(
+        index_conn, [row["track_id"] for row in rows])
+    updates = []
+    for row in rows:
+        year = int(years.get(row["track_id"]) or 0)
+        if year != int(row["year"] or 0):
+            updates.append((year, row["track_id"]))
+    feature_queries.set_years(conn, updates)
+    return len(updates)
 
 
 def coverage(index_conn, conn) -> dict:

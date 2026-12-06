@@ -17,6 +17,7 @@ import sqlite3
 import time
 
 from . import ledger
+from . import years as year_store
 from .queries import jobs as job_queries
 
 # The one list of job kinds: database/log/URL name -> what the operator calls it.
@@ -27,8 +28,10 @@ KIND_LABELS: dict[str, str] = {
     "refresh": "Library refresh",
     "popularity": "Popularity",
     "musicbrainz": "MusicBrainz genres",
+    "years": "MusicBrainz years",
     "similarity": "Similar artists (scored)",
     "analysis": "Audio analysis",
+    "reembed": "Re-embed changed years",
 }
 KINDS = tuple(KIND_LABELS)
 
@@ -183,6 +186,7 @@ def coverage(conn: sqlite3.Connection) -> dict:
 
     out = {
         "genres": pack(genre_known),
+        "years": year_store.status(conn),
         "popularity": pack(popularity_known),
         "similarity": pack(similarity_known, artists_total),
     }

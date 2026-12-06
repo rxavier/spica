@@ -8,11 +8,12 @@ The job is resumable: it recomputes what is still missing when it starts, so a
 restart continues rather than redoing the work.
 
 Kinds: refresh (re-index, rewrite the pools), genre_tags (Last.fm tags for artists
-with no label), musicbrainz (genres per artist and first-release years per
-recording), popularity (ListenBrainz, then Last.fm, play counts), and analysis
-(the AcousticBrainz feature backfill). While idle, one tick every
-REFRESH_CHECK_S notices a changed library and queues the follow-ups the new gaps
-call for.
+with no label), musicbrainz (genres per artist), years (first-release years per
+release, with a name search for libraries whose tags carry no MusicBrainz id),
+popularity (ListenBrainz, then Last.fm, play counts), similarity (scored
+neighbours), analysis (the AcousticBrainz feature backfill) and reembed (rebuild
+the embeddings whose year changed). While idle, one tick every REFRESH_CHECK_S
+notices a changed library and queues the follow-ups the new gaps call for.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from . import genres as genre_lib
 from . import config, enrich, features, genres, jobs, navidrome, pool, queue, subsonic
 from . import tagger as tagger_module
 from . import tags as tag_store
+from . import years as year_lib
 from .queries import enrichment as enrich_queries
 from .queries import jobs as job_queries
 from .queries import labels as label_queries
@@ -215,22 +217,100 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
         jobs.progress(conn, job_id, i, total)
         if i % 20 == 0 or i == total:
             log(f"musicbrainz {i}/{total} ({found} with genres)")
-    # The ranker's year input: one recording lookup each, cached on the track and
-    # preserved across index rebuilds.
-    years = track_queries.tracks_without_year(conn)
-    total_years = len(years)
-    found_years = 0
-    jobs.progress(conn, job_id, 0, total_years)
-    for i, row in enumerate(years, 1):
-        year = enrich.mb_recording_year(row["mbz_recording"])
-        if year:
-            track_queries.set_mbz_year(conn, row["id"], year)
-            found_years += 1
-        jobs.progress(conn, job_id, i, total_years)
-        if i % 20 == 0 or i == total_years:
-            log(f"musicbrainz years {i}/{total_years} ({found_years} found)")
-    return {"artists": total, "found": found, "years": total_years,
-            "years_found": found_years}
+    return {"artists": total, "found": found}
+
+
+def missing_years(conn) -> int:
+    """Release/recording lookups the years job has not made yet."""
+    return len(year_lib.units(conn))
+
+
+def _year_for_unit(unit) -> tuple[str, int] | None:
+    """(mbid, year) for one unit; None when MusicBrainz could not be asked."""
+    if unit.kind == "release":
+        if unit.mbid:
+            return enrich.mb_release_year(unit.mbid)
+        return enrich.mb_search_release_year(unit.artist, unit.album)
+    if unit.kind == "recording":
+        if unit.mbid:
+            year = enrich.mb_recording_year(unit.mbid)
+            return None if year is None else (unit.mbid, year)
+        return enrich.mb_search_recording_year(unit.artist, unit.title)
+    # Nothing to search with (no album, artist or title): cache the dead end so the
+    # follow-up loop stops counting it, and leave the album fallback in place.
+    return "", 0
+
+
+def run_years(conn, job_id: int, log=print) -> dict:
+    """Fill the ranker's year input, one release (or lone recording) at a time.
+
+    A whole album is one unit, so a tagged-release lookup fills every track on it.
+    A compilation's tracks go through the recording instead, because the album's
+    year is not the song's. A definitive miss is cached so the next refresh does not
+    ask again; a failed request is not cached and fails the job only when nothing at
+    all came back, so the hourly retry can try later.
+    """
+    todo = year_lib.units(conn)
+    total = len(todo)
+    jobs.progress(conn, job_id, 0, total)
+    if not total:
+        return {"units": 0, "filled": 0, "tracks": 0, "note": "every year is checked"}
+
+    filled_units = filled_tracks = failures = 0
+    for i, unit in enumerate(todo, 1):
+        answer = _year_for_unit(unit)
+        if answer is None:
+            failures += 1
+        else:
+            mbid, year = answer
+            with conn:
+                enrich_queries.remember_year(
+                    conn, unit.key, mbid, year, int(time.time()))
+                if year and unit.kind != "track":
+                    track_queries.set_mbz_years(conn, unit.track_ids, year)
+            if year:
+                filled_units += 1
+                filled_tracks += len(unit.track_ids)
+        jobs.progress(conn, job_id, i, total)
+        if i % 20 == 0 or i == total:
+            log(f"years {i}/{total} units ({filled_tracks} tracks, {filled_units} found)")
+    if failures and not filled_units:
+        raise RuntimeError(f"no release year could be looked up ({failures} failed)")
+    if filled_tracks and config.ANALYSIS:
+        # Only now is it safe to build the embeddings that the old year touched.
+        jobs.create(conn, "reembed")
+    return {"units": total, "filled": filled_units, "tracks": filled_tracks,
+            "failed": failures}
+
+
+def run_reembed(conn, job_id: int, log=print) -> dict:
+    """Rebuild the embeddings whose year changed, without touching the audio.
+
+    The low-level vector is stored; only the encoder input moved. Syncing the
+    feature year makes `embedding_todo` select exactly those rows.
+    """
+    if not config.ANALYSIS:
+        return {"updated": 0, "embedded": 0, "note": "audio analysis is off"}
+    from spica_analyzer.pipeline import embed_pending
+
+    from . import ranker as ranker_module
+
+    store = features.connect(create=True)
+    if store is None:
+        return {"updated": 0, "embedded": 0, "note": "could not open the feature store"}
+    try:
+        jobs.progress(conn, job_id, 0, 2)
+        updated = features.sync_years(conn, store)
+        jobs.progress(conn, job_id, 1, 2)
+        if not updated:
+            return {"updated": 0, "embedded": 0, "note": "no year changed"}
+        ranker_module.fetch(config.RANKER_DIR, log=log)
+        ranker = ranker_module.Ranker.load(config.RANKER_DIR)
+        embedded = embed_pending(store, ranker, ranker_module.model_id(config.RANKER_DIR))
+        jobs.progress(conn, job_id, 2, 2)
+        return {"updated": updated, "embedded": embedded}
+    finally:
+        store.close()
 
 
 def run_similarity(conn, job_id: int, log=print) -> dict:
@@ -440,7 +520,10 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
         return {"tracks": 0, "note": "could not open the feature store"}
     try:
         tagged = tag_store.ensure(store, tagger, log=log)
-        rows = features.todo(conn, store, limit=config.ANALYSIS_SLICE)
+        # A track whose year the years job has not resolved waits for it: analysing
+        # now would embed the album year and need a re-embed for no reason.
+        pending = year_lib.pending_track_ids(conn)
+        rows = features.todo(conn, store, limit=config.ANALYSIS_SLICE, skip=pending)
         total = len(rows)
         jobs.progress(conn, job_id, 0, total)
         done = failed = skipped = 0
@@ -488,12 +571,13 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
                     jobs.progress(conn, job_id, i, total)
 
         embedded = embed_pending(store, ranker, model)
-        remaining = len(features.todo(conn, store))
+        remaining = len(features.todo(conn, store, skip=pending))
         if total and not done and failed:
             detail = errors[0] if errors else "no track could be analysed"
             raise RuntimeError(f"no track could be analysed ({failed} failed): {detail}")
         return {"tracks": done, "failed": failed, "skipped": skipped,
                 "tagged": tagged, "embedded": embedded, "remaining": remaining,
+                "waiting_for_years": len(pending),
                 "seconds": int(time.time() - started)}
     finally:
         store.close()
@@ -522,14 +606,19 @@ def _due(conn, kind: str, enabled: bool, backlog) -> bool:
 
 
 def _analysis_due(conn) -> bool:
-    """The feature backfill has work and nothing is pending for it."""
+    """The feature backfill has work, years are settled enough, and nothing is pending."""
+    if year_lib.paused(conn):
+        return False
+
     def backlog() -> int:
         store = features.connect(readonly=True)
         if store is None:
             # No store yet: a library with playable tracks is the backlog.
             return track_queries.library_size(conn)
         try:
-            return len(features.todo(conn, store)) + tag_store.pending(store, tag_store.VERSION)
+            pending = year_lib.pending_track_ids(conn)
+            return (len(features.todo(conn, store, skip=pending))
+                    + tag_store.pending(store, tag_store.VERSION))
         finally:
             store.close()
 
@@ -560,7 +649,8 @@ def stale_reason(conn) -> str:
 
 HANDLERS = {"genre_tags": run_genre_tags, "refresh": run_refresh,
             "popularity": run_popularity, "musicbrainz": run_musicbrainz,
-            "similarity": run_similarity, "analysis": run_analysis}
+            "years": run_years, "similarity": run_similarity,
+            "analysis": run_analysis, "reembed": run_reembed}
 # Refuse to start when a queued kind has no handler, rather than failing with a
 # KeyError after the job has waited its turn.
 if set(HANDLERS) != set(jobs.KINDS):
@@ -569,9 +659,10 @@ if set(HANDLERS) != set(jobs.KINDS):
     )
 
 # The follow-ups worth queueing when the index changes, in the order they matter:
-# MusicBrainz decides the genre for anything without a file tag, so it should be
-# in place before the pools are judged again.
+# the year is the ranker's input and gates analysis, genres decide what a station may
+# play, and the rest are cheap extras. MusicBrainz fills both, one job kind each.
 FOLLOWUPS = (
+    ("years", missing_years, "release year check(s) waiting"),
     ("musicbrainz", missing_musicbrainz, "artist(s) without musicbrainz genres"),
     ("similarity", missing_similarity, "artist(s) without scored neighbours"),
     ("popularity", missing_popularity, "track(s) without popularity"),

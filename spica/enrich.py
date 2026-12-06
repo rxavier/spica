@@ -27,6 +27,9 @@ from .queries import enrichment as enrich_queries
 
 MB = "https://musicbrainz.org/ws/2"
 LB = "https://labs.api.listenbrainz.org"
+# A name search is a guess; below this score it is probably somebody else's record.
+# The artist resolution and the year searches share the threshold.
+NAME_MATCH_SCORE = 85
 # The labs endpoint requires an explicit algorithm profile; this is the default
 # session-based one (7,500 days of listens, 300 per artist).
 LB_ALGORITHM = (
@@ -108,11 +111,12 @@ def mb_release_artist(mbz_album_id: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def mb_recording_year(mbz_recording_id: str) -> int:
-    """Earliest official release year for a recording, or 0 when unknown.
+def mb_recording_year(mbz_recording_id: str) -> int | None:
+    """Earliest official release year for a recording.
 
-    The ranker's year input. One request per recording, throttled like the rest of
-    MusicBrainz; a failure is a miss, not an error, so the job keeps going.
+    0 means MusicBrainz has no release date for it; None means the request failed,
+    which must not be cached as a miss. One request per recording, throttled like
+    the rest of MusicBrainz.
     """
     if not mbz_recording_id:
         return 0
@@ -121,7 +125,7 @@ def mb_recording_year(mbz_recording_id: str) -> int:
     try:
         data = _mb_get(url)
     except Exception:  # noqa: BLE001 - a miss is cached as 0 and retried later
-        return 0
+        return None
     years: list[tuple[int, str]] = []
     for release in data.get("releases") or []:
         date = str(release.get("date") or "")
@@ -131,6 +135,81 @@ def mb_recording_year(mbz_recording_id: str) -> int:
         return 0
     official = [year for year, status in years if status == "Official"]
     return min(official or [year for year, _ in years])
+
+
+def _date_year(value: object) -> int:
+    text = str(value or "")
+    return int(text[:4]) if len(text) >= 4 and text[:4].isdigit() else 0
+
+
+def _phrase(text: str) -> str:
+    """One Lucene phrase, with the quoting the search parser expects."""
+    return str(text or "").replace("\\", "\\\\").replace('"', '\\"')
+
+
+def mb_release_year(release_mbid: str) -> tuple[str, int] | None:
+    """(release-group id, first-release year) for a release.
+
+    The release's own date is the edition we happen to own; a deluxe reissue says
+    2011 for a 1997 record. The release group's first-release-date is the album's
+    original year, which is the year the model's training data used. None is a
+    failed request, ("", 0) a working request with no date.
+    """
+    if not release_mbid:
+        return "", 0
+    _throttle("mb", 1.1)
+    try:
+        data = _mb_get(f"{MB}/release/{release_mbid}?inc=release-groups&fmt=json")
+    except Exception:  # noqa: BLE001 - a failure is retried, never cached
+        return None
+    group = data.get("release-group") or {}
+    year = _date_year(group.get("first-release-date") or data.get("date"))
+    return str(group.get("id") or ""), year
+
+
+def mb_search_release_year(artist: str, album: str) -> tuple[str, int] | None:
+    """Find a release by artist and album name, then take its group year.
+
+    The name search is a guess, so only a strong hit (the artist resolution uses the
+    same threshold) is allowed to become a year. A weak field is left alone rather
+    than confidently wrong.
+    """
+    if not artist or not album:
+        return "", 0
+    _throttle("mb", 1.1)
+    query = urllib.parse.urlencode({
+        "query": f'release:"{_phrase(album)}" AND artist:"{_phrase(artist)}"',
+        "fmt": "json", "limit": 5,
+    })
+    try:
+        hits = _mb_get(f"{MB}/release?{query}").get("releases") or []
+    except Exception:  # noqa: BLE001
+        return None
+    for hit in hits:
+        if int(hit.get("score") or 0) >= NAME_MATCH_SCORE:
+            return mb_release_year(str(hit.get("id") or ""))
+    return "", 0
+
+
+def mb_search_recording_year(artist: str, title: str) -> tuple[str, int] | None:
+    """Find a recording by artist and title, then take its earliest release year."""
+    if not artist or not title:
+        return "", 0
+    _throttle("mb", 1.1)
+    query = urllib.parse.urlencode({
+        "query": f'recording:"{_phrase(title)}" AND artist:"{_phrase(artist)}"',
+        "fmt": "json", "limit": 5,
+    })
+    try:
+        hits = _mb_get(f"{MB}/recording?{query}").get("recordings") or []
+    except Exception:  # noqa: BLE001
+        return None
+    for hit in hits:
+        if int(hit.get("score") or 0) >= NAME_MATCH_SCORE:
+            mbid = str(hit.get("id") or "")
+            year = mb_recording_year(mbid)
+            return None if year is None else (mbid, year)
+    return "", 0
 
 
 def lb_similar_artists(artist_mbid: str, limit: int = 25) -> list[str]:
@@ -442,7 +521,7 @@ def mb_artist_genres(artist: str, albums: list[str] | None = None, pause=1.1,
             hits = _mb_get(f"https://musicbrainz.org/ws/2/artist?{query}").get("artists") or []
         except Exception:
             return None
-        hits = [h for h in hits if int(h.get("score") or 0) >= 85][:5]
+        hits = [h for h in hits if int(h.get("score") or 0) >= NAME_MATCH_SCORE][:5]
         if not hits:
             return {"mbid": "", "name": artist, "genres": []}
         chosen = hits[0]

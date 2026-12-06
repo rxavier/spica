@@ -39,19 +39,56 @@ def tracks_by_ids(
     return conn.execute(f"SELECT {columns} FROM tracks WHERE {where}", args).fetchall()
 
 
-def set_mbz_year(conn: sqlite3.Connection, track_id: str, year: int) -> None:
-    with conn:
-        conn.execute("UPDATE tracks SET mbz_year = ? WHERE id = ?",
-                     (int(year), track_id))
+def set_mbz_years(conn: sqlite3.Connection, track_ids, year: int) -> int:
+    """Write one first-release year to every track that does not have one yet."""
+    ids = [str(track_id) for track_id in track_ids if track_id]
+    written = 0
+    for start in range(0, len(ids), 500):
+        where, args = db.where_in("id", ids[start:start + 500])
+        with conn:
+            written += conn.execute(
+                f"UPDATE tracks SET mbz_year = ? WHERE {where}"
+                " AND (mbz_year IS NULL OR mbz_year = 0)",
+                [int(year), *args]).rowcount
+    return written
 
 
-def tracks_without_year(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Tracks with a recording MBID but no first-release year yet."""
+def tracks_missing_year(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Playable tracks with no first-release year yet, newest first.
+
+    Every one is a candidate for the years job; the job groups them into releases
+    (and lone recordings) so one MusicBrainz lookup fills a whole album.
+    """
     return conn.execute(
-        "SELECT id, mbz_recording FROM tracks"
-        f" WHERE {db.PLAYABLE} AND mbz_recording != ''"
-        " AND (mbz_year IS NULL OR mbz_year = 0)"
+        "SELECT id, artist, album_artist, album, title, mbz_album, mbz_recording"
+        f" FROM tracks WHERE {db.PLAYABLE} AND (mbz_year IS NULL OR mbz_year = 0)"
         " ORDER BY fetched_at DESC, id").fetchall()
+
+
+def years_by_ids(conn: sqlite3.Connection, track_ids) -> dict[str, int]:
+    """The year the model will see: first release when known, album year otherwise."""
+    out: dict[str, int] = {}
+    ids = [str(track_id) for track_id in track_ids if track_id]
+    for start in range(0, len(ids), 500):
+        where, args = db.where_in("id", ids[start:start + 500])
+        for row in conn.execute(
+                f"SELECT id, mbz_year, year FROM tracks WHERE {where}", args):
+            out[row["id"]] = int(row["mbz_year"] or 0) or int(row["year"] or 0)
+    return out
+
+
+def year_counts(conn: sqlite3.Connection) -> dict:
+    """First-release, album-only and unknown years over the playable library."""
+    row = conn.execute(
+        "SELECT COUNT(*) AS total,"
+        " SUM(CASE WHEN mbz_year > 0 THEN 1 ELSE 0 END) AS first,"
+        " SUM(CASE WHEN IFNULL(mbz_year, 0) = 0 AND IFNULL(year, 0) > 0"
+        "          THEN 1 ELSE 0 END) AS fallback,"
+        " SUM(CASE WHEN IFNULL(mbz_year, 0) = 0 AND IFNULL(year, 0) = 0"
+        "          THEN 1 ELSE 0 END) AS unknown"
+        f" FROM tracks WHERE {db.PLAYABLE}"
+    ).fetchone()
+    return {key: int(row[key] or 0) for key in ("total", "first", "fallback", "unknown")}
 
 
 def playable_ids(conn: sqlite3.Connection) -> set[str]:

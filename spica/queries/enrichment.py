@@ -46,6 +46,17 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             fetched_at INTEGER,
             PRIMARY KEY (name, similar)
         );
+        -- One row per release or recording the years job has looked up. A row with
+        -- year = 0 is a *checked miss*, not an absence: without it the same unfindable
+        -- record is re-asked on every refresh. `key` is the album/recording identity
+        -- (MBID when the tags carry one, a folded name pair otherwise), so a lookup
+        -- survives a re-index and can be matched back to the new track ids.
+        CREATE TABLE IF NOT EXISTS year_lookups (
+            key TEXT PRIMARY KEY,
+            mbid TEXT NOT NULL DEFAULT '',
+            year INTEGER NOT NULL DEFAULT 0,
+            fetched_at INTEGER NOT NULL DEFAULT 0
+        );
         CREATE INDEX IF NOT EXISTS similar_by_name ON similar_artists(name);
         CREATE INDEX IF NOT EXISTS similarity_by_name ON artist_similarity(name);
         """
@@ -169,6 +180,35 @@ def fresh_mb_genre_keys(conn: sqlite3.Connection, cutoff: int) -> set[str]:
         row["artist_key"]
         for row in conn.execute(
             "SELECT artist_key FROM mb_artist_genres WHERE fetched_at >= ?", (cutoff,)
+        )
+    }
+
+
+# ------------------------------------------------------------ MusicBrainz years
+
+
+def year_row(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
+    return conn.execute(
+        "SELECT mbid, year, fetched_at FROM year_lookups WHERE key = ?", (key,)
+    ).fetchone()
+
+
+def remember_year(
+    conn: sqlite3.Connection, key: str, mbid: str, year: int, fetched_at: int
+) -> None:
+    conn.execute(
+        "INSERT INTO year_lookups (key, mbid, year, fetched_at) VALUES (?,?,?,?)"
+        " ON CONFLICT(key) DO UPDATE SET mbid=excluded.mbid, year=excluded.year,"
+        " fetched_at=excluded.fetched_at",
+        (key, mbid, int(year), fetched_at),
+    )
+
+
+def fresh_year_keys(conn: sqlite3.Connection, cutoff: int) -> set[str]:
+    return {
+        row["key"]
+        for row in conn.execute(
+            "SELECT key FROM year_lookups WHERE fetched_at >= ?", (cutoff,)
         )
     }
 

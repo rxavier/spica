@@ -24,6 +24,8 @@ model-facing concept any more.
 | similarity | `artist_similarity` | Collected by its job; the ranker does not read it. |
 | era bucket | `picker/penalties.py` | An equal-population decile of the station's known years, not a calendar decade. |
 | repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a genre, year bucket or artist's share of the last 40 picks. |
+| year unit | `spica/years.py` | One release (or lone recording) looked up once; `year_lookups` remembers hits and misses. |
+| analysis gate | `spica/years.py` | Automatic analysis waits while years are pending and first-release coverage is under the floor. |
 | tag | `spica/tags.py`, `track_tags` | Spotify-style valence/energy/danceability/instrumentalness/etc. predicted from the low-level vector. |
 | instrumental filter | `Station.exclude_instrumental` | Hard drop of tracks with tagger instrumentalness ≥ 0.8. |
 | transition penalty | `Station.penalize_transition` | Soft score penalty on candidates whose energy/valence is far from the recent picks. |

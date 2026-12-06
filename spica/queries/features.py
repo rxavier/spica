@@ -128,6 +128,20 @@ def feature_rows(conn: sqlite3.Connection, version: str) -> list[sqlite3.Row]:
         (version,)).fetchall()
 
 
+def feature_years(conn: sqlite3.Connection, version: str) -> list[sqlite3.Row]:
+    return conn.execute(
+        "SELECT track_id, year FROM track_features WHERE version = ?",
+        (version,)).fetchall()
+
+
+def set_years(conn: sqlite3.Connection, updates) -> None:
+    if not updates:
+        return
+    with conn:
+        conn.executemany(
+            "UPDATE track_features SET year = ? WHERE track_id = ?", list(updates))
+
+
 def insert_embedding(conn: sqlite3.Connection, values: tuple) -> None:
     with conn:
         conn.execute(

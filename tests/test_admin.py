@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spica import app as application
-from spica import auth, config, genres, icecast, ledger, mixer, pool, queue, store
+from spica import auth, config, genres, icecast, jobs, ledger, mixer, pool, queue, store
 from tests.factories import configure_console, insert_track, insert_tracks
 
 PASSWORD = "let-me-in"
@@ -116,7 +116,7 @@ def test_the_coverage_endpoint_answers(console):
     client, _, _ = console
     response = client.get("/coverage")
     assert response.status_code == 200
-    assert {"genres", "popularity", "similarity"} <= set(response.json())
+    assert {"genres", "years", "popularity", "similarity"} <= set(response.json())
 
 
 
@@ -252,8 +252,8 @@ def test_the_library_names_each_job_and_the_current_offer(console):
     login(client)
     page = client.get("/admin/library").text
     for phrase in ("How the picker works", "What the picker knows", "Fetch MB",
-                   "Fetch Last.fm", "top rank scores", "max rank score",
-                   "Audio analysis", "Analyze"):
+                   "Fetch Last.fm", "Years", "Fetch years", "top rank scores",
+                   "max rank score", "Audio analysis", "Analyze"):
         assert phrase in page, phrase
     assert "Navidrome reports" not in page
     assert "Rebuild the library index" not in page
@@ -383,3 +383,21 @@ def test_an_unauthenticated_write_is_401_not_a_login_page(console):
     assert response.status_code == 401
 
 
+
+
+def test_the_library_pauses_analysis_and_stations_warn_until_years_exist(console, monkeypatch):
+    client, _, _ = console
+    insert_track(
+        store.conn(), id="a", uri="http://navidrome/a.flac", title="A",
+        artist="Band", album="Record", album_id="al", album_artist="Band",
+        mbz_album="rel-1", duration=200, year=0,
+    )
+    monkeypatch.setattr(jobs, "_coverage_cache", None)
+    login(client)
+
+    library = client.get("/admin/library").text
+    assert "Automatic audio analysis is paused" in library
+    assert "Fetch years" in library
+
+    stations = client.get("/admin/stations").text
+    assert "Automatic audio analysis is paused" in stations

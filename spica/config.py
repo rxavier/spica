@@ -111,6 +111,13 @@ MIN_TRACK_S = int(os.environ.get("SPICA_MIN_TRACK", "30"))
 # a forty-artist job on every refresh indefinitely. Long enough to stop the loop, short
 # enough that an artist edited upstream comes back.
 MB_GENRES_TTL_S = int(float(os.environ.get("SPICA_MB_GENRES_DAYS", "30")) * 86400)
+# The same rule for release years: an album MusicBrainz has no date for is remembered
+# as checked, or the years job would re-ask the same unfindable records on every tick.
+MB_YEARS_TTL_S = int(float(os.environ.get("SPICA_MB_YEARS_DAYS", "30")) * 86400)
+# How much of the playable library must carry a MusicBrainz first-release year before
+# the *automatic* analysis job runs. Below it, the years job is still filling the gap
+# and embedding now would bake in the album year instead. Manual jobs ignore this.
+YEAR_COVERAGE_FLOOR = float(os.environ.get("SPICA_YEAR_COVERAGE", "0.9"))
 
 
 # Three streams, one per codec, each at a bitrate that suits it. No knobs: the

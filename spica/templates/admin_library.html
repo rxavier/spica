@@ -14,6 +14,15 @@
 </div>
 
 <h2>What the picker knows</h2>
+{% if coverage.years.paused %}
+<div class="flash bad">
+  <strong>Automatic audio analysis is paused.</strong>
+  Only {{ coverage.years.percent }}% of the library has a MusicBrainz first-release
+  year, and {{ coverage.years.pending }} album or recording lookup(s) are still
+  waiting. Embedding now would bake in the album year for those tracks; run
+  <strong>Fetch years</strong> first. Manual analysis stays available.
+</div>
+{% endif %}
 <div class="tablewrap">
   <table class="data signals">
     <thead>
@@ -37,6 +46,26 @@
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="genre_tags">
             <button class="job-action" type="submit">Fetch Last.fm</button>
+          </form>
+        </td>
+      </tr>
+      <tr id="years">
+        <td class="strong">Years</td>
+        <td>
+          <div class="strong">{{ coverage.years.percent }}%</div>
+          <div class="bar"><span style="width: {{ coverage.years.percent }}%"></span></div>
+          <div class="sub">{{ coverage.years.known }} of {{ coverage.years.total }} tracks have a first release{% if coverage.years.fallback %} · {{ coverage.years.fallback }} use the album year{% endif %}{% if coverage.years.unknown %} · {{ coverage.years.unknown }} unknown{% endif %}</div>
+        </td>
+        <td class="sub">
+          The ranker's year input. A MusicBrainz first release is what the model was
+          trained on; the album year is the fallback.
+          {% if coverage.years.paused %}<strong>Automatic analysis waits for this.</strong>{% endif %}
+        </td>
+        <td class="sub">The release group's first-release year, one lookup per album; a recording lookup or a name search when the tags carry no MusicBrainz id.</td>
+        <td class="act">
+          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+            <input type="hidden" name="kind" value="years">
+            <button class="job-action" type="submit">Fetch years</button>
           </form>
         </td>
       </tr>
@@ -80,7 +109,7 @@
           <div class="bar"><span style="width: {{ coverage.analysis.features.percent }}%"></span></div>
           <div class="sub">{{ coverage.analysis.features.known }} of {{ coverage.analysis.features.total }} tracks have features{% if coverage.analysis.embeddings %} · {{ coverage.analysis.embeddings.percent }}% embedded{% endif %}</div>
         </td>
-        <td class="sub">AcousticBrainz features and the 256-d embedding the ranker scores.</td>
+        <td class="sub">AcousticBrainz features and the 256-d embedding the ranker scores.{% if coverage.years.paused %} <strong>Held until the years are fetched.</strong>{% endif %}</td>
         <td class="sub">Essentia DSP features and embeddings on the worker.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
@@ -93,7 +122,7 @@
       <tr>
         <td class="strong">Audio analysis</td>
         <td class="sub">not analysed yet</td>
-        <td class="sub">The ranker needs features before it can score a track.</td>
+        <td class="sub">The ranker needs features before it can score a track.{% if coverage.years.paused %} <strong>Held until the years are fetched.</strong>{% endif %}</td>
         <td class="sub">Essentia DSP features and embeddings on the worker.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">

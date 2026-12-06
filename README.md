@@ -195,6 +195,13 @@ The analysis pass runs once per track and stores what the picker needs:
    AcousticBrainz high-level classifier probabilities; the Gaia chains and their
    non-commercial model files are not fetched or run.
 
+The year is the other model input, and it has its own **MusicBrainz years** job: one
+release-group lookup per album (a name search when the tags carry no MusicBrainz id),
+with the album year as the fallback. Automatic analysis waits while years are pending
+and less than 90% of the library has a first-release year, so a track is not embedded
+from the album year and then rebuilt. When a year does change afterwards, a re-embed
+runs from the stored low-level vector — no second audio pass.
+
 The ranker and tagger weights come from Hugging Face. The extractor is built into the worker image
 (or fetched as the fallback described above). A slice of 200 tracks is one job; the
 rest is requeued, so the cheap jobs interleave with a backfill.
@@ -335,7 +342,8 @@ The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`) live i
 The picker is the web process; the worker is a second container that runs one job at a
 time. Jobs are resumable by construction: each one recomputes what is missing when it
 starts, and the sliced ones requeue the rest. Kinds are `refresh`, `genre_tags`,
-`musicbrainz`, `popularity`, `similarity` and `analysis`.
+`musicbrainz` (genres), `years` (release years), `popularity`, `similarity`, `analysis`
+and `reembed` (a changed year).
 
 The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. The picker
 image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;

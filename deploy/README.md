@@ -68,9 +68,11 @@ In the admin:
    merge and rename labels until the list makes sense to you.
 3. **Stations** → edit **Everything** or add another, tick the genres it should
    play, and add artists that walk outside them.
-4. **Library** → *Analyze*. The worker downloads the ranker weights into
-   `state/models/`, uses the extractor built into the worker image, then backfills.
-   Progress and both coverage numbers are on the same page.
+4. **Library** → *Fetch years*, then *Analyze*. The years job resolves each
+   album's first release (a name search when the tags have no MusicBrainz id); the
+   analysis job downloads the ranker weights into `state/models/`, uses the
+   extractor built into the worker image, then backfills. Progress and both coverage
+   numbers are on the same page.
 5. **Settings** → optional Last.fm key and MusicBrainz contact for genres and
    similarity. Neither is needed to pick.
 

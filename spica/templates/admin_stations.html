@@ -4,6 +4,21 @@
 {% block body %}
 <h1>Stations</h1>
 
+{% if year_gate.paused %}
+  <p class="flash bad">
+    <strong>Automatic audio analysis is paused.</strong>
+    Only {{ year_gate.percent }}% of the library has a MusicBrainz first-release year
+    and {{ year_gate.pending }} lookup(s) are still waiting, so new tracks are not
+    being embedded yet. Run <strong>Fetch years</strong> on the
+    <a href="/admin/library#years">Library</a> page to unblock it.
+  </p>
+{% elif year_gate.unknown %}
+  <p class="flash">
+    {{ year_gate.unknown }} track(s) have no release year from their tags or from
+    MusicBrainz; the ranker treats them as unknown.
+  </p>
+{% endif %}
+
 {% if request.query_params.get('deleted') %}
   <p class="flash">“{{ request.query_params.get('deleted') }}” was removed. Its history is still on disk.</p>
 {% endif %}

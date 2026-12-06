@@ -10,6 +10,7 @@ from .. import config
 from .. import navidrome
 from .. import pool
 from .. import store
+from .. import years
 from .. import auth
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
@@ -81,8 +82,10 @@ async def admin_station_artists(request: Request, station_id: str, q: str = "", 
 @router.get("/admin/stations", response_class=HTMLResponse)
 async def admin_stations(request: Request):
     items = await asyncio.to_thread(_raw_stations)
+    year_gate = await asyncio.to_thread(years.status, store.conn())
     return templates.TemplateResponse(
-        request, "admin_stations.html", {"items": items, "stations": store.stations()}
+        request, "admin_stations.html",
+        {"items": items, "stations": store.stations(), "year_gate": year_gate},
     )
 
 
