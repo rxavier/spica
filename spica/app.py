@@ -46,6 +46,14 @@ async def loop() -> None:
                 # that keeps working when the mount is closed and the station plays on.
                 fresh = await asyncio.to_thread(mixer.now_lines, st)
                 if st.now_file.exists():
+                    if not queue.recent(st, 1):
+                        # A fresh station has one track on air and no ledger yet.
+                        # Seed it so the picker has a real context and the page is
+                        # not showing "no plays" under a playing song.
+                        current = await asyncio.to_thread(mixer.now_tail, st)
+                        if current:
+                            plays.record(st, current)
+                            fresh = [line for line in fresh if line != current]
                     for line in fresh:
                         plays.record(st, line)
                 else:

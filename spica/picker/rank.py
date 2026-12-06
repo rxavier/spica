@@ -141,7 +141,7 @@ def pick_next(lib, station: config.Station, *,
             or coverage < config.ANALYSIS_COVERAGE_FLOOR):
         row = rng.choice(rows)
         if not context:
-            strategy, reason = "random", "random — no aired context yet"
+            strategy, reason = "random", "opening pick — no plays yet"
         elif not analysed:
             strategy, reason = "random", "random — analysis incomplete"
         else:

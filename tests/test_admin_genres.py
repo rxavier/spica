@@ -19,7 +19,7 @@ PASSWORD = "let-me-in"
 
 STATIONS = {
     "stations": [
-        {"id": "alt", "name": "Alternative", "description": "", "include_genres": ["Rock"]},
+        {"id": "alt", "name": "Alternative", "include_genres": ["Rock"]},
     ]
 }
 

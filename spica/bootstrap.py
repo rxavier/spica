@@ -66,7 +66,6 @@ STARTER_STATIONS = {
         {
             "id": "main",
             "name": "Everything",
-            "description": "The whole library, no rules. Edit this station, or add another.",
             "include_genres": [],
             "exclude_genres": [],
             "include_artists": [],

@@ -141,7 +141,6 @@ class Station:
     # duration (0) is left alone, like the other no-data rules.
     min_duration: int | None = None
     max_duration: int | None = None
-    description: str = ""
     # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
     # How the ranker turns scores into a pick: "topk" samples from the k best,
@@ -250,7 +249,6 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 year_to=item.get("year_to"),
                 min_duration=item.get("min_duration"),
                 max_duration=item.get("max_duration"),
-                description=item.get("description", ""),
                 streams=parse_codecs(item.get("streams")),
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
                 pick_k=int(item.get("pick_k") or 32),

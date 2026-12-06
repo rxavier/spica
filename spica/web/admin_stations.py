@@ -174,7 +174,7 @@ def _durations(minimum: str, maximum: str) -> tuple[int | None, int | None]:
     return low, high
 
 
-def _apply_form(item: dict, station_id: str, *, name: str, description: str,
+def _apply_form(item: dict, station_id: str, *, name: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
                 pick_mode: str, pick_k: str, pick_temperature: str,
@@ -187,11 +187,11 @@ def _apply_form(item: dict, station_id: str, *, name: str, description: str,
     wanted_streams = config.parse_codecs(stream_codec) or config.DEFAULT_CODECS
     before = config.parse_codecs(item.get("streams"))
     duration_min, duration_max = _durations(min_duration, max_duration)
+    item.pop("description", None)
     item.update(
         {
             "streams": list(wanted_streams),
             "name": name.strip() or station_id,
-            "description": description.strip(),
             "include_genres": known_labels(genres),
             "exclude_genres": known_labels(exclude_genres),
             "include_artists": [a.strip() for a in include_artists if a.strip()],
@@ -222,7 +222,6 @@ async def admin_station_save(
     request: Request,
     station_id: str,
     name: str = Form(...),
-    description: str = Form(""),
     genres: list[str] = Form(default=[]),
     exclude_genres: list[str] = Form(default=[]),
     include_artists: list[str] = Form(default=[]),
@@ -253,7 +252,7 @@ async def admin_station_save(
         if item.get("id") == station_id:
             streams_changed = _apply_form(
                 item, station_id,
-                name=name, description=description, genres=genres,
+                name=name, genres=genres,
                 exclude_genres=exclude_genres, include_artists=include_artists,
                 exclude_artists=exclude_artists, pick_mode=pick_mode,
                 pick_k=pick_k, pick_temperature=pick_temperature,
@@ -289,7 +288,6 @@ async def admin_station_save(
 async def admin_station_create(
     request: Request,
     name: str = Form(...),
-    description: str = Form(""),
     new_id: str = Form(""),
 ):
     """Add a station. It needs a new spica.liq, so the mixer is restarted."""
@@ -310,7 +308,6 @@ async def admin_station_create(
         {
             "id": station_id,
             "name": name.strip() or station_id,
-            "description": description.strip(),
             "include_genres": [],
             "exclude_genres": [],
             "include_artists": [],

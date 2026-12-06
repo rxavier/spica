@@ -24,10 +24,9 @@ STATIONS = {
         {
             "id": "alt",
             "name": "Alternative",
-            "description": "Guitars and synths.",
             "include_genres": ["Rock"],
         },
-        {"id": "all", "name": "All of it", "description": ""},
+        {"id": "all", "name": "All of it"},
     ]
 }
 
@@ -156,7 +155,7 @@ def test_a_new_station_lands_in_stations_json(console):
     login(client)
     response = client.post(
         "/admin/new-station",
-        data={"name": "Late Shift", "description": "Quiet things.", "new_id": "late"},
+        data={"name": "Late Shift", "new_id": "late"},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -178,12 +177,9 @@ def test_a_new_station_needs_an_id_it_can_use(console):
 def test_editing_a_station_keeps_the_rest_of_the_rack(console):
     client, cfg, _ = console
     login(client)
-    client.post(
-        "/admin/stations/alt",
-        data={"name": "Alternative", "description": "Only the newer description."},
-    )
+    client.post("/admin/stations/alt", data={"name": "Alternative"})
     stations = {item["id"]: item for item in saved_stations(cfg)}
-    assert stations["alt"]["description"] == "Only the newer description."
+    assert "description" not in stations["alt"]
     assert "all" in stations, "saving one station must not drop another"
 
 
@@ -192,7 +188,7 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     login(client)
     client.post(
         "/admin/stations/alt",
-        data={"name": "Alternative", "description": "Nudged.",
+        data={"name": "Alternative",
               "penalize_artist": "on", "exclude_instrumental": "on",
               "penalize_transition": "on", "min_duration": "120",
               "max_duration": "600"},
