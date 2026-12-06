@@ -184,12 +184,20 @@ def pick_next(lib, station: config.Station, *,
                            abs(float(tags[valence]) - float(recent[valence])))
                 scores[i] -= TRANSITION_WEIGHT * max(0.0, jump - TRANSITION_DEADBAND)
 
+    limit = 8 if station.pick_mode == "argmax" else min(max(1, station.pick_k), 64)
+    order = np.argsort(-scores)[:limit]
+    top = tuple({
+        "id": analysed[i]["id"],
+        "artist": analysed[i]["artist"] or "",
+        "title": analysed[i]["title"] or "",
+        "score": round(float(scores[i]), 3),
+    } for i in order)
     index = choose(scores, station, rng)
     row = analysed[index]
     return Pick(track=lib.full(row), reason="Ranker",
                 strategy=station.pick_mode, coverage=round(coverage, 3),
                 score=round(float(raw[index]), 3), ceiling=round(ceiling, 3),
-                candidates=len(rows), penalties=labels)
+                candidates=len(rows), penalties=labels, top=top)
 
 
 def pick_and_air(station: config.Station, *, displace: bool = False,

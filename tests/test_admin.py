@@ -233,11 +233,14 @@ def test_admin_lands_on_stations(console):
 def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     client, _, state = console
     login(client)
-    _write_pick(state, "alt", strategy="topk", penalties=["genre", "transition"])
+    _write_pick(state, "alt", strategy="topk", penalties=["genre", "transition"],
+                top=[{"id": "t1", "artist": "Artist", "title": "Title",
+                      "score": 1.5}])
     page = client.get("/admin/queue?station=alt").text
     assert "?station=all" in page and "?station=alt" in page
     assert "2026-11-17" in page
-    assert "topk" in page
+    assert "selection: topk" in page
+    assert "1.500" in page
     assert "What's next" in page
     assert "penalties: genre, transition" in page
     assert "was embedded" not in page

@@ -66,11 +66,13 @@ def _stations_view() -> list[dict]:
             picks.append(
                 {
                     "at": _local(entry.get("t", "")),
+                    "id": entry.get("id", ""),
                     "title": entry.get("title", ""),
                     "artist": entry.get("artist", ""),
                     "why": entry.get("reason", ""),
                     "strategy": entry.get("strategy", ""),
                     "penalties": entry.get("penalties") or [],
+                    "top": entry.get("top") or [],
                 }
             )
         out.append(

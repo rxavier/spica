@@ -21,6 +21,8 @@ class Pick:
     candidates: int = 0
     # The repeat-penalty toggles that were on, e.g. ("genre", "artist").
     penalties: tuple[str, ...] = ()
+    # The ranked candidates behind the choice: {"id", "artist", "title", "score"}.
+    top: tuple[dict[str, object], ...] = ()
 
     def detail(self) -> dict:
         return {
@@ -30,4 +32,5 @@ class Pick:
             "ceiling": self.ceiling,
             "candidates": self.candidates,
             "penalties": list(self.penalties),
+            "top": list(self.top),
         }

@@ -245,6 +245,7 @@ def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
     # t44 has the highest raw score, but its artist appeared 40 picks ago.
     assert pick.track.id == "t43", pick.track.id
     assert pick.penalties == ("artist",)
+    assert pick.detail()["top"] and len(pick.detail()["top"]) <= 8
 
 
 def _tags(energy=0.5, valence=0.5, instrumental=0.0):

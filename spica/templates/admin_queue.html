@@ -48,12 +48,28 @@
     <details>
       <summary>
         <span class="mono">{{ p.at }}</span>
-        <span class="who">{{ p.artist }}{% if p.artist and p.title %} — {% endif %}{{ p.title }}{% if p.strategy %} <span class="chip">{{ p.strategy }}</span>{% endif %}</span>
+        <span class="who">{{ p.artist }}{% if p.artist and p.title %} — {% endif %}{{ p.title }}</span>
         <span class="said">{{ p.why }}</span>
       </summary>
       <div class="body">
-        {% if p.penalties %}
-          <div class="sub">penalties: {{ p.penalties|join(", ") }}</div>
+        {% if p.strategy in ("topk", "argmax") or p.penalties %}
+          <div class="sub">
+            {% if p.strategy in ("topk", "argmax") %}selection: {{ p.strategy }}{% endif %}
+            {% if p.strategy in ("topk", "argmax") and p.penalties %} · {% endif %}
+            {% if p.penalties %}penalties: {{ p.penalties|join(", ") }}{% endif %}
+          </div>
+        {% endif %}
+        {% if p.top %}
+          <div class="top-scores">
+            <ol>
+              {% for c in p.top %}
+                <li{% if c.id == p.id %} class="picked"{% endif %}>
+                  <span class="score">{{ "%.3f"|format(c.score) }}</span>
+                  <span class="candidate">{{ c.artist }}{% if c.artist and c.title %} — {% endif %}{{ c.title }}</span>
+                </li>
+              {% endfor %}
+            </ol>
+          </div>
         {% endif %}
       </div>
     </details>
