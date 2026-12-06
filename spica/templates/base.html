@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#bf5c35">
-  <title>{% block title %}Spica{% endblock %}</title>
+  <title>Spica | {% block title %}Radio{% endblock %}</title>
   <link rel="icon" href="/static/favicon-48.png" type="image/png">
   <link rel="apple-touch-icon" href="/static/logo-128.png">
   <link rel="stylesheet" href="/static/style.css">
@@ -31,7 +31,7 @@
       {% for href, label in admin_links %}
         <a href="{{ href }}"{% if here == href or (href != "/admin" and here.startswith(href)) %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
-      <form method="post" action="/admin/logout"><button class="link" type="submit">sign out</button></form>
+      <form method="post" action="/admin/logout"><button class="link" type="submit">Sign out</button></form>
     {% endif %}
     {% endblock %}
   </nav>

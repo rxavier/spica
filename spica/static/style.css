@@ -113,7 +113,7 @@ a { color: var(--leather-deep); }
   max-width: 1060px; padding: .8rem 2rem 0;
 }
 .sitenav a, .sitenav button.link {
-  font: 600 .72rem/1 var(--mono); letter-spacing: .04em;
+  font: 600 .72rem/1 var(--mono); letter-spacing: .1em; text-transform: uppercase;
   color: var(--soft); text-decoration: none; background: none; border: 0;
   padding: 0 0 .45rem; cursor: pointer; position: relative;
 }
