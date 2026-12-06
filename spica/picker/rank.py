@@ -141,11 +141,11 @@ def pick_next(lib, station: config.Station, *,
             or coverage < config.ANALYSIS_COVERAGE_FLOOR):
         row = rng.choice(rows)
         if not context:
-            strategy, reason = "random", "opening pick — no plays yet"
+            strategy, reason = "random", "Random"
         elif not analysed:
-            strategy, reason = "random", "random — analysis incomplete"
+            strategy, reason = "random", "Random"
         else:
-            strategy, reason = "random-partial", "random — analysis incomplete"
+            strategy, reason = "random-partial", "Random"
         return Pick(track=lib.full(row), reason=reason, strategy=strategy,
                     coverage=round(coverage, 3), candidates=len(rows),
                     penalties=labels)
@@ -154,7 +154,7 @@ def pick_next(lib, station: config.Station, *,
     raw = ranker.score(np.stack(context), matrix, chunk=config.RANKER_CHUNK)
     if not np.all(np.isfinite(raw)):
         row = rng.choice(analysed)
-        return Pick(track=lib.full(row), reason="random — the ranker returned no score",
+        return Pick(track=lib.full(row), reason="Random",
                     strategy="random", coverage=round(coverage, 3),
                     candidates=len(rows), penalties=labels)
 
@@ -186,7 +186,7 @@ def pick_next(lib, station: config.Station, *,
 
     index = choose(scores, station, rng)
     row = analysed[index]
-    return Pick(track=lib.full(row), reason="the ranker",
+    return Pick(track=lib.full(row), reason="Ranker",
                 strategy=station.pick_mode, coverage=round(coverage, 3),
                 score=round(float(raw[index]), 3), ceiling=round(ceiling, 3),
                 candidates=len(rows), penalties=labels)
