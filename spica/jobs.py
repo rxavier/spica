@@ -114,9 +114,11 @@ def _took(row: dict) -> str:
     return f"{hours}h {rest:02d}m"
 
 
-_WORDS = {"found": "with genres", "artists": "artists", "tracks": "tracks", "albums": "albums"}
-_ZERO_SILENT = {"pruned", "failed", "releases", "release_found",
-                "tracks_from_release", "inferred"}
+_WORDS = {"found": "with genres", "artists": "artists", "tracks": "tracks",
+          "albums": "albums", "releases": "releases",
+          "release_found": "releases found"}
+_ZERO_SILENT = {"pruned", "failed", "artists", "found", "releases",
+                "release_found", "tracks_from_release", "inferred"}
 
 
 def _note(row: dict) -> str:

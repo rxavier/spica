@@ -130,6 +130,20 @@ def test_a_partial_years_failure_keeps_the_slice_going(index, monkeypatch):
     assert worker.missing_years(index) == 1
 
 
+def test_a_provider_outage_fails_the_years_slice(index, monkeypatch):
+    with index:
+        for i in range(12):
+            insert_track(
+                index, id=f"x{i}", uri=f"http://navidrome/x{i}.flac",
+                title=f"Song {i}", artist=f"Artist {i}", album=f"Album {i}",
+                year=0, fetched_at=1,
+            )
+    _silence(monkeypatch, release=None, recording=None, search=None)
+
+    with pytest.raises(RuntimeError):
+        worker.run_years(index, 1, log=lambda *a: None)
+
+
 def test_a_years_slice_leaves_the_rest_queued(index, monkeypatch):
     """One slice must unlock some years without waiting for the whole library."""
     monkeypatch.setattr(config, "YEARS_SLICE", 1)

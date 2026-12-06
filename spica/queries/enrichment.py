@@ -90,6 +90,17 @@ def cached_release_genres(conn: sqlite3.Connection, release_id: str) -> list[dic
     return json.loads(row["genres"]) if row else None
 
 
+def release_genres_by_id(conn: sqlite3.Connection) -> dict[str, list[dict]]:
+    """Every cached release answer in one read, for the pending work count."""
+    out: dict[str, list[dict]] = {}
+    for row in conn.execute("SELECT release_id, genres FROM mb_release_genres"):
+        try:
+            out[row["release_id"]] = json.loads(row["genres"] or "[]")
+        except ValueError:
+            out[row["release_id"]] = []
+    return out
+
+
 def remember_release_genres(
     conn: sqlite3.Connection, release_id: str, genres: str, fetched_at: int
 ) -> None:

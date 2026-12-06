@@ -183,6 +183,20 @@ def test_a_genre_slice_note_hides_the_release_zeros():
     assert "4,800 remaining" in note
 
 
+def test_a_release_slice_note_hides_the_artist_zeros():
+    from spica import jobs
+
+    row = {"result": json.dumps({
+        "artists": 0, "found": 0, "releases": 200, "release_found": 40,
+        "tracks_from_release": 600, "inferred": 0, "failed": 0, "remaining": 1200,
+    })}
+    note = jobs._note(row)
+
+    assert "0 artists" not in note and "0 with genres" not in note
+    assert "200 releases" in note and "40 releases found" in note
+    assert "600 tracks from release" in note and "1,200 remaining" in note
+
+
 def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
 

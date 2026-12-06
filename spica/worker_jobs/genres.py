@@ -100,19 +100,32 @@ def _fill_artist(conn, row, albums) -> tuple[bool, bool]:
 
 
 def _mb_pending(conn) -> int:
-    """Provider lookups that still need a request: uncached artists and releases."""
+    """Units the next slice can still act on.
+
+    An uncached artist or release needs a request. A fresh cached release whose
+    tracks are untagged still needs its labels re-applied (the rebuild case), so it
+    counts too; a cached miss has nothing to apply and does not keep the job alive.
+    """
     cutoff = int(time.time()) - config.MB_GENRES_TTL_S
     fresh = enrich_queries.fresh_release_genre_ids(conn, cutoff)
-    releases = {
-        str(row["mbz_album"])
-        for row in track_queries.untagged_tracks(conn)
-        if row["mbz_album"] and str(row["mbz_album"]) not in fresh
-    }
+    cached = enrich_queries.release_genres_by_id(conn)
+    releases: set[str] = set()
+    for row in track_queries.untagged_tracks(conn):
+        release_id = str(row["mbz_album"] or "")
+        if not release_id:
+            continue
+        if release_id not in fresh or _canonical_labels(cached.get(release_id)):
+            releases.add(release_id)
     return len(_artists_without_mb_genres(conn)) + len(releases)
 
 
-def _fill_release(conn, release_id: str, track_ids, fresh) -> tuple[bool, list[str]]:
-    """Apply or fetch one release group's genres. Returns (answered, labels)."""
+def _fill_release(conn, release_id: str, track_ids,
+                  fresh) -> tuple[bool, list[str], bool]:
+    """Apply or fetch one release group's genres.
+
+    Returns ``(answered, labels, requested)``; a fresh cached answer is re-applied
+    without a request.
+    """
     cached = enrich_queries.cached_release_genres(conn, release_id)
     if cached is not None and release_id in fresh:
         # A cached answer is re-applied, not just skipped: a rebuild must not leave
@@ -124,11 +137,11 @@ def _fill_release(conn, release_id: str, track_ids, fresh) -> tuple[bool, list[s
                     conn,
                     [(track_id, label) for track_id in track_ids for label in labels],
                     "release-group")
-        return True, labels
+        return True, labels, False
 
     entries = enrich.mb_release_genres(release_id)
     if entries is None:
-        return False, []
+        return False, [], True
     labels = _canonical_labels(entries)
     with conn:
         enrich_queries.remember_release_genres(
@@ -138,7 +151,7 @@ def _fill_release(conn, release_id: str, track_ids, fresh) -> tuple[bool, list[s
                 conn,
                 [(track_id, label) for track_id in track_ids for label in labels],
                 "release-group")
-    return True, labels
+    return True, labels, True
 
 
 def run_musicbrainz(conn, job_id: int, log=print) -> dict:
@@ -172,33 +185,45 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
     jobs.progress(conn, job_id, 0, len(batch))
 
     found = release_found = release_tracks = 0
-    artists_done = releases_done = failures = 0
+    artists_done = releases_done = failures = requests = streak = 0
+    aborted = False
     for i, (kind, unit) in enumerate(batch, 1):
         if kind == "artist":
             artists_done += 1
             answered, had_genres = _fill_artist(conn, unit, albums)
-            if not answered:
-                failures += 1
-            elif had_genres:
-                found += 1
+            requested = True
         else:
             releases_done += 1
-            answered, labels = _fill_release(conn, unit, by_release[unit], fresh)
-            if not answered:
-                failures += 1
-            if labels:
+            answered, labels, requested = _fill_release(
+                conn, unit, by_release[unit], fresh)
+        if requested:
+            requests += 1
+        if not answered:
+            failures += 1
+            streak += 1
+        else:
+            streak = 0
+            if kind == "artist":
+                if had_genres:
+                    found += 1
+            elif labels:
                 release_found += 1
                 release_tracks += len(by_release.get(unit) or ())
         jobs.progress(conn, job_id, i, len(batch))
         if i % 20 == 0 or i == len(batch):
             log(f"musicbrainz {i}/{len(batch)} units ({found} artists, "
                 f"{release_found} releases with genres)")
+        # A provider that is down should not be hammered through the whole slice:
+        # five tries in a row with no answer, or a clear majority failing once there
+        # are enough requests to judge, parks the job for the hourly retry. A single
+        # failure in a small tail is kept in the result and retried by the next slice.
+        if streak >= 5 or (requests >= 10 and failures * 2 > requests):
+            aborted = True
+            break
 
-    if failures and failures == len(batch):
-        # A provider that answers nothing is down, not flaky: wait for the hourly
-        # retry instead of spinning through slices. A partial failure below is
-        # returned, so successes are kept and the next slice retries the rest.
-        raise RuntimeError(f"musicbrainz: {failures} lookup(s) failed")
+    if aborted:
+        raise RuntimeError(
+            f"musicbrainz unavailable: {failures} of {requests} lookup(s) failed")
 
     remaining = _mb_pending(conn)
     inferred = 0

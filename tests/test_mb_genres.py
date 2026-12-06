@@ -8,12 +8,13 @@ ask is not, and the id Navidrome already carries is used instead of a name searc
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
 
 from spica import config, enrich, navidrome, worker
-from spica.worker_jobs.genres import _artists_without_mb_genres
+from spica.worker_jobs.genres import _artists_without_mb_genres, _mb_pending
 from tests.factories import insert_track, insert_tracks
 
 
@@ -87,8 +88,8 @@ def test_a_failed_ask_is_not_cached(conn, monkeypatch):
     """`None` is "could not ask", not "nothing there": the next run has to try again."""
     monkeypatch.setattr(enrich, "mb_artist_genres",
                         lambda artist, albums=None, mbid=None: None)
-    with pytest.raises(RuntimeError):
-        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    assert result["failed"] == 2 and result["remaining"] == 2
     assert worker.missing_musicbrainz(conn) == 2
     stored = conn.execute("SELECT COUNT(*) FROM mb_artist_genres").fetchone()[0]
     assert stored == 0
@@ -197,6 +198,27 @@ def _release_tracks(conn):
     return ["r-one" + "x" * 17, "r-two" + "x" * 17]
 
 
+def test_a_provider_outage_fails_the_slice(conn, monkeypatch):
+    seed(conn, artists=tuple(f"Band {i}" for i in range(12)))
+    monkeypatch.setattr(enrich, "mb_artist_genres",
+                        lambda artist, albums=None, mbid=None: None)
+
+    with pytest.raises(RuntimeError):
+        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+
+
+def test_a_fresh_cached_release_still_needs_its_untagged_tracks(conn):
+    _release_tracks(conn)
+    with conn:
+        conn.execute(
+            "INSERT INTO mb_release_genres (release_id, genres, fetched_at)"
+            " VALUES (?,?,?)",
+            ("rel-1", json.dumps([{"name": "Rock", "votes": 3}]), int(time.time())),
+        )
+
+    assert _mb_pending(conn) == 3, "two artists and the release to re-apply"
+
+
 def test_a_release_group_fills_an_artist_with_no_genres(conn, monkeypatch):
     ids = _release_tracks(conn)
     monkeypatch.setattr(enrich, "mb_artist_genres",
@@ -252,10 +274,8 @@ def test_a_failed_release_lookup_is_not_cached(conn, monkeypatch):
     assert result["failed"] == 1 and result["remaining"] == 1
     assert worker.missing_musicbrainz(conn) == 1
 
-    with pytest.raises(RuntimeError):
-        # Now the release is the whole slice; nothing answered, so the hourly
-        # retry takes over instead of spinning.
-        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    assert result["failed"] == 1 and result["remaining"] == 1
     assert asked == ["rel-1", "rel-1"], "a failed request is retried, not remembered"
 
 

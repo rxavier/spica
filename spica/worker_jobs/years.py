@@ -51,12 +51,17 @@ def run_years(conn, job_id: int, log=print) -> dict:
         return {"units": 0, "filled": 0, "tracks": 0, "remaining": 0,
                 "note": "every year is checked"}
 
-    filled_units = filled_tracks = failures = 0
+    filled_units = filled_tracks = failures = requests = streak = 0
+    aborted = False
     for i, unit in enumerate(batch, 1):
+        if unit.kind != "track":  # the dead-end unit asks MusicBrainz nothing
+            requests += 1
         answer = _year_for_unit(unit)
         if answer is None:
             failures += 1
+            streak += 1
         else:
+            streak = 0
             mbid, year = answer
             with conn:
                 enrich_queries.remember_year(
@@ -70,11 +75,18 @@ def run_years(conn, job_id: int, log=print) -> dict:
         if i % 20 == 0 or i == len(batch):
             log(f"years {i}/{len(batch)} units ({filled_tracks} tracks, "
                 f"{filled_units} found)")
-    if failures == len(batch):
-        # A provider that answers nothing is down, not flaky: let the hourly retry
-        # handle it instead of spinning through slices. A partial failure below is
-        # returned, so the successes are kept and the next slice retries the rest.
-        raise RuntimeError(f"{failures} release year lookup(s) failed")
+        # A provider that is down should not be hammered through the slice. A single
+        # failure in a small tail is returned and retried by the next slice; five in
+        # a row, or a clear majority once there are enough requests to judge, parks
+        # the job for the hourly retry.
+        if streak >= 5 or (requests >= 10 and failures * 2 > requests):
+            aborted = True
+            break
+
+    if aborted:
+        raise RuntimeError(
+            f"musicbrainz unavailable: {failures} of {requests} release year "
+            "lookup(s) failed")
     if filled_tracks and config.ANALYSIS:
         # Only now is it safe to build the embeddings that the old year touched.
         jobs.create(conn, "reembed")
