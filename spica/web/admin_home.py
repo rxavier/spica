@@ -91,20 +91,24 @@ async def admin_library(request: Request):
 @router.post("/admin/rebuild", response_class=HTMLResponse)
 async def admin_rebuild(request: Request):
 
-    def _run() -> tuple[int, dict, int]:
+    def _run() -> tuple[navidrome.IndexResult, dict, int]:
         conn = store.conn()
-        n = navidrome.rebuild_index(conn, log=lambda *_: None)
+        indexed = navidrome.rebuild_index(conn, log=lambda *_: None)
         store.forget_tracks()
-        pruned = features.prune_library(conn)
+        pruned = 0 if indexed.failed else features.prune_library(conn)
         counts = pool.write_pools(conn, store.reload_stations())
-        return n, counts, pruned
+        return indexed, counts, pruned
 
-    n, counts, pruned = await asyncio.to_thread(_run)
+    indexed, counts, pruned = await asyncio.to_thread(_run)
     message = (
-        f"Index: {n} tracks. Station rotations: "
+        f"Index: {indexed.tracks} tracks. Station rotations: "
         + ", ".join(f"{k} {v}" for k, v in counts.items())
-        + (f". Pruned {pruned} analysis row(s)." if pruned else ".")
+        + "."
     )
+    if indexed.failed:
+        message += f" {indexed.failed} album(s) failed — analysis kept."
+    elif pruned:
+        message += f" Pruned {pruned} analysis row(s)."
     return templates.TemplateResponse(
         request,
         "_saved.html",

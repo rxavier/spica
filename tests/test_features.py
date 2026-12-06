@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sqlite3
+
 import numpy as np
 import pytest
 
@@ -137,7 +139,10 @@ def test_forget_removes_features_and_embedding(store):
     assert len(features.embeddings(store, "model-1")) == 0
 
 
-def test_prune_drops_features_for_tracks_that_left_the_library(store, tmp_path):
+def test_prune_drops_features_for_tracks_that_left_the_library(
+    store, tmp_path, monkeypatch,
+):
+    monkeypatch.setattr(features, "PRUNE_KEEP", 0.0)
     index = _index(tmp_path)
     for track_id in ("a", "b", "c"):
         features.save(store, _feature(track_id))
@@ -148,7 +153,8 @@ def test_prune_drops_features_for_tracks_that_left_the_library(store, tmp_path):
     assert features.get(store, "c") is not None
 
 
-def test_prune_also_drops_old_versions_and_skips(store, tmp_path):
+def test_prune_also_drops_old_versions_and_skips(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(features, "PRUNE_KEEP", 0.0)
     index = _index(tmp_path)
     features.save(store, _feature("a"))
     features.save(store, _feature("b", version="old"))
@@ -162,6 +168,44 @@ def test_prune_does_not_create_a_store(tmp_path):
     index = _index(tmp_path)
     assert features.prune_library(index) == 0
     assert not (tmp_path / "analysis.db").exists()
+
+
+def test_prune_refuses_an_index_with_different_ids(store, tmp_path):
+    """Same count, different library: an id change must not delete the store."""
+    index = navidrome.connect(tmp_path / "index.db")
+    for track_id in ("a", "b", "c"):
+        features.save(store, _feature(track_id))
+    for track_id in ("x", "y", "z"):
+        insert_track(index, id=track_id, uri=f"http://navidrome/{track_id}.flac",
+                     title=track_id, artist="Band", duration=200, fetched_at=10)
+
+    assert features.prune(index, store) == 0
+    assert feature_queries.stored_ids(store) == {"a", "b", "c"}
+
+
+def test_prune_refuses_an_empty_index_even_for_a_tiny_store(store, tmp_path):
+    index = navidrome.connect(tmp_path / "index.db")
+    features.save(store, _feature("a"))
+
+    assert features.prune(index, store) == 0
+    assert feature_queries.stored_ids(store) == {"a"}
+
+
+def test_prune_keeps_a_backup_before_a_batch_delete(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(features, "PRUNE_BACKUP_MIN", 1)
+    index = navidrome.connect(tmp_path / "index.db")
+    for i in range(10):
+        track_id = f"t{i}"
+        insert_track(index, id=track_id,
+                     uri="" if i == 9 else f"http://navidrome/{track_id}.flac",
+                     title=track_id, artist="Band", duration=200, fetched_at=10)
+        features.save(store, _feature(track_id))
+
+    assert features.prune(index, store) == 1
+    backup = tmp_path / "analysis.db.bak"
+    assert backup.exists()
+    with sqlite3.connect(backup) as copy:
+        assert copy.execute("select count(*) from track_features").fetchone()[0] == 10
 
 
 def test_dims_cache_sees_a_recreated_store(tmp_path):

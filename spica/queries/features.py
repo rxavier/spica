@@ -82,8 +82,7 @@ _DIMS: dict[tuple[str, int, int, str], list[str]] = {}
 
 
 def _store_identity(conn: sqlite3.Connection) -> tuple[str, int, int]:
-    row = conn.execute("PRAGMA database_list").fetchone()
-    path = str(row["file"] or "") if row else ""
+    path = store_file(conn)
     inode = 0
     if path:
         try:
@@ -91,6 +90,12 @@ def _store_identity(conn: sqlite3.Connection) -> tuple[str, int, int]:
         except OSError:
             inode = 0
     return path, inode, id(conn)
+
+
+def store_file(conn: sqlite3.Connection) -> str:
+    """The file this connection points at; '' for an in-memory database."""
+    row = conn.execute("PRAGMA database_list").fetchone()
+    return str(row["file"] or "") if row else ""
 
 
 def dims(conn: sqlite3.Connection, kind: str) -> list[str]:

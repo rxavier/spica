@@ -71,6 +71,26 @@ def test_analysis_is_not_queued_without_an_extractor(monkeypatch):
     assert worker._analysis_due(None) is False
 
 
+def test_refresh_keeps_the_store_when_albums_failed(monkeypatch):
+    from spica import config, features, navidrome, pool
+    from spica.worker_jobs import refresh
+
+    pruned: list[int] = []
+    monkeypatch.setattr(refresh.jobs, "progress", lambda *a, **k: None)
+    monkeypatch.setattr(
+        navidrome, "rebuild_index",
+        lambda conn, log=print: navidrome.IndexResult(10, 1, 2))
+    monkeypatch.setattr(features, "prune_library",
+                        lambda conn: pruned.append(1) or 0)
+    monkeypatch.setattr(config, "load_stations", lambda: [])
+    monkeypatch.setattr(pool, "write_pools",
+                        lambda conn, stations, log=print: {})
+
+    result = refresh.run_refresh(None, 1, log=lambda *a: None)
+    assert result == {"tracks": 10, "pools": {}, "pruned": 0}
+    assert pruned == [], "a partial index must not trigger a prune"
+
+
 def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
 

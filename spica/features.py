@@ -16,6 +16,8 @@ everything.
 
 from __future__ import annotations
 
+import os
+import sqlite3
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -292,22 +294,48 @@ def coverage_for(index_conn) -> dict | None:
         conn.close()
 
 
+PRUNE_KEEP = 0.9
+PRUNE_BACKUP_MIN = 25
+
+
 def prune(index_conn, conn) -> int:
     """Drop analysis rows for tracks the library no longer has.
 
     Covers every version and the skip entries, not just the current feature
     version: an old row for a track that left is just as dead, and skips are not in
-    ``feature_ids`` at all. Guarded against a partial index: if the index lost more
-    than a tenth of the analysed library in one go, a scan is probably in progress
-    and pruning would throw away work that is about to be valid again.
+    ``feature_ids`` at all.
+
+    Guarded against an index that is partial or names the same library differently:
+    at least nine in ten stored ids must still be in the playable set. An unmounted
+    volume, a scan that dropped albums or a re-import with new ids therefore leaves
+    the store alone. A prune that would delete ``PRUNE_BACKUP_MIN`` rows or more first
+    copies the store to ``analysis.db.bak`` beside it, so even a wrong delete is
+    recoverable.
     """
     known = set(track_queries.playable_ids(index_conn))
     stored = feature_queries.stored_ids(conn)
-    if not stored or (len(stored) > 100 and len(known) < len(stored) * 0.9):
+    if not stored or not known:
+        return 0
+    if len(stored & known) < len(stored) * PRUNE_KEEP:
         return 0
     stale = stored - known
+    if len(stale) >= PRUNE_BACKUP_MIN:
+        _backup_store(conn)
     feature_queries.delete_tracks(conn, sorted(stale))
     return len(stale)
+
+
+def _backup_store(conn) -> None:
+    """One rolling copy of the store beside it, taken before a large delete."""
+    source = feature_queries.store_file(conn)
+    if not source or source == ":memory:":
+        return
+    target = Path(source).with_name(Path(source).name + ".bak")
+    part = target.with_name(target.name + ".part")
+    part.unlink(missing_ok=True)
+    with sqlite3.connect(part) as copy:
+        conn.backup(copy)
+    os.replace(part, target)
 
 
 def prune_library(index_conn) -> int:

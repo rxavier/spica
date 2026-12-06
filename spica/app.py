@@ -250,10 +250,10 @@ async def rebuild() -> dict:
 
     def _run() -> dict:
         conn = store.conn()
-        n = navidrome.rebuild_index(conn, log=log.info)
-        pruned = features.prune_library(conn)
+        indexed = navidrome.rebuild_index(conn, log=log.info)
+        pruned = 0 if indexed.failed else features.prune_library(conn)
         counts = pool.write_pools(conn, store.stations(), log=log.info)
-        return {"tracks": n, "pools": counts, "pruned": pruned}
+        return {"tracks": indexed.tracks, "pools": counts, "pruned": pruned}
 
     return await asyncio.to_thread(_run)
 

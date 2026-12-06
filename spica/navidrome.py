@@ -123,7 +123,16 @@ def _tag_number(value) -> float | None:
     return float(value)
 
 
-def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) -> int:
+@dataclass(frozen=True)
+class IndexResult:
+    """What one API paging pass produced: tracks, albums, and failed albums."""
+
+    tracks: int
+    albums: int
+    failed: int
+
+
+def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) -> IndexResult:
     """Page the whole library out of the API and rebuild the projection."""
     now = int(time.time())
     rows: list[tuple] = []
@@ -236,7 +245,7 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         f"({', '.join(f'{k} {v}' for k, v in sorted(by_source.items()))})"
         f" · {replaygain} with ReplayGain"
     )
-    return len(rows)
+    return IndexResult(tracks=len(rows), albums=albums, failed=failed)
 
 
 def labels_by_track(conn: sqlite3.Connection) -> dict[str, list[str]]:

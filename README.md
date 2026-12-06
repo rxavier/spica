@@ -373,6 +373,7 @@ config/                     stations.json, icecast.xml, spica.liq
 state/
   index.db                  the library index, genres, popularity, cover art
   analysis.db               the 443 low-level features and the 256-d embeddings
+  analysis.db.bak           one copy taken before a large prune
   models/                   the extractor, the ranker and the tagger weights
   pools/<station>.m3u       the fallback rotation
   queue/<station>.txt       the one track waiting for the mixer
@@ -384,7 +385,9 @@ state/
 The index is disposable; the feature store is hours of CPU, so a backup should include
 `state/analysis.db` (or accept a re-analysis) and `config/`. Deleting `analysis.db` is
 safe: the analyzer treats it as missing and the stations fall back to random until the
-backfill catches up.
+backfill catches up. A prune is conservative: it runs only when at least nine in ten
+stored ids are still in the playable index, it skips a refresh that lost albums, and a
+batch delete first leaves one rolling `analysis.db.bak` beside the store.
 
 ## Licence
 
