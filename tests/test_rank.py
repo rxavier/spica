@@ -99,6 +99,44 @@ def test_the_album_of_the_track_that_just_finished_is_out(lib, station, monkeypa
     assert not {"t40", "t41", "t42"} & got
 
 
+def test_the_album_window_blocks_more_than_the_track_that_just_finished(
+        lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET album_id = 'shared' WHERE id IN"
+                         " ('t30', 't40', 't41')")
+    _history(station, [f"t{i:02d}" for i in range(40)])
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    # t30 is inside the last 20 plays, so its album blocks t40 and t41; the last
+    # track alone (t39) would not.
+    assert not {"t40", "t41"} & got
+    assert "t42" in got
+
+
+def test_top_k_keeps_one_track_per_artist_and_album():
+    scores = np.array([5.0, 4.9, 4.8, 4.7, 4.6], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "x"},
+        {"artist": "A", "album_artist": "A", "album_id": "x"},
+        {"artist": "A", "album_artist": "A", "album_id": "y"},
+        {"artist": "B", "album_artist": "B", "album_id": "z"},
+        {"artist": "C", "album_artist": "C", "album_id": "z"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=3)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows)]
+    # A's best and B, then the third seat comes from the best leftover score
+    # (A's next album) because every other candidate repeats an artist or album.
+    assert got == [0, 1, 3]
+
+
+def test_the_diverse_pool_fills_back_up_when_players_run_out():
+    scores = np.array([5.0, 4.0, 3.0, 2.0], dtype=np.float32)
+    rows = [{"artist": "A", "album_artist": "A", "album_id": "x"}] * 4
+    wide = config.Station(id="x", name="X", pick_k=3)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows)]
+    assert got == [0, 1, 2]
+
+
 def test_a_tiny_station_relaxes_rather_than_going_empty(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     _history(station, [f"t{i:02d}" for i in range(40)])

@@ -1,9 +1,9 @@
 """The live exclusion set: what may not air again right now.
 
 Recomputed at every pick. The on-air track and everything queued are always out;
-on top of that the last 40 plays, the last 12 record artists and the album of the
-track that just finished are excluded. A pick lands in the queue immediately, so
-it is in the next pick's set before it has aired.
+on top of that the last 40 plays, the last 12 record artists and the albums of the
+last 20 plays are excluded. A pick lands in the queue immediately, so it is in the
+next pick's set before it has aired.
 
 The windows only ever relax when the guards leave nothing to play; the on-air and
 queued exclusions never do.
@@ -17,6 +17,7 @@ from .. import mixer, navidrome, queue
 
 TRACK_WINDOW = 40
 ARTIST_WINDOW = 12
+ALBUM_WINDOW = 20
 
 
 @dataclass(frozen=True)
@@ -44,14 +45,14 @@ def live_queued(station) -> list[str]:
 
 
 def guards(lib, station, *, track_window: int = TRACK_WINDOW,
-           artist_window: int = ARTIST_WINDOW, albums: bool = True,
+           artist_window: int = ARTIST_WINDOW, album_window: int = ALBUM_WINDOW,
            history: list | None = None, queued: list | None = None) -> Guards:
     """Build the exclusion set from the live queue and the play ledger.
 
     ``history`` and ``queued`` override the live state for a simulation: the
     autoregressive test appends each pick to a synthetic history.
     """
-    span = max(track_window, artist_window, 1)
+    span = max(track_window, artist_window, album_window, 1)
     plays = list(history)[-span:] if history is not None else queue.recent(station, span)
     queued = live_queued(station) if queued is None else [str(q) for q in queued]
     recent = plays[-track_window:] if track_window else []
@@ -67,11 +68,10 @@ def guards(lib, station, *, track_window: int = TRACK_WINDOW,
     blocked_artists = {navidrome.name_key(name) for name in names.values() if name}
 
     blocked_albums: set[str] = set()
-    if albums:
-        if plays:
-            blocked_albums.add(lib.album_of(str(plays[-1].get("id") or "")))
-        if queued:
-            blocked_albums.add(lib.album_of(queued[0]))
-        blocked_albums.discard("")
+    if album_window:
+        album_ids = [str(entry.get("id") or "") for entry in plays[-album_window:]]
+        album_ids += [str(track_id) for track_id in queued]
+        albums = lib.albums_by_ids(album_ids) if album_ids else {}
+        blocked_albums = {album for album in albums.values() if album}
     return Guards(frozenset(blocked_ids), frozenset(blocked_artists),
                   frozenset(blocked_albums))

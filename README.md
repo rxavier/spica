@@ -34,7 +34,7 @@ to costs a decode, not an encode; with two stations on air the process sits at r
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
   On top of that, every pick removes what is on air, everything queued, the last 40
-  plays, the last 12 record artists and the album that just finished.
+  plays, the last 12 record artists and the last 20 albums.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
@@ -101,7 +101,9 @@ A station is a set of rules, not a playlist:
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
-guard.
+guard. The sample's seats are thinned to one track per artist and album first, then
+topped back up from the best remaining scores, so a single record cannot occupy the
+whole pool.
 
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
@@ -126,7 +128,7 @@ uses equal-population deciles of the station's own known years, not calendar
 decades.
 
 Nothing is removed and no seats are reserved. The hard guards (last 40 tracks, last 12
-artists, album adjacency) stay, and a candidate with a high enough score can still win.
+artists, last 20 albums) stay, and a candidate with a high enough score can still win.
 The defaults are off; the simulator has `--penalize-genre`, `--penalize-year` and
 `--penalize-artist`, and reports the chosen score against the best raw score so the
 cost is measurable before a station turns one on.
