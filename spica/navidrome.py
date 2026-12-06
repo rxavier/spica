@@ -26,6 +26,10 @@ from .queries import enrichment as enrich_queries
 from .queries import index as index_queries
 from .queries import labels as label_queries
 
+# A rebuild that lost albums is retried after this long instead of on the next
+# check, so one transient failure does not rebuild the library every 15 minutes.
+INDEX_RETRY_S = 3600
+
 
 @dataclass
 class Track:
@@ -268,9 +272,13 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         index_queries.set_meta(conn, "digest", digest)
         if scan_mark:
             # Advance the mark even when an album failed: the partial projection is
-            # not pruned, and retrying every check would rebuild forever over one
-            # unreadable album. The next Navidrome scan or a manual rebuild retries.
+            # not pruned and a retry is scheduled below, so one unreadable album does
+            # not rebuild the library on every check.
             index_queries.set_meta(conn, "last_scan", scan_mark)
+        index_queries.set_meta(conn, "scan_failed", "1" if failed else "")
+        index_queries.set_meta(
+            conn, "scan_retry_after",
+            str(int(time.time()) + INDEX_RETRY_S) if failed else "")
 
     by_source = Counter(row[2] for row in labels)
     log(

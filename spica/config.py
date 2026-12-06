@@ -54,6 +54,8 @@ ANALYSIS_SLICE = int(os.environ.get("SPICA_ANALYSIS_SLICE", "200"))
 # Release-year units per job slice. One album is one unit, so a slice unlocks
 # enough years for the first analysis slices to start while the rest are fetched.
 YEARS_SLICE = int(os.environ.get("SPICA_YEARS_SLICE", "200"))
+# MusicBrainz lookups per job slice: one artist or one release group is one unit.
+MB_SLICE = int(os.environ.get("SPICA_MB_SLICE", "200"))
 # Processes for one analysis job. Each loads the ranker (~7 MB); the extractor
 # itself is one short-lived process per track.
 ANALYSIS_WORKERS = int(os.environ.get("SPICA_ANALYSIS_WORKERS", "0")) or min(2, os.cpu_count() or 1)

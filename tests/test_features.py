@@ -214,6 +214,12 @@ def test_prune_keeps_a_backup_before_a_batch_delete(store, tmp_path, monkeypatch
         assert copy.execute("select count(*) from track_features").fetchone()[0] == 10
 
 
+def test_a_routine_prune_does_not_copy_the_store(store, tmp_path):
+    index = _ten_with_one_gone(store, tmp_path)
+    assert features.prune(index, store) == 1
+    assert not (tmp_path / "analysis.db.bak").exists()
+
+
 def test_a_failed_backup_skips_the_prune(store, tmp_path, monkeypatch):
     monkeypatch.setattr(features, "PRUNE_BACKUP_MIN", 1)
     index = _ten_with_one_gone(store, tmp_path)

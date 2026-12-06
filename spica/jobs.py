@@ -36,7 +36,7 @@ KINDS = tuple(KIND_LABELS)
 
 # Kinds that can run out of a slice with work left: the worker requeues them for
 # the rest rather than treating the slice as the whole backlog.
-SLICED = frozenset({"analysis", "years"})
+SLICED = frozenset({"analysis", "years", "musicbrainz"})
 if not SLICED <= set(KINDS):
     raise RuntimeError(f"sliced kinds are not job kinds: {sorted(SLICED - set(KINDS))}")
 
@@ -128,10 +128,17 @@ def _note(row: dict) -> str:
         if isinstance(data, dict) and data:
             parts = []
             for key, value in data.items():
-                if key == "pools" and isinstance(value, dict):
-                    parts.append(", ".join(f"{k} {v:,}" for k, v in value.items()) + " in pools")
+                if key == "pools":
+                    if isinstance(value, dict) and value:
+                        parts.append(", ".join(f"{k} {v:,}" for k, v in value.items())
+                                     + " in pools")
+                elif isinstance(value, bool):
+                    if value:
+                        parts.append(_WORDS.get(key, key.replace("_", " ")))
                 elif isinstance(value, int):
-                    parts.append(f"{value:,} {_WORDS.get(key, key.replace('_', ' '))}")
+                    # Zero pruned/failed is the quiet case; do not spell it out.
+                    if value or key not in ("pruned", "failed"):
+                        parts.append(f"{value:,} {_WORDS.get(key, key.replace('_', ' '))}")
                 else:
                     parts.append(f"{key.replace('_', ' ')} {value}")
             return " · ".join(parts)

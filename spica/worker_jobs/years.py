@@ -78,6 +78,6 @@ def run_years(conn, job_id: int, log=print) -> dict:
         # Only now is it safe to build the embeddings that the old year touched.
         jobs.create(conn, "reembed")
     return {"units": len(batch), "filled": filled_units, "tracks": filled_tracks,
-            "failed": failures, "remaining": total - len(batch)}
+            "failed": failures, "remaining": len(year_lib.units(conn))}
 
 

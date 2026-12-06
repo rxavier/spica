@@ -81,13 +81,63 @@ def _infer_from_artist(conn) -> int:
     return filled
 
 
+def _fill_artist(conn, row, albums) -> tuple[bool, bool]:
+    """Ask MusicBrainz for one artist. Returns (answered, had genres)."""
+    artist = row["artist"]
+    # Navidrome already knows which artist this is; the name search is what failed
+    # on the hyphenated spellings and shared names. Ask by id when it is cached.
+    info = enrich.mb_artist_genres(artist, albums.get(artist, []),
+                                   mbid=enrich.cached_mbid(conn, artist))
+    if info is None:
+        return False, False
+    # Written whether or not there were genres: an empty answer is a result, and
+    # leaving no trace would make this job re-ask the same names indefinitely.
+    with conn:
+        enrich_queries.remember_mb_genres(
+            conn, genre_lib.fold(artist), info.get("mbid") or "",
+            json.dumps(info.get("genres") or []), int(time.time()))
+    return True, bool(info.get("genres"))
+
+
+def _fill_release(conn, release_id: str, track_ids, fresh) -> tuple[bool, list[str]]:
+    """Apply or fetch one release group's genres. Returns (answered, labels)."""
+    cached = enrich_queries.cached_release_genres(conn, release_id)
+    if cached is not None and release_id in fresh:
+        # A cached answer is re-applied, not just skipped: a rebuild must not leave
+        # the tracks untagged while the cache says the question is settled.
+        labels = _canonical_labels(cached)
+        if labels:
+            with conn:
+                label_queries.insert(
+                    conn,
+                    [(track_id, label) for track_id in track_ids for label in labels],
+                    "release-group")
+        return True, labels
+
+    entries = enrich.mb_release_genres(release_id)
+    if entries is None:
+        return False, []
+    labels = _canonical_labels(entries)
+    with conn:
+        enrich_queries.remember_release_genres(
+            conn, release_id, json.dumps(entries), int(time.time()))
+        if labels:
+            label_queries.insert(
+                conn,
+                [(track_id, label) for track_id in track_ids for label in labels],
+                "release-group")
+    return True, labels
+
+
 def run_musicbrainz(conn, job_id: int, log=print) -> dict:
     """Cache MusicBrainz genres per artist, then per release group, then infer.
 
     The artist is the first source but not the only one: a niche act can have no
     artist genres and still have them on the release group. Whatever is left is
-    copied from the artist's own tagged tracks, and only then does the console have
-    to be asked.
+    copied from the artist's own tagged tracks, once the provider pass is done.
+
+    One slice per job: an artist or a release is a unit, so the first analysis
+    slices can run between the MusicBrainz slices instead of waiting hours.
     """
     todo = _artists_without_mb_genres(conn)
     # Album titles are how a shared name gets settled: the right artist owns them.
@@ -103,85 +153,45 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
             by_release.setdefault(release_id, []).append(row["id"])
     cutoff = int(time.time()) - config.MB_GENRES_TTL_S
     fresh = enrich_queries.fresh_release_genre_ids(conn, cutoff)
-    releases = sorted(by_release)
 
-    total = len(todo) + len(releases)
-    jobs.progress(conn, job_id, 0, total)
-    found = 0
-    artist_failures = 0
-    for i, row in enumerate(todo, 1):
-        artist = row["artist"]
-        # Navidrome already knows which artist this is; the name search is what failed on
-        # the hyphenated spellings and the shared names. Ask by id when it is cached.
-        info = enrich.mb_artist_genres(artist, albums.get(artist, []),
-                                       mbid=enrich.cached_mbid(conn, artist))
-        if info is not None:
-            # Written whether or not there were genres: an empty answer is a result, and
-            # leaving no trace would make this job re-ask the same names indefinitely.
-            with conn:
-                enrich_queries.remember_mb_genres(
-                    conn,
-                    genre_lib.fold(artist),
-                    info.get("mbid") or "",
-                    json.dumps(info.get("genres") or []),
-                    int(time.time()),
-                )
-            if info.get("genres"):
+    work: list[tuple[str, object]] = [("artist", row) for row in todo]
+    work += [("release", release_id) for release_id in sorted(by_release)]
+    batch = work[:max(1, config.MB_SLICE)]
+    jobs.progress(conn, job_id, 0, len(batch))
+
+    found = release_found = release_tracks = 0
+    artists_done = releases_done = failures = 0
+    for i, (kind, unit) in enumerate(batch, 1):
+        if kind == "artist":
+            artists_done += 1
+            answered, had_genres = _fill_artist(conn, unit, albums)
+            if not answered:
+                failures += 1
+            elif had_genres:
                 found += 1
         else:
-            artist_failures += 1
-        jobs.progress(conn, job_id, i, total)
-        if i % 20 == 0 or i == total:
-            log(f"musicbrainz {i}/{total} ({found} with genres)")
-
-    release_found = release_tracks = failures = 0
-    for i, release_id in enumerate(releases, 1):
-        cached = enrich_queries.cached_release_genres(conn, release_id)
-        if cached is not None and release_id in fresh:
-            # A cached answer is re-applied, not just skipped: a rebuild must not
-            # leave the tracks untagged while the cache says the question is settled.
-            labels = _canonical_labels(cached)
-            if labels:
-                with conn:
-                    label_queries.insert(
-                        conn,
-                        [(track_id, label) for track_id in by_release[release_id]
-                         for label in labels],
-                        "release-group",
-                    )
-        else:
-            entries = enrich.mb_release_genres(release_id)
-            labels = []
-            if entries is None:
+            releases_done += 1
+            answered, labels = _fill_release(conn, unit, by_release[unit], fresh)
+            if not answered:
                 failures += 1
-            else:
-                labels = _canonical_labels(entries)
-                with conn:
-                    enrich_queries.remember_release_genres(
-                        conn, release_id, json.dumps(entries), int(time.time()))
-                    if labels:
-                        label_queries.insert(
-                            conn,
-                            [(track_id, label) for track_id in by_release[release_id]
-                             for label in labels],
-                            "release-group",
-                        )
-        if labels:
-            release_found += 1
-            release_tracks += len(by_release.get(release_id) or [])
-        jobs.progress(conn, job_id, len(todo) + i, total)
-        if i % 10 == 0 or i == len(releases):
-            log(f"musicbrainz releases {i}/{len(releases)} "
-                f"({release_found} with genres)")
+            if labels:
+                release_found += 1
+                release_tracks += len(by_release.get(unit) or ())
+        jobs.progress(conn, job_id, i, len(batch))
+        if i % 20 == 0 or i == len(batch):
+            log(f"musicbrainz {i}/{len(batch)} units ({found} artists, "
+                f"{release_found} releases with genres)")
 
-    if artist_failures or failures:
-        raise RuntimeError(
-            f"musicbrainz: {artist_failures} artist(s) and {failures} release(s) failed")
-    inferred = _infer_from_artist(conn)
-    if inferred:
-        log(f"musicbrainz inferred {inferred} track(s) from their artist")
-    return {"artists": len(todo), "found": found, "releases": len(releases),
+    if failures:
+        # Successful units are cached, so the hourly retry asks only the failures.
+        raise RuntimeError(f"musicbrainz: {failures} lookup(s) failed")
+
+    remaining = len(work) - len(batch)
+    inferred = 0
+    if not remaining:
+        inferred = _infer_from_artist(conn)
+        if inferred:
+            log(f"musicbrainz inferred {inferred} track(s) from their artist")
+    return {"artists": artists_done, "found": found, "releases": releases_done,
             "release_found": release_found, "tracks_from_release": release_tracks,
-            "inferred": inferred, "failed": failures}
-
-
+            "inferred": inferred, "failed": failures, "remaining": remaining}

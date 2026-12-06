@@ -334,6 +334,7 @@ rack.
 | `SPICA_MB_GENRES_DAYS` | `30` | how long a cached genre answer (including a miss) is trusted |
 | `SPICA_MB_YEARS_DAYS` | `30` | how long a cached year answer (including a miss) is trusted |
 | `SPICA_YEARS_SLICE` | `200` | release units per years job slice |
+| `SPICA_MB_SLICE` | `200` | artists/releases per MusicBrainz job slice |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
 | `SPICA_ANALYSIS_SLICE` | `200` | tracks per analysis job |

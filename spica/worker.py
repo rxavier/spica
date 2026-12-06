@@ -13,6 +13,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 import time
+from pathlib import Path
 
 from . import bootstrap
 from . import config, features, jobs, navidrome, subsonic
@@ -68,6 +69,13 @@ def _analysis_due(conn) -> bool:
     nothing is pending for it."""
     global _ANALYSIS_UNAVAILABLE
 
+    if config.EXTRACTOR_BINARY and not Path(config.EXTRACTOR_BINARY).is_file():
+        if not _ANALYSIS_UNAVAILABLE:
+            print(f"analysis: SPICA_EXTRACTOR points to {config.EXTRACTOR_BINARY}, "
+                  "which does not exist", flush=True)
+            _ANALYSIS_UNAVAILABLE = True
+        return False
+
     from spica_analyzer import extractor as extractor_module
 
     if not extractor_module.available(override=config.EXTRACTOR_BINARY,
@@ -99,8 +107,8 @@ def stale_reason(conn) -> str:
 
     The scan mark is the primary check: any completed Navidrome scan changes it, so
     a replacement or a metadata edit is noticed even when the track count does not
-    move. A partial paging still advances the mark (otherwise one unreadable album
-    would rebuild every check forever); the refresh skips its destructive steps.
+    move. A partial paging advances the mark and sets a retry window, so one
+    unreadable album does not rebuild the library on every check.
     """
     # Raises when Navidrome is unreachable; the loop logs it and retries on the next
     # tick. That is distinct from the index being current.
@@ -111,6 +119,11 @@ def stale_reason(conn) -> str:
     indexed_scan = index_queries.meta(conn, "last_scan")
     if last_scan and last_scan != indexed_scan:
         return f"Navidrome scanned at {last_scan}"
+    if index_queries.meta(conn, "scan_failed"):
+        retry_after = int(index_queries.meta(conn, "scan_retry_after") or 0)
+        if retry_after > time.time():
+            return ""
+        return "retrying the albums that failed"
     have = track_queries.library_size(conn)
     theirs = int(status.get("count") or 0)
     if theirs and theirs != have:

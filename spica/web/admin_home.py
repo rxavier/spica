@@ -101,16 +101,17 @@ async def admin_rebuild(request: Request):
         return indexed, counts, pruned
 
     indexed, counts, pruned = await asyncio.to_thread(_run)
-    message = (
-        f"Index: {indexed.tracks} tracks. Station rotations: "
-        + ", ".join(f"{k} {v}" for k, v in counts.items())
-        + "."
-    )
+    message = f"Index: {indexed.tracks} tracks."
+    if counts:
+        message += " Station rotations: " + ", ".join(
+            f"{k} {v}" for k, v in counts.items()) + "."
     if indexed.failed:
         message += f" {indexed.failed} album(s) failed — analysis and rotation kept."
     elif not indexed.changed:
         message += " No library changes — analysis and rotation kept."
-    elif pruned:
+    elif not counts:
+        message += " Rotation kept."
+    if pruned:
         message += f" Pruned {pruned} analysis row(s)."
     return templates.TemplateResponse(
         request,

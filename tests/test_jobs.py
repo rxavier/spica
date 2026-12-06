@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -116,17 +117,16 @@ def test_refresh_leaves_the_store_and_rotations_alone_when_nothing_changed(monke
 def test_stale_reason_uses_the_navidrome_scan_mark(monkeypatch):
     from spica import worker
 
+    meta = {"last_scan": "2026-12-05T00:00:00Z"}
     monkeypatch.setattr(worker.track_queries, "library_size", lambda conn: 10)
     monkeypatch.setattr(worker.subsonic, "scan_status", lambda: {
         "scanning": False, "count": 10, "lastScan": "2026-12-06T05:12:54Z"})
     monkeypatch.setattr(
         worker.index_queries, "meta",
-        lambda conn, key, default="": "2026-12-05T00:00:00Z")
+        lambda conn, key, default="": meta.get(key, default))
     assert "scanned" in worker.stale_reason(None)
 
-    monkeypatch.setattr(
-        worker.index_queries, "meta",
-        lambda conn, key, default="": "2026-12-06T05:12:54Z")
+    meta["last_scan"] = "2026-12-06T05:12:54Z"
     assert worker.stale_reason(None) == ""
 
 
@@ -139,6 +139,34 @@ def test_stale_reason_falls_back_to_the_count(monkeypatch):
         worker.index_queries, "meta", lambda conn, key, default="": "")
     monkeypatch.setattr(worker.track_queries, "library_size", lambda conn: 10)
     assert "12" in worker.stale_reason(None)
+
+
+def test_stale_reason_waits_out_a_failed_rebuild(monkeypatch):
+    import time
+
+    from spica import worker
+
+    meta = {"last_scan": "2026-12-06T05:12:54Z", "scan_failed": "1",
+            "scan_retry_after": str(int(time.time()) + 600)}
+    monkeypatch.setattr(worker.subsonic, "scan_status", lambda: {
+        "scanning": False, "count": 10, "lastScan": "2026-12-06T05:12:54Z"})
+    monkeypatch.setattr(worker.track_queries, "library_size", lambda conn: 10)
+    monkeypatch.setattr(
+        worker.index_queries, "meta",
+        lambda conn, key, default="": meta.get(key, default))
+    assert worker.stale_reason(None) == ""
+
+    meta["scan_retry_after"] = str(int(time.time()) - 1)
+    assert "failed" in worker.stale_reason(None)
+
+
+def test_a_noop_refresh_note_omits_the_empty_parts():
+    from spica import jobs
+
+    row = {"result": json.dumps({
+        "tracks": 5489, "pools": {}, "pruned": 0, "changed": False, "failed": 0,
+    })}
+    assert jobs._note(row) == "5,489 tracks"
 
 
 def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):

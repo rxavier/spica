@@ -295,7 +295,10 @@ def coverage_for(index_conn) -> dict | None:
 
 
 PRUNE_KEEP = 0.9
-PRUNE_BACKUP_MIN = 25
+# The backup is for a mass deletion, not a routine one. Copy the store only when
+# the batch would remove at least this many rows and this share of the store.
+PRUNE_BACKUP_MIN = 500
+PRUNE_BACKUP_SHARE = 0.01
 
 
 def prune(index_conn, conn, *, log=print) -> int:
@@ -308,9 +311,10 @@ def prune(index_conn, conn, *, log=print) -> int:
     Guarded against an index that is partial or names the same library differently:
     at least nine in ten stored ids must still be in the playable set. An unmounted
     volume, a scan that dropped albums or a re-import with new ids therefore leaves
-    the store alone. A prune that would delete ``PRUNE_BACKUP_MIN`` rows or more first
-    copies the store to ``analysis.db.bak`` beside it, so even a wrong delete is
-    recoverable; if that copy fails, nothing is deleted.
+    the store alone. A mass prune first copies the store to ``analysis.db.bak``
+    beside it (at least ``PRUNE_BACKUP_MIN`` rows and ``PRUNE_BACKUP_SHARE`` of the
+    store), so even a wrong delete is recoverable; if that copy fails, nothing is
+    deleted.
     """
     known = set(track_queries.playable_ids(index_conn))
     stored = feature_queries.stored_ids(conn)
@@ -319,7 +323,8 @@ def prune(index_conn, conn, *, log=print) -> int:
     if len(stored & known) < len(stored) * PRUNE_KEEP:
         return 0
     stale = stored - known
-    if len(stale) >= PRUNE_BACKUP_MIN and not _backup_store(conn, log=log):
+    threshold = max(PRUNE_BACKUP_MIN, int(len(stored) * PRUNE_BACKUP_SHARE))
+    if len(stale) >= threshold and not _backup_store(conn, log=log):
         return 0
     feature_queries.delete_tracks(conn, sorted(stale))
     return len(stale)

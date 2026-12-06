@@ -209,3 +209,12 @@ def test_the_extractor_is_only_available_where_one_can_be_obtained(monkeypatch):
     assert extractor.available(override="/nonexistent") is False
     assert extractor.available(override=__file__) is True
     assert extractor.available(bundled=__file__) is True
+
+
+def test_a_missing_override_reports_the_path(monkeypatch):
+    from spica import config
+    from spica.worker_jobs import analysis
+
+    monkeypatch.setattr(config, "EXTRACTOR_BINARY", "/does/not/exist/extractor")
+    with pytest.raises(extractor.ExtractorError, match="SPICA_EXTRACTOR"):
+        analysis.run_analysis(None, 1, log=lambda *a: None)

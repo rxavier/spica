@@ -42,6 +42,18 @@ def answer(artist, albums=None, mbid=None):
             "genres": [{"name": "Progressive Rock", "votes": 3}]}
 
 
+def test_a_musicbrainz_slice_leaves_the_rest_for_the_next_job(conn, monkeypatch):
+    monkeypatch.setattr(config, "MB_SLICE", 1)
+    monkeypatch.setattr(enrich, "mb_artist_genres", answer)
+
+    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+
+    assert result["artists"] == 1
+    assert result["remaining"] == 1
+    assert result["inferred"] == 0, "inference waits for the provider pass"
+    assert worker.missing_musicbrainz(conn) == 1
+
+
 def test_a_miss_is_cached_and_not_asked_again(conn, monkeypatch):
     asked: list[str] = []
 
