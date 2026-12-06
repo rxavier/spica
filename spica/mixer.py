@@ -77,6 +77,20 @@ def _pending_rids(station) -> list[str] | None:
     return [rid for rid in reply.split() if rid.isdigit()]
 
 
+def _initial_uri(metadata: str) -> str:
+    """The request's original URI, with Liquidsoap's escaping undone.
+
+    The gain annotation puts a quoted value inside the URI, and the metadata line
+    escapes it (`initial_uri="annotate:liq_amplify=\\"-10.9 dB\\":http://…"`).
+    Splitting on the first quote cuts the URI in half, which made every queued track
+    look like it had no library id.
+    """
+    match = re.search(r'initial_uri="((?:\\.|[^"\\])*)"', metadata)
+    if not match:
+        return ""
+    return re.sub(r"\\(.)", r"\1", match.group(1))
+
+
 def pending_uris(station) -> list[str] | None:
     """The URIs waiting in the station's queue, in the order they will play.
 
@@ -92,9 +106,9 @@ def pending_uris(station) -> list[str] | None:
             meta = command(f"request.metadata {rid}")
         except OSError:
             return None
-        match = re.search(r'initial_uri="([^"]+)"', meta)
-        if match:
-            out.append(match.group(1))
+        uri = _initial_uri(meta)
+        if uri:
+            out.append(uri)
     return out
 
 
