@@ -106,3 +106,22 @@ def test_top_candidates_is_argmax_or_top_k():
     got = [int(i) for i in rank.top_candidates(scores, top)]
     assert got[:3] == [0, 2, 3]
     assert len(got) == 3
+
+
+def test_transition_penalty_measures_the_last_tagged_track():
+    import numpy as np
+
+    from spica import tags as tag_store
+
+    def tag(energy, valence):
+        values = np.zeros(len(tag_store.TARGET), dtype=np.float32)
+        values[tag_store.TARGET["energy"]] = energy
+        values[tag_store.TARGET["valence"]] = valence
+        return values
+
+    rows = [{"id": "close"}, {"id": "far"}]
+    tag_map = {"last": tag(0.5, 0.5), "close": tag(0.55, 0.6), "far": tag(0.9, 0.1)}
+    penalty = penalties.transition_penalty(rows, tag_map, ["last"])
+
+    assert penalty[0] == 0.0, "inside the deadband"
+    assert penalty[1] == pytest.approx(8.0 * (0.4 - 0.15))

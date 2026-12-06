@@ -256,6 +256,13 @@ def targets(station_genres) -> list[list[str]]:
     return [_words(canonical(g)) for g in (station_genres or ()) if fold(g)]
 
 
+def dominant_labels(counts, total: int, *, min_count: int = 1,
+                    min_share: float = 0.0, limit: int = 3) -> list[str]:
+    """The labels worth copying: frequent enough by count and by share."""
+    return [label for label, count in counts.most_common(limit)
+            if count >= min_count and (not total or count >= total * min_share)]
+
+
 def covers(label: object, target_words: list[str]) -> bool:
     """True when the label is the target or refines it (contiguous word slice)."""
     if not target_words:

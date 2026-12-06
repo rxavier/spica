@@ -25,6 +25,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .. import tags as tag_store
 from ..queries import tracks as track_queries
 
 REPEAT_WINDOW = 40
@@ -39,6 +40,12 @@ WEIGHTS = {
 }
 
 BUCKETS = 10
+
+# The transition penalty is one axis of energy/valence jump away from the last
+# aired track. Kept here with the other score modifiers so pick_next is just the
+# pipeline.
+TRANSITION_WEIGHT = 8.0
+TRANSITION_DEADBAND = 0.15
 
 
 def effective_year(row) -> int:
@@ -141,5 +148,31 @@ def penalty_for_rows(rows, counts: dict[str, Counter], buckets: EraBuckets,
     return penalty
 
 
+def transition_penalty(rows, tag_map, recent_ids, *, weight: float = TRANSITION_WEIGHT,
+                       deadband: float = TRANSITION_DEADBAND) -> np.ndarray:
+    """One additive logit penalty per row for a jump from the last aired track."""
+    penalty = np.zeros(len(rows), dtype=np.float64)
+    if not tag_map:
+        return penalty
+    recent = None
+    for track_id in reversed(list(recent_ids)):
+        if track_id in tag_map:
+            recent = tag_map[track_id]
+            break
+    if recent is None:
+        return penalty
+    energy = tag_store.TARGET["energy"]
+    valence = tag_store.TARGET["valence"]
+    for i, row in enumerate(rows):
+        tags = tag_map.get(row["id"])
+        if tags is None:
+            continue
+        jump = max(abs(float(tags[energy]) - float(recent[energy])),
+                   abs(float(tags[valence]) - float(recent[valence])))
+        penalty[i] = weight * max(0.0, jump - deadband)
+    return penalty
+
+
 __all__ = ["REPEAT_WINDOW", "WEIGHTS", "EraBuckets", "effective_year",
-           "era_buckets", "enabled", "recent_counts", "penalty_for_rows"]
+           "era_buckets", "enabled", "recent_counts", "penalty_for_rows",
+           "transition_penalty"]

@@ -12,17 +12,18 @@ must not be used for decisions; ``instrumentalness`` is the good instrumental si
 
 from __future__ import annotations
 
-import hashlib
 import json
-import os
-import shutil
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 
+from .checkpoint import (
+    fetch as _fetch,
+    gelu,
+    load_safetensors,
+    model_id as _model_id,
+)
 from .queries import tags as tag_queries
-from .ranker import _gelu, load_safetensors
 
 BASE = "https://huggingface.co/rxavier/spica-tagger/resolve/main/"
 FILES = ("config.json", "model.safetensors")
@@ -33,37 +34,11 @@ UNIT_TARGETS = frozenset(TARGETS) - {"tempo", "loudness"}
 
 def fetch(directory: str | Path, log=print) -> Path:
     """Download the published tagger into ``directory`` on first use."""
-    directory = Path(directory)
-    directory.mkdir(parents=True, exist_ok=True)
-    for name in FILES:
-        target = directory / name
-        if target.exists():
-            continue
-        log(f"tagger: downloading {name}")
-        part = target.with_name(target.name + ".part")
-        with urllib.request.urlopen(BASE + name, timeout=120) as source, \
-                open(part, "wb") as sink:
-            shutil.copyfileobj(source, sink)
-        os.replace(part, target)
-    return directory
-
-
-_MODEL_IDS: dict[tuple[str, tuple], str] = {}
+    return _fetch(directory, base=BASE, files=FILES, timeout=120, log=log)
 
 
 def model_id(directory: str | Path) -> str:
-    directory = Path(directory)
-    files = [directory / name for name in FILES]
-    key = (str(directory), tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in files))
-    cached = _MODEL_IDS.get(key)
-    if cached is not None:
-        return cached
-    digest = hashlib.sha256()
-    for path in files:
-        digest.update(path.read_bytes())
-    value = digest.hexdigest()[:16]
-    _MODEL_IDS[key] = value
-    return value
+    return _model_id(directory, FILES)
 
 
 class Tagger:
@@ -117,8 +92,8 @@ class Tagger:
         """Selected 377 low-level values (n, 377) -> (n, 9) tags."""
         x = np.atleast_2d(np.asarray(features, dtype=np.float32))
         x = np.clip((x - self.mean) / self.std, -self.clip, self.clip)
-        h = _gelu(self._linear(x, "0"))
-        h = _gelu(self._linear(h, "3"))
+        h = gelu(self._linear(x, "0"))
+        h = gelu(self._linear(h, "3"))
         y = self._linear(h, "6") * self.target_std + self.target_mean
         for i, name in enumerate(self.targets):
             if name in UNIT_TARGETS:

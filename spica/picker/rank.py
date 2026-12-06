@@ -32,8 +32,6 @@ from . import memory, penalties
 from .schemas import Pick
 
 CONTEXT = 6
-TRANSITION_WEIGHT = 8.0
-TRANSITION_DEADBAND = 0.15
 LADDER = (
     (memory.TRACK_WINDOW, memory.ARTIST_WINDOW, True),
     (1, memory.ARTIST_WINDOW, True),
@@ -226,21 +224,7 @@ def pick_next(lib, station: config.Station, *,
             lib, recent_ids[-penalties.REPEAT_WINDOW:], buckets)
         scores = scores - penalties.penalty_for_rows(analysed, counts, buckets, axes)
     if station.penalize_transition and tag_map:
-        recent = None
-        for track_id in reversed(recent_ids):
-            if track_id in tag_map:
-                recent = tag_map[track_id]
-                break
-        if recent is not None:
-            energy = tag_store.TARGET["energy"]
-            valence = tag_store.TARGET["valence"]
-            for i, candidate in enumerate(analysed):
-                tags = tag_map.get(candidate["id"])
-                if tags is None:
-                    continue
-                jump = max(abs(float(tags[energy]) - float(recent[energy])),
-                           abs(float(tags[valence]) - float(recent[valence])))
-                scores[i] -= TRANSITION_WEIGHT * max(0.0, jump - TRANSITION_DEADBAND)
+        scores -= penalties.transition_penalty(analysed, tag_map, recent_ids)
 
     pool = top_candidates(scores, station, rows=analysed)
     index = _draw(scores, pool, station, rng)

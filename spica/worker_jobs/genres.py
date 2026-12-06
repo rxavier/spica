@@ -72,9 +72,8 @@ def _infer_from_artist(conn) -> int:
         counter = counts.get(artist)
         if not counter:
             continue
-        total = totals[artist]
-        labels = [label for label, count in counter.most_common(3)
-                  if count >= 2 and count >= total * 0.25]
+        labels = genre_lib.dominant_labels(
+            counter, totals[artist], min_count=2, min_share=0.25, limit=3)
         if not labels:
             continue
         pairs.extend((row["id"], label) for label in labels)

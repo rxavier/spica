@@ -107,11 +107,9 @@ def _inherited_labels(
                 continue
             if total / totals[key] < GENRE_FILL_MIN_COVERAGE:
                 continue  # too thinly tagged at this level to characterise it
-            picks = [
-                label
-                for label, hits in freq[key].most_common(GENRE_FILL_MAX)
-                if hits / total >= GENRE_FILL_MIN_SHARE
-            ]
+            picks = genre_lib.dominant_labels(
+                freq[key], total, min_share=GENRE_FILL_MIN_SHARE,
+                limit=GENRE_FILL_MAX)
             if picks:
                 out.extend((tid, label, source) for label in picks)
                 break
