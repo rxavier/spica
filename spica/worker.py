@@ -19,6 +19,7 @@ from . import config, features, jobs, navidrome, subsonic
 from . import tags as tag_store
 from . import years as year_lib
 from .queries import jobs as job_queries
+from .queries import tags as tag_queries
 from .queries import tracks as track_queries
 from .worker_jobs import (
     _artists_without_mb_genres,
@@ -70,7 +71,7 @@ def _analysis_due(conn) -> bool:
         try:
             pending = year_lib.pending_track_ids(conn)
             return (len(features.todo(conn, store, skip=pending))
-                    + tag_store.pending(store, tag_store.VERSION))
+                    + tag_queries.pending(store, tag_store.VERSION))
         finally:
             store.close()
 

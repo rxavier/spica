@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from . import air
 from . import bootstrap
-from . import config, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, web
+from . import config, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, subsonic, web
 from . import enrich as enrich_mod
 from . import genres as genre_lib
 from . import jobs
@@ -75,21 +75,22 @@ async def loop() -> None:
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n,
                                    "why": presence_now["reason"]}
                     continue
-                # Keep exactly one track waiting: the queue holds what is on air
-                # too, so 1 means "playing, nothing after it". Picking further
-                # ahead makes the reason describe a track that played minutes ago.
-                ahead = await asyncio.to_thread(mixer.pending, st)
-                if ahead is None:
+                # One queue read gives both the wait count and the picker's
+                # exclusions; asking twice was a second telnet round-trip per pick.
+                waiting = await asyncio.to_thread(mixer.pending_uris, st)
+                if waiting is None:
                     # No control connection: fall back to a cooldown so a broken
                     # telnet can never stack picks again.
                     if time.time() - LAST.get(st.id, {}).get("pushed", 0.0) < config.PICK_COOLDOWN:
                         continue
-                elif ahead >= config.KEEP_AHEAD:
+                elif len(waiting) >= config.KEEP_AHEAD:
                     # One waiting means one waiting: `>=` keeps the loop from
                     # stocking a second pick while the first is still queued.
                     continue
+                queued = [track_id for uri in waiting
+                          if (track_id := subsonic.song_id(uri))]
                 p = await asyncio.to_thread(
-                    picker.pick_next, store.library(), st
+                    picker.pick_next, store.library(), st, queued=queued
                 )
                 if p is None:
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n, "why": "pick failed — playlist continues"}

@@ -157,14 +157,6 @@ def find_md5(conn, md5: str, version: str = FEATURE_VERSION) -> Feature | None:
     return _feature(row) if row else None
 
 
-def ids(conn, version: str = FEATURE_VERSION) -> set[str]:
-    return feature_queries.feature_ids(conn, version)
-
-
-def rows(conn, version: str = FEATURE_VERSION) -> list:
-    return feature_queries.feature_rows(conn, version)
-
-
 def todo(index_conn, conn, *, limit: int | None = None,
          version: str = FEATURE_VERSION, skip=None) -> list:
     """Playable tracks with no current features, newest first.
@@ -202,11 +194,6 @@ def select_values(conn, lowlevel: np.ndarray, names: list[str]) -> np.ndarray:
         return np.array([lowlevel[where[name]] for name in names], dtype=np.float32)
     except KeyError as exc:
         raise FeatureError(f"the store has no descriptor {exc}") from None
-
-
-def replay_gains(conn) -> dict[str, float | None]:
-    """Replay gain per track, for the pool writer; one read, not one per row."""
-    return feature_queries.replay_gains(conn)
 
 
 def save_embedding(conn, track_id: str, vector: np.ndarray, model: str,
@@ -267,10 +254,6 @@ def coverage(index_conn, conn) -> dict:
     playable = set(track_queries.playable_ids(index_conn))
     known = playable & feature_queries.feature_ids(conn, FEATURE_VERSION)
     return db.coverage(len(known), len(playable))
-
-
-def embedding_ids(conn, model: str) -> set[str]:
-    return feature_queries.embedding_ids(conn, model)
 
 
 def embedding_coverage(index_conn, conn, model: str) -> dict:

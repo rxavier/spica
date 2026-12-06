@@ -8,6 +8,7 @@ list, and the first placement is seeded with the artists and album that just air
 from __future__ import annotations
 
 from spica import config, navidrome, pool, queue, subsonic
+from spica.queries import features as feature_queries
 from tests.factories import insert_track, insert_tracks
 
 
@@ -93,8 +94,8 @@ def test_the_feature_store_is_read_once_for_all_stations(tmp_path, monkeypatch, 
     other = config.Station(id="other", name="Other")
 
     calls: list[int] = []
-    real = features.replay_gains
-    monkeypatch.setattr(features, "replay_gains",
+    real = feature_queries.replay_gains
+    monkeypatch.setattr(feature_queries, "replay_gains",
                         lambda c: calls.append(1) or real(c))
 
     pool.write_pools(conn, [station, other], log=lambda *args, **kwargs: None)

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from spica import features
+from spica.queries import tags as tag_queries
 from spica_analyzer import audio, extractor
 from spica_analyzer import pipeline
 
@@ -114,7 +115,7 @@ def test_analyze_saves_features_and_embedding(store, tmp_path, monkeypatch):
     stored = features.get(store, "t1")
     assert stored is not None and np.array_equal(stored.lowlevel, feature.lowlevel)
     from spica import tags
-    assert np.allclose(tags.for_track(store, "t1"), 0.5)
+    assert np.allclose(tag_queries.for_track(store, "t1", tags.VERSION), 0.5)
     embeddings = features.embeddings(store, "model-1")
     assert embeddings.ids == ("t1",)
     assert embeddings.vectors.shape == (1, 256)

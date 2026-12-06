@@ -22,6 +22,8 @@ import time
 from . import config, features, gain, mixer, navidrome, queue, rules, subsonic
 from . import tags as tag_store
 from .atomic import atomic_write
+from .queries import features as feature_queries
+from .queries import tags as tag_queries
 from .queries import tracks as track_queries
 
 ARTIST_WINDOW = 12
@@ -221,9 +223,9 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
     tag_map: dict = {}
     try:
         if store is not None:
-            gains = features.replay_gains(store)
+            gains = feature_queries.replay_gains(store)
             if any(st.exclude_instrumental for st in stations):
-                tag_map = tag_store.by_track(store)
+                tag_map = tag_queries.by_track(store, tag_store.VERSION)
     finally:
         if store is not None:
             store.close()

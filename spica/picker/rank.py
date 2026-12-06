@@ -40,8 +40,13 @@ LADDER = (
 )
 
 
-def candidates(lib, station, *, log=None, history=None, queued=None):
+def candidates(lib, station, *, log=None, recent=None, history=None,
+               queued=None):
     """E minus X, relaxing the windows only when they leave nothing."""
+    if recent is None:
+        recent = memory.read_recent(
+            station, span=max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT),
+            history=history, queued=queued)
     rows = lib.station_rows(station)
     if not rows:
         # A station whose rules match nothing is on air with the whole library,
@@ -53,7 +58,7 @@ def candidates(lib, station, *, log=None, history=None, queued=None):
     for track_window, artist_window, albums in LADDER:
         blocked = memory.guards(lib, station, track_window=track_window,
                                 artist_window=artist_window, albums=albums,
-                                history=history, queued=queued)
+                                recent=recent)
         out = [row for row in rows if blocked.allows(row)]
         if out:
             return out
@@ -69,7 +74,7 @@ def _is_pick(entry) -> bool:
     return str(entry.get("source") or "") in ("", "dj")
 
 
-def _context(lib, station, embeddings, history=None, queued=None):
+def _context(lib, station, embeddings, history=None, queued=None, recent=None):
     """The last six picker picks (and what is on air now), oldest first.
 
     The pool rotation is not the model's context: a station that ran unheard for an
@@ -82,13 +87,16 @@ def _context(lib, station, embeddings, history=None, queued=None):
     """
     if embeddings is None:
         return []
-    plays = (queue.recent(station, memory.TRACK_WINDOW)
-             if history is None else list(history))
+    if recent is None:
+        plays = (queue.recent(station, memory.TRACK_WINDOW)
+                 if history is None else list(history))
+        recent = memory.Recent(tuple(plays), tuple(queued or ()))
+    plays = list(recent.plays)
     picked = [entry for entry in plays if _is_pick(entry)]
     if plays and not _is_pick(plays[-1]):
         picked.append(plays[-1])
     ids = [str(entry.get("id") or "") for entry in picked]
-    ids += [str(track_id) for track_id in (queued or [])]
+    ids += list(recent.queued)
     vectors = []
     for track_id in ids[-CONTEXT:]:
         if track_id and track_id in embeddings:
@@ -165,10 +173,9 @@ def pick_next(lib, station: config.Station, *,
     calls leave them None and read the station's own state.
     """
     rng = rng or random.Random()
-    queued = memory.live_queued(station) if queued is None else list(queued)
     span = max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT)
-    plays = list(history) if history is not None else queue.recent(station, span)
-    rows = candidates(lib, station, history=plays, queued=queued)
+    recent = memory.read_recent(station, span=span, history=history, queued=queued)
+    rows = candidates(lib, station, recent=recent)
     if not rows:
         return None
 
@@ -186,7 +193,7 @@ def pick_next(lib, station: config.Station, *,
 
     embeddings = lib.caches.embeddings()
     ranker = lib.caches.ranker()
-    context = _context(lib, station, embeddings, history=plays, queued=queued)
+    context = _context(lib, station, embeddings, recent=recent)
 
     analysed = []
     if embeddings is not None:
@@ -216,8 +223,7 @@ def pick_next(lib, station: config.Station, *,
 
     ceiling = float(np.max(raw))
     scores = raw.copy()
-    recent_ids = [str(entry.get("id") or "") for entry in plays]
-    recent_ids += [str(track_id) for track_id in queued]
+    recent_ids = recent.ids
     if axes:
         buckets = lib.caches.era_buckets(station)
         counts = penalties.recent_counts(

@@ -20,6 +20,26 @@ ARTIST_WINDOW = 12
 
 
 @dataclass(frozen=True)
+class Recent:
+    """The play ledger slice and the queued picks, read once per pick."""
+
+    plays: tuple[dict, ...]
+    queued: tuple[str, ...]
+
+    @property
+    def ids(self) -> list[str]:
+        return [str(entry.get("id") or "") for entry in self.plays] + list(self.queued)
+
+
+def read_recent(station, *, span: int | None = None, history=None,
+                queued=None) -> Recent:
+    span = span or max(TRACK_WINDOW, ARTIST_WINDOW, 1)
+    plays = tuple(history if history is not None else queue.recent(station, span))
+    ahead = tuple(live_queued(station) if queued is None else [str(q) for q in queued])
+    return Recent(plays, ahead)
+
+
+@dataclass(frozen=True)
 class Guards:
     ids: frozenset[str]
     artists: frozenset[str]
@@ -45,15 +65,18 @@ def live_queued(station) -> list[str]:
 
 def guards(lib, station, *, track_window: int = TRACK_WINDOW,
            artist_window: int = ARTIST_WINDOW, albums: bool = True,
-           history: list | None = None, queued: list | None = None) -> Guards:
+           recent: Recent | None = None, history: list | None = None,
+           queued: list | None = None) -> Guards:
     """Build the exclusion set from the live queue and the play ledger.
 
-    ``history`` and ``queued`` override the live state for a simulation: the
-    autoregressive test appends each pick to a synthetic history.
+    ``recent`` is the one ledger slice the picker already read; ``history`` and
+    ``queued`` override the live state for a simulation.
     """
-    span = max(track_window, artist_window, 1)
-    plays = list(history)[-span:] if history is not None else queue.recent(station, span)
-    queued = live_queued(station) if queued is None else [str(q) for q in queued]
+    if recent is None:
+        recent = read_recent(station, span=max(track_window, artist_window, 1),
+                             history=history, queued=queued)
+    plays = list(recent.plays)
+    queued = list(recent.queued)
     recent = plays[-track_window:] if track_window else []
     blocked_ids = {str(entry.get("id")) for entry in recent if entry.get("id")}
     # The on-air track is the last play, whether or not the window includes it.

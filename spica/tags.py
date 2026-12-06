@@ -28,18 +28,6 @@ def save(conn, track_id: str, values: np.ndarray, version: str = VERSION) -> Non
                               int(time.time())))
 
 
-def for_track(conn, track_id: str, version: str = VERSION) -> np.ndarray | None:
-    return tag_queries.for_track(conn, track_id, version)
-
-
-def by_track(conn, version: str = VERSION) -> dict[str, np.ndarray]:
-    return tag_queries.by_track(conn, version)
-
-
-def pending(conn, version: str = VERSION) -> int:
-    return tag_queries.pending(conn, version)
-
-
 def instrumental(values: np.ndarray | None) -> bool:
     """Whether a track clears the fixed instrumental cutoff."""
     return bool(values is not None
@@ -72,4 +60,4 @@ def ensure(conn, tagger, *, version: str = VERSION, limit: int | None = None,
 
 
 __all__ = ["VERSION", "INSTRUMENTAL_MAX", "TARGETS", "TARGET", "save",
-           "for_track", "by_track", "pending", "instrumental", "ensure"]
+           "instrumental", "ensure"]
