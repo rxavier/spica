@@ -139,10 +139,10 @@ rotation. It is not the old Gaia voice classifier; the tagger's instrumentalness
 a much better signal.
 
 `penalize_transition` is a soft score penalty against hard energy/valence cuts. It
-takes the mean tags of the last three played/queued tracks and subtracts
-`6 × max(0, |energy−recent| + |valence−recent| − 0.35)` from each candidate. Small
-moves are free; a full aggressive-to-calm flip pays about four logits. It uses the
-two most reliable tag axes and leaves the ranking otherwise untouched.
+takes the tags of the **last played/queued track** and subtracts
+`8 × max(0, max(|energy−last|, |valence−last|) − 0.15)` from each candidate. Moves
+inside the deadband are free; a .4 flip pays about two logits. It uses the two most
+reliable tag axes and leaves the ranking otherwise untouched.
 
 Duration bounds are separate: they are hard filters on the station's candidate set,
 like the year bounds. An unknown duration is not a veto.
