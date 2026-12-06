@@ -14,6 +14,8 @@ Run it against a real deployment (features must be backfilled):
 Useful comparisons: ``--mode topk --k 8`` (tight) vs ``--k 64`` (looser),
 ``--mode argmax`` (deterministic), ``--penalize-genre`` / ``--penalize-year`` /
 ``--penalize-artist``, ``--exclude-instrumental`` and ``--penalize-transition``.
+The ``--min-p`` / ``--xtc-*`` switches prototype LLM-style samplers over the same
+pool; they are simulation-only and never touch the production path.
 ``--json`` prints the numbers for a notebook.
 """
 
@@ -32,6 +34,62 @@ from spica import config, queue, store
 from spica.picker import penalties, rank
 from spica.picker.library import Library
 from spica.queries import tracks as track_queries
+
+
+class Sampler:
+    """min-p pool shaping, installed over `rank` for one simulation run only.
+
+    ``min_p`` keeps the candidates whose softmax mass is at least that fraction of
+    the best one, so the pool adapts to how decisive the ranking is instead of
+    stopping at a fixed k. The production picker never sees this; it exists to
+    compare against the fixed top-k in this tool.
+    """
+
+    def __init__(self, *, min_p: float = 0.0, pool: int = 64) -> None:
+        self.min_p = max(0.0, min_p)
+        self.pool = max(1, pool)
+        self.seats: list[int] = []
+        self.pool_sizes: list[int] = []
+        self._top_candidates = rank.top_candidates
+        self._draw = rank._draw
+
+    def reset(self) -> None:
+        self.seats.clear()
+        self.pool_sizes.clear()
+
+    def __enter__(self):
+        rank.top_candidates = self.top_candidates
+        rank._draw = self.draw
+        return self
+
+    def __exit__(self, *exc):
+        rank.top_candidates = self._top_candidates
+        rank._draw = self._draw
+        return False
+
+    def top_candidates(self, scores, station, rows=None):
+        if rows is None or station.pick_mode != "topk":
+            return self._top_candidates(scores, station, rows=rows)
+        # A wide, deduped pool: min-p needs the alternatives the fixed k throws away.
+        return rank._diverse(scores, rows, min(self.pool, len(scores)))
+
+    def draw(self, scores, top, station, rng):
+        original = top
+        if len(top) <= 1:
+            return int(top[0])
+        logits = scores[top].astype(np.float64)
+        logits -= logits.max()
+        weights = np.exp(logits / max(float(station.pick_temperature), 0.05))
+        weights /= weights.sum()
+        if self.min_p:
+            keep = weights >= self.min_p * weights.max()
+            top, weights = top[keep], weights[keep]
+        weights = weights / weights.sum()
+        chosen = int(top[rng.choices(range(len(top)), weights=weights.tolist())[0]])
+        self.pool_sizes.append(len(top))
+        self.seats.append(int(np.flatnonzero(original == chosen)[0]) + 1)
+        return chosen
+
 
 
 def _cos(a: np.ndarray, b: np.ndarray) -> float:
@@ -58,8 +116,18 @@ def _gaps(sequence: list[str]) -> tuple[int | None, int]:
     return smallest, len(sequence) - len(set(sequence))
 
 
+class _NullSampler:
+    """The production sampler: entering it changes nothing."""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
 def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
-             lib: Library | None = None):
+             lib: Library | None = None, sampler: Sampler | None = None):
     lib = lib or Library(store.conn())
     rng = random.Random(seed)
     embeddings = lib.caches.embeddings()
@@ -73,12 +141,13 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         history = [dict(entry) for entry in queue.recent(station, rank.CONTEXT)]
 
     picks = []
-    for _ in range(steps):
-        pick = rank.pick_next(lib, station, rng=rng, history=history, queued=[])
-        if pick is None:
-            break
-        picks.append(pick)
-        history.append({"id": pick.track.id})
+    with sampler or _NullSampler():
+        for _ in range(steps):
+            pick = rank.pick_next(lib, station, rng=rng, history=history, queued=[])
+            if pick is None:
+                break
+            picks.append(pick)
+            history.append({"id": pick.track.id})
 
     ids = [pick.track.id for pick in picks]
     artists = lib.artists_by_ids(ids) if ids else {}
@@ -149,6 +218,8 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         "mode": station.pick_mode,
         "k": station.pick_k,
         "temperature": station.pick_temperature,
+        "sampler": ({"min_p": sampler.min_p, "pool": sampler.pool}
+                    if sampler else None),
         "seed": seed,
         "strategies": dict(Counter(pick.strategy for pick in picks)),
         "coverage": round(float(np.mean([pick.coverage or 0 for pick in picks])), 3) if picks else 0,
@@ -176,14 +247,19 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         "top_genres": genres.most_common(6),
         "top_eras": eras.most_common(6),
         "score_ratio": round(sum(ratios) / len(ratios), 3) if ratios else None,
+        "seats": [next((i + 1 for i, c in enumerate(pick.top or [])
+                        if c["id"] == pick.track.id), None) for pick in picks],
         "picks": ids,
     }
 
 
 def report(result: dict) -> str:
+    sampler = result.get("sampler")
+    shaped = f" [min-p {sampler['min_p']} pool {sampler['pool']}]" if sampler else ""
     lines = [
         f"station {result['station']}: {result['steps']} picks, "
-        f"{result['mode']} k={result['k']} T={result['temperature']} seed={result['seed']}",
+        f"{result['mode']} k={result['k']} T={result['temperature']}{shaped} "
+        f"seed={result['seed']}",
         f"  strategies {result['strategies']}  coverage {result['coverage']}",
         f"  {result['distinct_tracks']} tracks, {result['distinct_artists']} artists",
         f"  artist: min gap {result['artist_min_gap']}, {result['artist_repeats']} repeats"
@@ -218,6 +294,10 @@ def main() -> int:
     parser.add_argument("--penalize-artist", action="store_true")
     parser.add_argument("--exclude-instrumental", action="store_true")
     parser.add_argument("--penalize-transition", action="store_true")
+    parser.add_argument("--min-p", type=float, default=0.0,
+                        help="keep candidates with at least this share of the top mass")
+    parser.add_argument("--pool", type=int, default=64,
+                        help="candidates min-p sees (default 64)")
     parser.add_argument("--start", help="comma-separated track ids for the initial context")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -247,7 +327,11 @@ def main() -> int:
         station = replace(station, **changes)
 
     start = [part.strip() for part in (args.start or "").split(",") if part.strip()]
-    result = simulate(station, args.steps, seed=args.seed, start=start or None)
+    sampler = None
+    if args.min_p:
+        sampler = Sampler(min_p=args.min_p, pool=args.pool)
+    result = simulate(station, args.steps, seed=args.seed, start=start or None,
+                      sampler=sampler)
     print(json.dumps(result, indent=2) if args.json else report(result))
     return 0
 
