@@ -157,12 +157,6 @@ def replace_popularity(conn: sqlite3.Connection, rows) -> None:
     )
 
 
-def drop_foreign_popularity(conn: sqlite3.Connection) -> None:
-    """ListenBrainz is the only popularity source; drop anything else."""
-    with conn:
-        conn.execute("DELETE FROM track_popularity WHERE source != 'listenbrainz'")
-
-
 def missing_popularity(conn: sqlite3.Connection) -> int:
     """Playable tracks with a recording MBID and no ListenBrainz figure yet."""
     return int(

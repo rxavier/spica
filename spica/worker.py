@@ -117,8 +117,6 @@ def run_popularity(conn, job_id: int, log=print) -> dict:
     A track without a recording MBID cannot be looked up at all; it stays unknown
     and the station's relative-popularity knob simply ignores it.
     """
-    with conn:
-        enrich_queries.drop_foreign_popularity(conn)
     todo = track_queries.tracks_missing_popularity(conn)
     total = len(todo)
     jobs.progress(conn, job_id, 0, total)
