@@ -29,7 +29,6 @@ KIND_LABELS: dict[str, str] = {
     "popularity": "Popularity",
     "musicbrainz": "MusicBrainz genres",
     "years": "MusicBrainz years",
-    "similarity": "Similar artists (scored)",
     "analysis": "Audio analysis",
     "reembed": "Re-embed changed years",
 }
@@ -172,8 +171,6 @@ def coverage(conn: sqlite3.Connection) -> dict:
     total = counts["total"]
     genre_known = counts["genre_known"]
     popularity_known = counts["popularity_known"]
-    artists_total = counts["artists_total"]
-    similarity_known = counts["similarity_known"]
 
     def pack(known: int, of: int = 0) -> dict:
         of = of or total
@@ -188,7 +185,6 @@ def coverage(conn: sqlite3.Connection) -> dict:
         "genres": pack(genre_known),
         "years": year_store.status(conn),
         "popularity": pack(popularity_known),
-        "similarity": pack(similarity_known, artists_total),
     }
     _coverage_cache = (conn, now, out)
     return dict(out)

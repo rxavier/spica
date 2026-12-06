@@ -1,15 +1,13 @@
 """Reads and writes over the enrichment and popularity side tables.
 
-These live in index.db but outlive a rebuild: artist MBIDs, similar artists, tags,
-scored similarity, per-track popularity and the MusicBrainz genre cache. The
-provider clients and their policies stay in `spica.enrich`/`spica.worker`.
+These live in index.db but outlive a rebuild: artist MBIDs, tags, per-track
+popularity, the MusicBrainz genre cache and the release-year cache. The provider
+clients and their policies stay in `spica.enrich`/`spica.worker`.
 """
 
 from __future__ import annotations
 
 import sqlite3
-
-from .. import db
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
@@ -21,30 +19,12 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             source TEXT NOT NULL,
             fetched_at INTEGER
         );
-        CREATE TABLE IF NOT EXISTS similar_artists (
-            name TEXT NOT NULL,
-            similar TEXT NOT NULL,
-            source TEXT NOT NULL,
-            fetched_at INTEGER,
-            PRIMARY KEY (name, similar)
-        );
         CREATE TABLE IF NOT EXISTS artist_tags (
             name TEXT NOT NULL,
             tag TEXT NOT NULL,
             source TEXT NOT NULL,
             fetched_at INTEGER,
             PRIMARY KEY (name, tag)
-        );
-        -- Scored similarity. `similar_artists` answers "who sounds like this" for the
-        -- tools and keeps whatever a provider returned; this one keeps the match, so a
-        -- caller can say "the three nearest" and mean it.
-        CREATE TABLE IF NOT EXISTS artist_similarity (
-            name TEXT NOT NULL,
-            similar TEXT NOT NULL,
-            match REAL NOT NULL DEFAULT 0,
-            source TEXT NOT NULL,
-            fetched_at INTEGER,
-            PRIMARY KEY (name, similar)
         );
         -- One row per release or recording the years job has looked up. A row with
         -- year = 0 is a *checked miss*, not an absence: without it the same unfindable
@@ -57,8 +37,6 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
             year INTEGER NOT NULL DEFAULT 0,
             fetched_at INTEGER NOT NULL DEFAULT 0
         );
-        CREATE INDEX IF NOT EXISTS similar_by_name ON similar_artists(name);
-        CREATE INDEX IF NOT EXISTS similarity_by_name ON artist_similarity(name);
         """
     )
     conn.commit()
@@ -83,57 +61,6 @@ def remember_mbid(
         " fetched_at=excluded.fetched_at",
         (name, mbid, source, fetched_at),
     )
-
-
-# --------------------------------------------------------------- similar artists
-
-
-def cached_similar(conn: sqlite3.Connection, name: str) -> list[str]:
-    return [
-        row["similar"]
-        for row in conn.execute(
-            "SELECT similar FROM similar_artists WHERE name = ?", (name,)
-        )
-    ]
-
-
-def remember_similar(
-    conn: sqlite3.Connection, name: str, names: list[str], source: str,
-    fetched_at: int,
-) -> None:
-    conn.executemany(
-        "INSERT OR IGNORE INTO similar_artists (name, similar, source, fetched_at)"
-        " VALUES (?,?,?,?)",
-        [(name, similar, source, fetched_at) for similar in names],
-    )
-
-
-def cached_scores(conn: sqlite3.Connection, name: str) -> list[tuple[str, float]]:
-    return [
-        (row["similar"], float(row["match"] or 0.0))
-        for row in conn.execute(
-            "SELECT similar, match FROM artist_similarity"
-            " WHERE name = ? ORDER BY match DESC",
-            (name,),
-        )
-    ]
-
-
-def remember_scores(
-    conn: sqlite3.Connection, name: str, pairs, source: str, fetched_at: int
-) -> None:
-    conn.executemany(
-        "INSERT INTO artist_similarity (name, similar, match, source, fetched_at)"
-        " VALUES (?,?,?,?,?) ON CONFLICT(name, similar) DO UPDATE SET"
-        " match=excluded.match, source=excluded.source, fetched_at=excluded.fetched_at",
-        [(name, similar, float(match), source, fetched_at) for similar, match in pairs],
-    )
-
-
-def similarity_edges(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT name, similar, match FROM artist_similarity"
-    ).fetchall()
 
 
 # --------------------------------------------------------------------- tags
@@ -230,20 +157,19 @@ def replace_popularity(conn: sqlite3.Connection, rows) -> None:
     )
 
 
+def drop_foreign_popularity(conn: sqlite3.Connection) -> None:
+    """ListenBrainz is the only popularity source; drop anything else."""
+    with conn:
+        conn.execute("DELETE FROM track_popularity WHERE source != 'listenbrainz'")
+
+
 def missing_popularity(conn: sqlite3.Connection) -> int:
+    """Playable tracks with a recording MBID and no ListenBrainz figure yet."""
     return int(
         conn.execute(
-            "SELECT count(*) FROM tracks t WHERE NOT EXISTS"
-            " (SELECT 1 FROM track_popularity p WHERE p.track_id = t.id)"
+            "SELECT count(*) FROM tracks t"
+            " WHERE t.uri != '' AND t.mbz_recording != '' AND NOT EXISTS"
+            " (SELECT 1 FROM track_popularity p WHERE p.track_id = t.id"
+            "  AND p.source = 'listenbrainz')"
         ).fetchone()[0]
     )
-
-
-def missing_similarity(conn: sqlite3.Connection) -> int:
-    artist = db.artist_expr()
-    row = conn.execute(
-        f"SELECT count(*) FROM ("
-        f"  SELECT DISTINCT {artist} AS name FROM tracks WHERE {artist} != ''"
-        f") a WHERE NOT EXISTS (SELECT 1 FROM artist_similarity s WHERE s.name = a.name)"
-    ).fetchone()
-    return int(row[0] or 0)

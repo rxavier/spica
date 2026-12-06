@@ -116,7 +116,7 @@ def test_the_coverage_endpoint_answers(console):
     client, _, _ = console
     response = client.get("/coverage")
     assert response.status_code == 200
-    assert {"genres", "years", "popularity", "similarity"} <= set(response.json())
+    assert {"genres", "years", "popularity"} <= set(response.json())
 
 
 
@@ -191,7 +191,8 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
         data={"name": "Alternative",
               "penalize_artist": "on", "exclude_instrumental": "on",
               "penalize_transition": "on", "min_duration": "120",
-              "max_duration": "600"},
+              "max_duration": "600", "min_popularity": "20",
+              "max_popularity": "90"},
     )
     stations = {item["id"]: item for item in saved_stations(cfg)}
     alt = stations["alt"]
@@ -201,6 +202,8 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     assert alt["penalize_transition"] is True
     assert alt["min_duration"] == 120
     assert alt["max_duration"] == 600
+    assert alt["min_popularity"] == 20
+    assert alt["max_popularity"] == 90
 
 
 def test_deleting_a_station_removes_it_and_only_it(console):
@@ -257,6 +260,7 @@ def test_the_library_names_each_job_and_the_current_offer(console):
         assert phrase in page, phrase
     assert "Navidrome reports" not in page
     assert "Rebuild the library index" not in page
+    assert "Similarity" not in page
 
 
 
@@ -288,11 +292,11 @@ def test_enrich_reads_the_saved_lastfm_key(tmp_path, monkeypatch):
 
     def fake_get(url, headers=None, timeout=20.0):
         seen["url"] = url
-        return {"similarartists": {"artist": []}}
+        return {"toptags": {"tag": [{"name": "rock", "count": 3}]}}
 
     monkeypatch.setattr(enrich, "_get_json", fake_get)
     monkeypatch.setattr(enrich, "_throttle", lambda *args, **kwargs: None)
-    enrich.lfm_similar_scored("Artist")
+    assert enrich.lfm_tags("Artist") == ["rock"]
     assert "api_key=saved-key" in seen["url"]
 
 

@@ -147,6 +147,25 @@
   </section>
 
   <section class="panel">
+    <h2>Popularity</h2>
+    <div class="grid2">
+      <div class="field">
+        <label for="min_popularity">min popularity (%)</label>
+        <input type="number" id="min_popularity" name="min_popularity" min="0" max="100" step="1"
+               value="{{ '' if item.min_popularity is none else item.min_popularity }}">
+      </div>
+      <div class="field">
+        <label for="max_popularity">max popularity (%)</label>
+        <input type="number" id="max_popularity" name="max_popularity" min="0" max="100" step="1"
+               value="{{ '' if item.max_popularity is none else item.max_popularity }}">
+      </div>
+    </div>
+    <p class="hint">A track's percentile inside its artist's own tracks: 0 is their least played,
+      100 their most. Empty means no bound. Artists with too few figures, a low ceiling or mostly
+      zero plays are left alone.</p>
+  </section>
+
+  <section class="panel">
     <h2>How it picks</h2>
     <div class="grid3">
       <div class="field">

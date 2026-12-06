@@ -148,6 +148,11 @@ class Station:
     # duration (0) is left alone, like the other no-data rules.
     min_duration: int | None = None
     max_duration: int | None = None
+    # Relative popularity band, as percentiles inside the artist's own tracks
+    # (0 = least played, 100 = most). None means no bound. Artists with too little
+    # data are ignored by the filter rather than starved.
+    min_popularity: int | None = None
+    max_popularity: int | None = None
     # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
     # How the ranker turns scores into a pick: "topk" samples from the k best,
@@ -183,6 +188,14 @@ class Station:
                 and self.min_duration > self.max_duration):
             raise ValueError(
                 f"min_duration {self.min_duration} > max_duration {self.max_duration}")
+        for name, value in (("min_popularity", self.min_popularity),
+                            ("max_popularity", self.max_popularity)):
+            if value is not None and not 0 <= value <= 100:
+                raise ValueError(f"{name} must be 0..100, got {value}")
+        if (self.min_popularity is not None and self.max_popularity is not None
+                and self.min_popularity > self.max_popularity):
+            raise ValueError(
+                f"min_popularity {self.min_popularity} > max_popularity {self.max_popularity}")
 
     @property
     def stream_set(self) -> tuple[str, ...]:
@@ -256,6 +269,8 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 year_to=item.get("year_to"),
                 min_duration=item.get("min_duration"),
                 max_duration=item.get("max_duration"),
+                min_popularity=item.get("min_popularity"),
+                max_popularity=item.get("max_popularity"),
                 streams=parse_codecs(item.get("streams")),
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
                 pick_k=int(item.get("pick_k") or 32),

@@ -177,6 +177,15 @@ def _durations(minimum: str, maximum: str) -> tuple[int | None, int | None]:
     return low, high
 
 
+def _percentile_band(minimum: str, maximum: str) -> tuple[int | None, int | None]:
+    low, high = _int_or_none(minimum), _int_or_none(maximum)
+    low = None if low is None else min(100, max(0, low))
+    high = None if high is None else min(100, max(0, high))
+    if low is not None and high is not None and low > high:
+        low, high = high, low
+    return low, high
+
+
 def _apply_form(item: dict, station_id: str, *, name: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
@@ -184,12 +193,14 @@ def _apply_form(item: dict, station_id: str, *, name: str,
                 penalize_genre: str, penalize_year: str, penalize_artist: str,
                 exclude_instrumental: str, penalize_transition: str,
                 year_from: str, year_to: str, min_duration: str, max_duration: str,
+                min_popularity: str, max_popularity: str,
                 stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when its stream set changed."""
     # Checkboxes: whatever arrived, in the canonical order, and never nothing.
     wanted_streams = config.parse_codecs(stream_codec) or config.DEFAULT_CODECS
     before = config.parse_codecs(item.get("streams"))
     duration_min, duration_max = _durations(min_duration, max_duration)
+    popularity_min, popularity_max = _percentile_band(min_popularity, max_popularity)
     item.pop("description", None)
     item.update(
         {
@@ -211,6 +222,8 @@ def _apply_form(item: dict, station_id: str, *, name: str,
             "year_to": _int_or_none(year_to),
             "min_duration": duration_min,
             "max_duration": duration_max,
+            "min_popularity": popularity_min,
+            "max_popularity": popularity_max,
         }
     )
     return before != wanted_streams
@@ -241,6 +254,8 @@ async def admin_station_save(
     year_to: str = Form(""),
     min_duration: str = Form(""),
     max_duration: str = Form(""),
+    min_popularity: str = Form(""),
+    max_popularity: str = Form(""),
     new_id: str = Form(""),
     stream_codec: list[str] = Form(default=[]),
 ):
@@ -265,6 +280,7 @@ async def admin_station_save(
                 penalize_transition=penalize_transition,
                 year_from=year_from, year_to=year_to,
                 min_duration=min_duration, max_duration=max_duration,
+                min_popularity=min_popularity, max_popularity=max_popularity,
                 stream_codec=stream_codec,
             )
             break
@@ -327,6 +343,8 @@ async def admin_station_create(
             "year_to": None,
             "min_duration": None,
             "max_duration": None,
+            "min_popularity": None,
+            "max_popularity": None,
         }
     )
     write_stations(raw)

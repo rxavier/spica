@@ -73,8 +73,8 @@ In the admin:
    analysis job downloads the ranker weights into `state/models/`, uses the
    extractor built into the worker image, then backfills. Progress and both coverage
    numbers are on the same page.
-5. **Settings** → optional Last.fm key and MusicBrainz contact for genres and
-   similarity. Neither is needed to pick.
+5. **Settings** → optional Last.fm key and MusicBrainz contact for genres. Neither
+   is needed to pick.
 
 ## Audio analysis
 

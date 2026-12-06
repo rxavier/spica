@@ -46,8 +46,9 @@ to costs a decode, not an encode; with two stations on air the process sits at r
 - **The rotation is the fallback.** A pool of the station's tracks keeps it on air when
   nobody is listening or a pick cannot be made, with no album adjacency and no artist
   within twelve placements.
-- **Genres and popularity stay in the store.** Genres define a station. Popularity and
-  similar-artist data are still collected, but the ranker does not read them.
+- **Genres and popularity are station rules.** Genres decide what may play; popularity
+  is an optional band inside each artist, so a niche act is not filtered out for being
+  less played than a mainstream one.
 
 ## Quick start
 
@@ -74,7 +75,7 @@ Open `http://localhost:8030`; the console is at `/admin`, with the password you 
 - `NAVIDROME_URL`, `NAVIDROME_USER`, `NAVIDROME_PASS` — a Navidrome account for the
   radio. The Subsonic token is minted from a salt kept in `state/` and never expires, so
   treat a leaked stream URL like a leaked password. Give the radio its own user.
-- `LASTFM_KEY` — optional: name-based similarity and tag backfill.
+- `LASTFM_KEY` — optional: Last.fm tag backfill.
 - `MB_USER_AGENT` — optional contact string for MusicBrainz.
 
 Running behind a reverse proxy, building the image yourself, and the full deployment
@@ -96,6 +97,7 @@ A station is a set of rules, not a playlist:
 | `pick_k` | how many candidates the sample chooses from (1–500, default 32) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 1.0) |
 | `penalize_genre` / `penalize_year` / `penalize_artist` | soft repeat penalties over the last 40 picks |
+| `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
 | `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
 | `penalize_transition` | soft penalty on large energy/valence jumps from the recent picks |
 
@@ -107,6 +109,17 @@ whole pool.
 
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
+
+### Popularity
+
+Off by default. `min_popularity` and `max_popularity` are percentiles inside the
+artist's own ListenBrainz figures: 0 is their least played track, 100 their most. The
+band is a station rule, so the fallback rotation obeys it too.
+
+An artist is ignored by the band when fewer than five of their tracks have a figure,
+their ceiling is under 100 plays, or half their tracks are at zero. A band that would
+leave the station with nothing is ignored as well. A track with no figure at all (no
+recording MBID, or no ListenBrainz match) is unknown and passes.
 
 ### Repeat penalties
 
@@ -265,11 +278,10 @@ tags fill the gaps.
 The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
 index, which is a disposable projection. Every track keeps two names: `artist`, the
 credit on the recording, and `album_artist`, the identity everything groups by — the
-station rules, the guards, counts, genres and similarity.
+station rules, the guards, counts and genres.
 
-Popularity (ListenBrainz, then Last.fm) and scored artist similarity are still collected
-by their jobs and kept in the index. The ranker does not read either; they are there for
-a future picker.
+Popularity comes from ListenBrainz and is kept in the index. The ranker does not read it
+as a model input; stations use it as a relative band (see below).
 
 ## Web UI
 
@@ -278,8 +290,8 @@ each published stream. `/admin` is the console:
 
 - **Stations** — rules, picker controls, stream switches, a live preview of what the
   rules select, and the artist lists.
-- **Library** — what the picker knows: genres, popularity, similarity and analysis
-  coverage, with the job button behind each number.
+'- **Library** — what the picker knows: genres, years, popularity and analysis coverage,
+  with the job button behind each number.
 - **Queue** — what is on air, what is in hand, and the last picks with their strategy,
   coverage, score and candidate count.
 - **Genres** — merge, add, assign and veto labels.
@@ -301,8 +313,7 @@ Everything the page does is also reachable without it:
 | POST | `/liq` | regenerate the mixer script and restart the mixer |
 | POST | `/enrich` | run one enrichment pass |
 | GET | `/genres`, `/aliases` | the vocabulary and the operator's aliases |
-| GET | `/similar` | scored neighbours from the store |
-| GET | `/coverage` | genres, popularity, similarity, features and embeddings |
+| GET | `/coverage` | genres, years, popularity, features and embeddings |
 | GET/POST | `/jobs` | the job list, or queue a kind |
 
 `/admin/*` routes back the console. `/listen/*` and `/<station>.<ext>` are the audio.
@@ -342,8 +353,8 @@ The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`) live i
 The picker is the web process; the worker is a second container that runs one job at a
 time. Jobs are resumable by construction: each one recomputes what is missing when it
 starts, and the sliced ones requeue the rest. Kinds are `refresh`, `genre_tags`,
-`musicbrainz` (genres), `years` (release years), `popularity`, `similarity`, `analysis`
-and `reembed` (a changed year).
+`musicbrainz` (genres), `years` (release years), `popularity`, `analysis` and `reembed`
+(a changed year).
 
 The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. The picker
 image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;
@@ -359,7 +370,7 @@ adds ~10 MB for the ranker plus the extractor's own short-lived process.
 ```
 config/                     stations.json, icecast.xml, spica.liq, providers.json
 state/
-  index.db                  the library index, genres, popularity, similarity
+  index.db                  the library index, genres, popularity, cover art
   analysis.db               the 443 low-level features and the 256-d embeddings
   models/                   the extractor, the ranker and the tagger weights
   pools/<station>.m3u       the fallback rotation

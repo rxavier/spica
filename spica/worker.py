@@ -10,10 +10,10 @@ restart continues rather than redoing the work.
 Kinds: refresh (re-index, rewrite the pools), genre_tags (Last.fm tags for artists
 with no label), musicbrainz (genres per artist), years (first-release years per
 release, with a name search for libraries whose tags carry no MusicBrainz id),
-popularity (ListenBrainz, then Last.fm, play counts), similarity (scored
-neighbours), analysis (the AcousticBrainz feature backfill) and reembed (rebuild
-the embeddings whose year changed). While idle, one tick every REFRESH_CHECK_S
-notices a changed library and queues the follow-ups the new gaps call for.
+popularity (ListenBrainz listen counts), analysis (the AcousticBrainz feature
+backfill) and reembed (rebuild the embeddings whose year changed). While idle, one
+tick every REFRESH_CHECK_S notices a changed library and queues the follow-ups the
+new gaps call for.
 """
 
 from __future__ import annotations
@@ -112,24 +112,26 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
 
 
 def run_popularity(conn, job_id: int, log=print) -> dict:
-    """Fill the popularity store: ListenBrainz in batches, Last.fm for the rest."""
+    """Fill the popularity store from ListenBrainz, in batches.
+
+    A track without a recording MBID cannot be looked up at all; it stays unknown
+    and the station's relative-popularity knob simply ignores it.
+    """
+    with conn:
+        enrich_queries.drop_foreign_popularity(conn)
     todo = track_queries.tracks_missing_popularity(conn)
     total = len(todo)
     jobs.progress(conn, job_id, 0, total)
     if not total:
-        return {"tracks": 0, "note": "every track already has a popularity figure"}
+        return {"tracks": 0, "note": "every track with an id has a popularity figure"}
 
-    done = 0
     stored = 0
-
-    # Tracks with a MusicBrainz id go through ListenBrainz, a hundred at a time.
-    by_mbid = [r for r in todo if r["mbz_recording"]]
-    for i in range(0, len(by_mbid), 100):
-        batch = by_mbid[i : i + 100]
+    for i in range(0, len(todo), 100):
+        batch = todo[i : i + 100]
         found = enrich.lb_popularity([r["mbz_recording"] for r in batch])
         rows = [
-            (r["id"], found[r["mbz_recording"]]["playcount"], found[r["mbz_recording"]]["users"],
-             "listenbrainz", int(time.time()))
+            (r["id"], found[r["mbz_recording"]]["playcount"],
+             found[r["mbz_recording"]]["users"], "listenbrainz", int(time.time()))
             for r in batch
             if r["mbz_recording"] in found
         ]
@@ -137,24 +139,8 @@ def run_popularity(conn, job_id: int, log=print) -> dict:
             with conn:
                 enrich_queries.replace_popularity(conn, rows)
             stored += len(rows)
-        done += len(batch)
-        jobs.progress(conn, job_id, done, total)
-        log(f"popularity: listenbrainz {done}/{total} ({stored} stored)")
-
-    # Whatever is left has no MBID: ask Last.fm, gently.
-    rest = [r for r in todo if not r["mbz_recording"]]
-    for i, row in enumerate(rest, 1):
-        info = enrich.lfm_track(row["artist"], row["title"])
-        if info:
-            with conn:
-                enrich_queries.replace_popularity(
-                    conn,
-                    [(row["id"], info["playcount"], info["users"], "lastfm", int(time.time()))],
-                )
-            stored += 1
-        if i % 20 == 0 or i == len(rest):
-            jobs.progress(conn, job_id, done + i, total)
-            log(f"popularity: lastfm {i}/{len(rest)} ({stored} stored)")
+        jobs.progress(conn, job_id, min(i + 100, total), total)
+        log(f"popularity: {min(i + 100, total)}/{total} ({stored} stored)")
     return {"tracks": total, "stored": stored}
 
 
@@ -311,28 +297,6 @@ def run_reembed(conn, job_id: int, log=print) -> dict:
         return {"updated": updated, "embedded": embedded}
     finally:
         store.close()
-
-
-def run_similarity(conn, job_id: int, log=print) -> dict:
-    """Cache the scored neighbourhood of every artist on the index.
-
-    Last.fm is the only provider that says *how* similar, and the shortlist needs the
-    number: "the three nearest, none below 0.15" is a cut a bare name list cannot make.
-    Re-running costs nothing for artists already cached.
-    """
-    rows = track_queries.album_artists(conn)
-    total = len(rows)
-    jobs.progress(conn, job_id, 0, total)
-    if not total:
-        return {"artists": 0, "edges": 0}
-    edges = 0
-    for i, row in enumerate(rows, 1):
-        pairs = enrich.similarity_for(conn, row["name"])
-        edges += len(pairs)
-        jobs.progress(conn, job_id, i, total)
-        if i % 20 == 0 or i == total:
-            log(f"similarity {i}/{total} artists ({edges} edges known)")
-    return {"artists": total, "edges": edges}
 
 
 # ------------------------------------------------------- audio analysis (optional)
@@ -625,14 +589,6 @@ def _analysis_due(conn) -> bool:
     return _due(conn, "analysis", config.ANALYSIS, backlog)
 
 
-def missing_similarity(conn) -> int:
-    """Artists with nothing scored yet. Zero without a Last.fm key — there is nothing
-    to ask, and a job queued for it would retry forever."""
-    if not config.provider_settings()["lastfm_key"]:
-        return 0
-    return enrich_queries.missing_similarity(conn)
-
-
 def stale_reason(conn) -> str:
     """Why the index should be rebuilt, or "" when it is current."""
     # Raises when Navidrome is unreachable; the loop logs it and retries on the next
@@ -649,8 +605,7 @@ def stale_reason(conn) -> str:
 
 HANDLERS = {"genre_tags": run_genre_tags, "refresh": run_refresh,
             "popularity": run_popularity, "musicbrainz": run_musicbrainz,
-            "years": run_years, "similarity": run_similarity,
-            "analysis": run_analysis, "reembed": run_reembed}
+            "years": run_years, "analysis": run_analysis, "reembed": run_reembed}
 # Refuse to start when a queued kind has no handler, rather than failing with a
 # KeyError after the job has waited its turn.
 if set(HANDLERS) != set(jobs.KINDS):
@@ -664,8 +619,7 @@ if set(HANDLERS) != set(jobs.KINDS):
 FOLLOWUPS = (
     ("years", missing_years, "release year check(s) waiting"),
     ("musicbrainz", missing_musicbrainz, "artist(s) without musicbrainz genres"),
-    ("similarity", missing_similarity, "artist(s) without scored neighbours"),
-    ("popularity", missing_popularity, "track(s) without popularity"),
+    ("popularity", missing_popularity, "track(s) without a listen count"),
 )
 if not {kind for kind, _counter, _label in FOLLOWUPS} <= set(jobs.KINDS):
     raise RuntimeError(

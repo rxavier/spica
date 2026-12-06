@@ -191,15 +191,6 @@ def record_artist_albums(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     ).fetchall()
 
 
-def album_artists(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    """Distinct record artists, for the similarity job."""
-    artist = db.artist_expr()
-    return conn.execute(
-        f"SELECT DISTINCT {artist} AS name FROM tracks"
-        f" WHERE {artist} != '' ORDER BY 1"
-    ).fetchall()
-
-
 def album_artist_names(conn: sqlite3.Connection) -> list[str]:
     """Distinct non-empty record artists, for fuzzy artist matching."""
     artist = db.artist_expr()
@@ -251,7 +242,19 @@ def tracks_missing_popularity(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute(
         f"""SELECT t.id, {artist} AS artist, t.title, t.mbz_recording
             FROM tracks t
-            WHERE NOT EXISTS (SELECT 1 FROM track_popularity p WHERE p.track_id = t.id)"""
+            WHERE t.mbz_recording != ''
+              AND NOT EXISTS (SELECT 1 FROM track_popularity p
+                              WHERE p.track_id = t.id AND p.source = 'listenbrainz')"""
+    ).fetchall()
+
+
+def listenbrainz_popularity(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Every playable track with a ListenBrainz figure, grouped by record artist."""
+    artist = db.artist_expr("t")
+    return conn.execute(
+        f"""SELECT t.id, {artist} AS artist, p.playcount
+            FROM tracks t JOIN track_popularity p ON p.track_id = t.id
+            WHERE t.{db.PLAYABLE} AND p.source = 'listenbrainz'"""
     ).fetchall()
 
 

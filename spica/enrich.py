@@ -1,4 +1,4 @@
-"""Optional enrichment: MusicBrainz ids and "similar artist" data.
+"""Optional enrichment: MusicBrainz ids, genres and popularity.
 
 Names are the baseline — every library has them. IDs are a cache: each provider
 fills what it can, and anything it cannot answer stays unresolved without
@@ -6,8 +6,8 @@ breaking a pick. Providers, cheapest first:
 
   1. Navidrome's own artist records — one call per artist, no search, no guessing
   2. MusicBrainz web service  — album MBID -> release -> artist MBID (1 req/s)
-  3. ListenBrainz             — artist MBID -> similar artists (keyless)
-  4. Last.fm                  — artist NAME -> similar artists / tags (needs a key)
+  3. ListenBrainz             — recording MBID -> listen counts (keyless)
+  4. Last.fm                  — artist NAME -> tags (needs a key)
 
 Nothing here is required: with no network and no key, the picker falls back to
 search/filter over names.
@@ -30,11 +30,6 @@ LB = "https://labs.api.listenbrainz.org"
 # A name search is a guess; below this score it is probably somebody else's record.
 # The artist resolution and the year searches share the threshold.
 NAME_MATCH_SCORE = 85
-# The labs endpoint requires an explicit algorithm profile; this is the default
-# session-based one (7,500 days of listens, 300 per artist).
-LB_ALGORITHM = (
-    "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
-)
 LF = "https://ws.audioscrobbler.com/2.0"
 
 _last_call: dict[str, float] = {}
@@ -212,64 +207,6 @@ def mb_search_recording_year(artist: str, title: str) -> tuple[str, int] | None:
     return "", 0
 
 
-def lb_similar_artists(artist_mbid: str, limit: int = 25) -> list[str]:
-    """ListenBrainz artist similarity — keyless, keyed on the MBID."""
-    if not artist_mbid:
-        return []
-    try:
-        rows = _get_json(
-            f"{LB}/similar-artists/json?artist_mbids={artist_mbid}&algorithm={LB_ALGORITHM}",
-            timeout=30.0,
-        )
-    except Exception:
-        return []
-    out: list[str] = []
-    if isinstance(rows, list):
-        for row in rows[: limit * 2]:
-            name = row.get("name") or row.get("artist_name")
-            if name and name not in out:
-                out.append(name)
-    return out[:limit]
-
-
-def lfm_similar_scored(name: str, limit: int = 100) -> list[tuple[str, float]]:
-    """Last.fm neighbours with their match, best first.
-
-    The match is what tells "sounds a lot like this" from "somebody once tagged them
-    together": a list of a hundred names always ends in noise, and a caller that only
-    wants the three nearest has to be able to cut it.
-    """
-    key = config.provider_settings()["lastfm_key"]
-    if not key or not name:
-        return []
-    _throttle("lfm", 0.2)
-    q = urllib.parse.urlencode(
-        {"method": "artist.getsimilar", "artist": name, "limit": limit,
-         "api_key": key, "format": "json"}
-    )
-    try:
-        d = _get_json(f"{LF}/?{q}")
-        out: list[tuple[str, float]] = []
-        for a in d.get("similarartists", {}).get("artist", []):
-            label = str(a.get("name") or "").strip()
-            if not label:
-                continue
-            try:
-                match = float(a.get("match") or 0.0)
-            except (TypeError, ValueError):
-                match = 0.0
-            out.append((label, match))
-        return out[:limit]
-    except Exception:
-        return []
-
-
-def lfm_similar(name: str, limit: int = 25) -> list[str]:
-    """Last.fm similarity by NAME — the ID-free path, needs an API key."""
-    return [n for n, _ in lfm_similar_scored(name, limit)]
-
-
-
 def lfm_tags(name: str) -> list[str]:
     key = config.provider_settings()["lastfm_key"]
     if not key or not name:
@@ -303,72 +240,6 @@ def remember_mbid(conn: sqlite3.Connection, name: str, mbid: str, source: str) -
         enrich_queries.remember_mbid(conn, name, mbid, source, int(time.time()))
 
 
-def cached_similar(conn: sqlite3.Connection, name: str) -> list[str]:
-    return enrich_queries.cached_similar(conn, name)
-
-
-def remember_similar(conn: sqlite3.Connection, name: str, names: list[str], source: str) -> None:
-    now = int(time.time())
-    with conn:
-        enrich_queries.remember_similar(conn, name, names, source, now)
-
-
-def similar_artists(conn: sqlite3.Connection, name: str, limit: int = 25) -> tuple[list[str], str]:
-    """Cache -> ListenBrainz (by MBID) -> Last.fm (by name). Returns (names, source).
-
-    The MBID comes from the cache, which `/enrich` fills from Navidrome's own
-    artist records and, failing those, from a MusicBrainz release lookup.
-    """
-    hit = cached_similar(conn, name)
-    if hit:
-        return hit[:limit], "cache"
-
-    mbid = cached_mbid(conn, name)
-    if mbid:
-        names = lb_similar_artists(mbid, limit)
-        if names:
-            remember_similar(conn, name, names, "listenbrainz")
-            return names, "listenbrainz"
-
-    names = lfm_similar(name, limit)
-    if names:
-        remember_similar(conn, name, names, "lastfm")
-        return names, "lastfm"
-
-    return [], "none"
-
-
-def similarity_for(conn: sqlite3.Connection, name: str, limit: int = 100,
-                   refresh: bool = False) -> list[tuple[str, float]]:
-    """One artist's neighbours with their match, cached.
-
-    Last.fm is the only provider here that scores, so an artist whose only cached
-    answer came from ListenBrainz is asked again: a list of names cannot be cut at
-    "close enough", and the shortlist needs the cut.
-    """
-    if not name:
-        return []
-    cached = cached_scores(conn, name)
-    if cached and not refresh:
-        return cached[:limit]
-    pairs = lfm_similar_scored(name, limit)
-    if pairs:
-        remember_scores(conn, name, pairs)
-        return pairs[:limit]
-    return cached[:limit]
-
-
-def remember_scores(conn: sqlite3.Connection, name: str, pairs: list[tuple[str, float]],
-                    source: str = "lastfm") -> None:
-    now = int(time.time())
-    with conn:
-        enrich_queries.remember_scores(conn, name, pairs, source, now)
-
-
-def cached_scores(conn: sqlite3.Connection, name: str) -> list[tuple[str, float]]:
-    return enrich_queries.cached_scores(conn, name)
-
-
 def navidrome_artist_mbid(artist_id: str) -> str:
     """The artist's MusicBrainz id straight out of Navidrome, or "".
 
@@ -383,30 +254,6 @@ def navidrome_artist_mbid(artist_id: str) -> str:
     except Exception:
         return ""
 
-
-
-def lfm_track(artist: str, title: str) -> dict | None:
-    """Last.fm play counts for one track."""
-    key = config.provider_settings()["lastfm_key"]
-    if not key or not artist or not title:
-        return None
-    _throttle("lfm", 0.2)
-    params = {
-        "method": "track.getInfo",
-        "api_key": key,
-        "artist": artist,
-        "track": title,
-        "format": "json",
-        "autocorrect": 1,
-    }
-    try:
-        data = _get_json(f"{LF}/?{urllib.parse.urlencode(params)}", timeout=15)
-    except Exception:
-        return None
-    track = (data or {}).get("track") or {}
-    if not track.get("playcount"):
-        return None
-    return {"playcount": int(track["playcount"]), "users": int(track.get("listeners") or 0), "source": "lastfm"}
 
 
 def lb_popularity(mbids: list[str]) -> dict[str, dict]:

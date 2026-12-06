@@ -457,7 +457,12 @@ def station_match(conn: sqlite3.Connection, st: config.Station,
     ok = matcher if matcher is not None else station_matcher(conn, st)
     picked = [r for r in rows if ok(r)]
     if picked:
-        return picked, False
+        from . import popularity
+
+        # The relative-popularity band is a refinement, not a rule: when it would
+        # empty an otherwise valid station it is ignored rather than falling back
+        # to the whole library.
+        return popularity.filter_rows(conn, picked, st), False
 
     # A station whose rules match nothing must never go on air empty: say so
     # loudly and fall back to the whole library. This is what a typo, or a

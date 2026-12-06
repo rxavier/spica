@@ -303,12 +303,6 @@ async def enrich_ids(limit: int = 0) -> dict:
     return await asyncio.to_thread(_run)
 
 
-@app.get("/similar")
-async def similar(artist: str, limit: int = 8) -> dict:
-    res = await asyncio.to_thread(store.library().similar, artist, limit)
-    return {"artist": artist, **res}
-
-
 @app.get("/genres")
 async def genres() -> dict:
     """Canonical vocabulary, the raw labels behind it, and what's still unmapped."""

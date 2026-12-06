@@ -76,28 +76,12 @@
           <div class="bar"><span style="width: {{ coverage.popularity.percent }}%"></span></div>
           <div class="sub">{{ coverage.popularity.known }} of {{ coverage.popularity.total }} tracks</div>
         </td>
-        <td class="sub">Kept in the store for a future picker; the ranker does not read it.</td>
-        <td class="sub">ListenBrainz per recording, Last.fm for whatever has no MusicBrainz id.</td>
+        <td class="sub">A station's min/max popularity band, as a percentile within the artist. Artists with too few figures, a low ceiling or mostly zeros are ignored.</td>
+        <td class="sub">ListenBrainz listen counts per recording. Tracks without a MusicBrainz id stay unknown.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="popularity">
             <button class="job-action" type="submit">Fetch</button>
-          </form>
-        </td>
-      </tr>
-      <tr>
-        <td class="strong">Similarity</td>
-        <td>
-          <div class="strong">{{ coverage.similarity.percent }}%</div>
-          <div class="bar"><span style="width: {{ coverage.similarity.percent }}%"></span></div>
-          <div class="sub">{{ coverage.similarity.known }} of {{ coverage.similarity.total }} artists</div>
-        </td>
-        <td class="sub">Kept in the store for a future picker; the ranker does not read it. {% if not providers.lastfm_key %}<strong>No Last.fm key is set</strong>, so this stays empty.{% endif %}</td>
-        <td class="sub">Last.fm's scored neighbours for every artist on the index.</td>
-        <td class="act">
-          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
-            <input type="hidden" name="kind" value="similarity">
-            <button class="job-action" type="submit"{% if not providers.lastfm_key %} disabled title="Set a Last.fm key in Settings"{% endif %}>Fetch</button>
           </form>
         </td>
       </tr>

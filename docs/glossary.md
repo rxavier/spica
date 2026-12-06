@@ -20,8 +20,7 @@ model-facing concept any more.
 | standby | fallback rotation | Airings from the pool while the picker had nothing queued. |
 | pick | `spica/picker/schemas.py` | One chosen track and the strategy that chose it. |
 | shelf (genres) | rollup | The operator's grouping of fine genre labels for station selection. |
-| known / popularity | `track_popularity` | Collected by its job; the ranker does not read it. |
-| similarity | `artist_similarity` | Collected by its job; the ranker does not read it. |
+| popularity | `spica/popularity.py`, `track_popularity` | ListenBrainz listen counts, ranked as a percentile inside the artist; a station's min/max band reads it. |
 | era bucket | `picker/penalties.py` | An equal-population decile of the station's known years, not a calendar decade. |
 | repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a genre, year bucket or artist's share of the last 40 picks. |
 | year unit | `spica/years.py` | One release (or lone recording) looked up once; `year_lookups` remembers hits and misses. |

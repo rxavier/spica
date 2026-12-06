@@ -95,17 +95,15 @@ def test_enrichment_caches_roundtrip(tmp_path):
     conn = navidrome.connect(tmp_path / "index.db")
     with conn:
         enrichment.remember_mbid(conn, "Band", "mbid-1", "navidrome", 1)
-        enrichment.remember_scores(conn, "Band", [("Other", 0.5)], "lastfm", 2)
         enrichment.replace_popularity(
-            conn, [("a", 10, 1, "lastfm", 3)]
+            conn, [("a", 10, 1, "listenbrainz", 3)]
         )
 
     assert enrichment.cached_mbid(conn, "Band") == "mbid-1"
-    assert enrichment.cached_scores(conn, "Band") == [("Other", 0.5)]
     assert enrichment.popularity(conn)[0]["playcount"] == 10
 
 
-def test_coverage_counts_use_the_record_artist(tmp_path):
+def test_coverage_counts_only_listenbrainz_popularity(tmp_path):
     conn = navidrome.connect(tmp_path / "index.db")
     with conn:
         insert_track(
@@ -118,13 +116,14 @@ def test_coverage_counts_use_the_record_artist(tmp_path):
         insert_track(
             conn, id="c", uri="", title="C", artist="Unplayable",
         )
-        for name in ("Band", "Guest", "Unplayable", "Ghost"):
-            enrichment.remember_scores(conn, name, [("Other", 0.5)], "lastfm", 1)
+        enrichment.replace_popularity(
+            conn, [("a", 10, 1, "listenbrainz", 3), ("b", 20, 2, "lastfm", 3),
+                   ("c", 30, 3, "listenbrainz", 3)]
+        )
 
     counts = jobs.coverage_counts(conn)
     assert counts["total"] == 2
-    assert counts["artists_total"] == 1, "album_artist wins; unplayable tracks do not count"
-    assert counts["similarity_known"] == 1, "only a playable record artist is known"
+    assert counts["popularity_known"] == 1, "Last.fm is not a popularity source"
 
 
 def test_jobs_coverage_is_counted_once_per_few_seconds(tmp_path, monkeypatch):
