@@ -164,3 +164,21 @@ def test_the_reembed_job_syncs_and_rebuilds(index, store, monkeypatch):
     result = worker.run_reembed(index, 1, log=lambda *a: None)
     assert result == {"updated": 1, "embedded": 7}
     assert features.get(store, "a0").year == 1994
+
+
+def test_a_partial_failure_fails_the_job_so_the_rest_is_retried(index, monkeypatch):
+    asked: list[str] = []
+
+    def release(mbid):
+        asked.append(mbid)
+        return None if mbid == "rel-1" else ("rg-2", 1999)
+
+    monkeypatch.setattr(enrich, "mb_release_year", release)
+    monkeypatch.setattr(enrich, "mb_recording_year", lambda mbid: 1991)
+    monkeypatch.setattr(enrich, "mb_search_release_year", lambda a, b: ("rg-3", 2003))
+
+    with pytest.raises(RuntimeError):
+        worker.run_years(index, 1, log=lambda *a: None)
+
+    assert worker.missing_years(index) == 1, "the failures stay pending"
+    assert index.execute("SELECT mbz_year FROM tracks WHERE id = 'c0'").fetchone()[0] == 1991

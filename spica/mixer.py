@@ -28,37 +28,6 @@ def command(line: str, timeout: float = 3.0) -> str:
     return buf.decode(errors="replace").replace("END\r\n", "").replace("\r", "").strip()
 
 
-def reload_pool(station) -> bool:
-    """Ask Liquidsoap to re-read the station's pool from its head.
-
-    Best effort. This is the recovery path, not the normal way to apply a rotation:
-    reloading a live playlist replays the buffered request. The pool file is read
-    from its head at the mixer's next start.
-    """
-    try:
-        reply = command(f"pool_{station.id}.reload")
-    except OSError:
-        return False
-    return not reply.startswith("ERROR")
-
-
-def reload_pool_if_empty(station) -> bool:
-    """Reload the playlist only when it has nothing next.
-
-    A reload while a track is playing replays the buffered request, which shows up
-    as the same track twice in the ledger. The pool is therefore left alone during
-    playback; this is only the recovery path for a playlist that failed its initial
-    load (or ran dry) and has no next request to give.
-    """
-    try:
-        reply = command(f"pool_{station.id}.next")
-    except OSError:
-        return False
-    if reply.strip():
-        return False
-    return reload_pool(station)
-
-
 def pending(station) -> int | None:
     """How many requests the station's queue still holds, or None if unreachable.
 

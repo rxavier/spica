@@ -40,8 +40,11 @@ def test_pick_for_matches_the_track_or_the_title(station):
         {"t": stamp(60), "id": "a" * 22, "title": "Time Flies", "reason": "the ranker"},
     ])
     assert ledger.pick_for(station, "a" * 22)["reason"] == "the ranker"
-    assert ledger.reason_for(station, "time flies") == "the ranker"
-    assert ledger.reason_for(station, "something else") == ""
+    assert ledger.reason_for(station, title="time flies") == "the ranker"
+    assert ledger.reason_for(station, title="something else") == ""
+    assert ledger.pick_for(station, "b" * 22, "time flies") == {}, (
+        "a different id with the same title is not that pick"
+    )
 
 
 def test_record_pick_keeps_the_strategy_and_coverage(station):

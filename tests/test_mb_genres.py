@@ -61,8 +61,8 @@ def test_a_failed_ask_is_not_cached(conn, monkeypatch):
     """`None` is "could not ask", not "nothing there": the next run has to try again."""
     monkeypatch.setattr(enrich, "mb_artist_genres",
                         lambda artist, albums=None, mbid=None: None)
-    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
-    assert result["artists"] == 2
+    with pytest.raises(RuntimeError):
+        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
     assert worker.missing_musicbrainz(conn) == 2
     stored = conn.execute("SELECT COUNT(*) FROM mb_artist_genres").fetchone()[0]
     assert stored == 0
@@ -222,10 +222,11 @@ def test_a_failed_release_lookup_is_not_cached(conn, monkeypatch):
     monkeypatch.setattr(enrich, "mb_release_genres",
                         lambda rid: asked.append(rid) or None)
 
-    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
-    assert result["failed"] == 1
+    with pytest.raises(RuntimeError):
+        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
     assert worker.missing_musicbrainz(conn) == 1
-    worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    with pytest.raises(RuntimeError):
+        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
     assert asked == ["rel-1", "rel-1"], "a failed request is retried, not remembered"
 
 

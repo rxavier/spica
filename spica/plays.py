@@ -22,7 +22,7 @@ def _key(artist: str, title: str) -> str:
 def _record(st: config.Station, raw: str) -> None:
     artist, song = queue.split_title(raw)
     row = store.find_track(artist, song or raw)
-    why = ledger.reason_for(st, song or raw)
+    why = ledger.reason_for(st, row["id"] if row else "", song or raw)
     queue.record(
         st,
         row["id"] if row else "",

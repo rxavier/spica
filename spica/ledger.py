@@ -96,13 +96,18 @@ def pick_for(station: config.Station, track_id: str = "", title: str = "",
             continue
         if at < cutoff:
             break
-        if (track_id and str(entry.get("id") or "") == track_id) or (
-            key and norm(entry.get("title")) == key
-        ):
+        # The id is the identity. A title match is only for a track the index
+        # could not resolve; otherwise a rotation airing that shares a title with
+        # a recent pick would be attributed to the picker.
+        if track_id:
+            matched = str(entry.get("id") or "") == track_id
+        else:
+            matched = bool(key) and norm(entry.get("title")) == key
+        if matched:
             return entry
     return {}
 
 
-def reason_for(station: config.Station, title: str) -> str:
-    """The reason the picker gave for a title, if it picked it recently."""
-    return str(pick_for(station, title=title).get("reason") or "")
+def reason_for(station: config.Station, track_id: str = "", title: str = "") -> str:
+    """The reason the picker gave for this track, if it picked it recently."""
+    return str(pick_for(station, track_id=track_id, title=title).get("reason") or "")

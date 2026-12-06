@@ -19,7 +19,7 @@ import secrets
 import sqlite3
 import time
 
-from . import config, features, gain, navidrome, queue, subsonic
+from . import config, features, gain, mixer, navidrome, queue, subsonic
 from . import tags as tag_store
 from .atomic import atomic_write
 from .queries import tracks as track_queries
@@ -89,6 +89,22 @@ def _index_of(lines: list[str], track_id: str) -> int | None:
     return None
 
 
+def _on_air_id(st: config.Station, rows) -> str:
+    """The id of the track the mixer is playing, matched from its now-file stamp."""
+    artist, title = queue.split_title(mixer.now_tail(st))
+    if not title:
+        return ""
+    wanted_title = navidrome.name_key(title)
+    by_title = [row for row in rows if navidrome.name_key(row["title"]) == wanted_title]
+    if not by_title:
+        return ""
+    wanted_artist = navidrome.name_key(artist)
+    exact = [row for row in by_title
+             if navidrome.name_key(row["artist"]) == wanted_artist]
+    chosen = exact or by_title
+    return str(chosen[0]["id"]) if len(chosen) == 1 else ""
+
+
 def _rewrite(st: config.Station, lines: list[str]) -> None:
     atomic_write(st.pool_file, "\n".join(lines) + "\n")
 
@@ -150,19 +166,22 @@ def rewind_to(st: config.Station, track_id: str, log=print) -> bool:
     return False
 
 
-def resume_after_last_played(stations: list[config.Station], last_played, log=print) -> None:
-    """Rotate each pool so it starts after the track that played last.
+def resume_after_now_playing(conn, stations: list[config.Station], log=print) -> None:
+    """Rotate each pool so its head follows the track actually on air.
 
-    Liquidsoap restarts a playlist from its first line, and the order is
-    deterministic per day, so after a mixer restart you would hear the same
-    opening sequence again. Rotating keeps the order intact but moves the head:
-    the list is a loop, so nothing is lost, and nothing is shuffling.
+    The ledger can lag the mixer by a poll, so prefer the now-file stamp; fall back
+    to the last recorded play when the now file is gone. A reload then starts with
+    the next track, not a replay of the one that is playing.
     """
     for st in stations:
-        last = last_played(st)
-        if not last or not last.get("id"):
+        rows = navidrome.rows_for_station(conn, st)
+        current = _on_air_id(st, rows)
+        if current:
+            if _rotate_after(st, current):
+                log(f"pool {st.id}: resumes after the track on air")
             continue
-        if _rotate_after(st, last["id"]):
+        last = (queue.recent(st, 1) or [{}])[-1]
+        if last.get("id") and _rotate_after(st, last["id"]):
             log(f"pool {st.id}: resumed after {last.get('artist')} — {last.get('title')}")
 
 
@@ -224,7 +243,7 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
                 rows = kept
         ordered = order(st, rows, seed_artists=recent_artists, seed_album=last_album)
         st.pool_file.parent.mkdir(parents=True, exist_ok=True)
-        body_lines: list[str] = []
+        pairs: list[tuple[str, str]] = []
         seen: set[str] = set()
         for r in ordered:
             # The gain rides on the line as Liquidsoap's liq_amplify annotation, so
@@ -233,9 +252,17 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
             if r["id"] in seen:  # the same track reached twice
                 continue
             seen.add(r["id"])
-            body_lines.append(uri)
-        body = "\n".join(body_lines)
+            pairs.append((r["id"], uri))
+        # A watch reload starts at the first line: put the next track there, so the
+        # one on air is not replayed.
+        current = _on_air_id(st, rows)
+        if current:
+            for i, (track_id, _uri) in enumerate(pairs):
+                if track_id == current:
+                    pairs = pairs[i + 1:] + pairs[:i + 1]
+                    break
+        body = "\n".join(uri for _track_id, uri in pairs)
         atomic_write(st.pool_file, body + "\n")
-        counts[st.id] = len(body_lines)
-        log(f"pool {st.id}: {len(body_lines)} tracks")
+        counts[st.id] = len(pairs)
+        log(f"pool {st.id}: {len(pairs)} tracks")
     return counts

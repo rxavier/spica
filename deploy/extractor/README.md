@@ -20,7 +20,11 @@ a binary and the worker falls back to the published binary (and reports that the
 platform is unsupported).
 
 To update the extractor, change the Essentia commit/hash in `build.sh`, refresh
-`decode-once.patch` against that commit, rebuild the worker image, and re-run the
-parity check in `tests/`/`tools/` against the published binary before adopting
-it. Keep the patch and `build.sh` available: they are the Corresponding Source
+`decode-once.patch` against that commit, rebuild the worker image, and compare it
+with the published binary before adopting it:
+
+    uv run python -m tools.compare_extractor         /opt/spica-extractor/streaming_extractor_music         /tmp/published/streaming_extractor_music         track.flac
+
+It reports the maximum relative delta over the 443 shared scalars and exits
+non-zero when one moves past `--tolerance` (0.1% by default). Keep the patch and `build.sh` available: they are the Corresponding Source
 for the AGPL binary in the worker image.

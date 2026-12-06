@@ -50,8 +50,6 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
     log(f"refresh: {tracks} tracks indexed, rewriting pools")
     stations = config.load_stations()
     counts = pool.write_pools(conn, stations, log=log)
-    # Keep whatever is on air where it is: start each pool after the last play.
-    pool.resume_after_last_played(stations, lambda st: (queue.recent(st, 1) or [{}])[-1], log=log)
     jobs.progress(conn, job_id, 2, 2)
     return {"tracks": tracks, "pools": counts}
 
@@ -190,6 +188,7 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
     total = len(todo) + len(releases)
     jobs.progress(conn, job_id, 0, total)
     found = 0
+    artist_failures = 0
     for i, row in enumerate(todo, 1):
         artist = row["artist"]
         # Navidrome already knows which artist this is; the name search is what failed on
@@ -209,6 +208,8 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
                 )
             if info.get("genres"):
                 found += 1
+        else:
+            artist_failures += 1
         jobs.progress(conn, job_id, i, total)
         if i % 20 == 0 or i == total:
             log(f"musicbrainz {i}/{total} ({found} with genres)")
@@ -253,6 +254,9 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
             log(f"musicbrainz releases {i}/{len(releases)} "
                 f"({release_found} with genres)")
 
+    if artist_failures or failures:
+        raise RuntimeError(
+            f"musicbrainz: {artist_failures} artist(s) and {failures} release(s) failed")
     inferred = _infer_from_artist(conn)
     if inferred:
         log(f"musicbrainz inferred {inferred} track(s) from their artist")
@@ -315,8 +319,10 @@ def run_years(conn, job_id: int, log=print) -> dict:
         jobs.progress(conn, job_id, i, total)
         if i % 20 == 0 or i == total:
             log(f"years {i}/{total} units ({filled_tracks} tracks, {filled_units} found)")
-    if failures and not filled_units:
-        raise RuntimeError(f"no release year could be looked up ({failures} failed)")
+    if failures:
+        # The successful units are cached, so the hourly retry asks only the
+        # failures. A partial run must not leave the automatic loop stalled.
+        raise RuntimeError(f"{failures} release year lookup(s) failed")
     if filled_tracks and config.ANALYSIS:
         # Only now is it safe to build the embeddings that the old year touched.
         jobs.create(conn, "reembed")
