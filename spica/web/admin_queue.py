@@ -11,8 +11,6 @@ window onto it.
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import HTMLResponse
 
@@ -23,7 +21,7 @@ from .. import mixer
 from .. import presence
 from .. import store, subsonic
 from ..queries import tracks as track_queries
-from .shared import LOCAL_TZ, now_playing, templates
+from .shared import now_playing, templates, utc_display
 
 log = logging.getLogger("radio")
 
@@ -31,13 +29,6 @@ router = APIRouter(dependencies=[Depends(auth.require_admin_page)])
 
 # How many picks the pane shows. The log keeps more; this is what fits a screen.
 ROWS = 100
-
-
-def _local(iso: str) -> str:
-    moment = ledger.parse_stamp(iso)
-    if moment is None:
-        return iso or ""
-    return datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
 
 
 def _next_track(station) -> dict:
@@ -65,7 +56,7 @@ def _stations_view() -> list[dict]:
         for entry in reversed(ledger.recent_picks(st, ROWS)):
             picks.append(
                 {
-                    "at": _local(entry.get("t", "")),
+                    "at": utc_display(entry.get("t", "")),
                     "t": entry.get("t", ""),
                     "id": entry.get("id", ""),
                     "title": entry.get("title", ""),

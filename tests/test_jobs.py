@@ -197,12 +197,9 @@ def test_a_release_slice_note_hides_the_artist_zeros():
     assert "600 tracks from release" in note and "1,200 remaining" in note
 
 
-def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):
-    from zoneinfo import ZoneInfo
+def test_job_times_are_epoch_and_iso_utc(tmp_path):
+    from spica import jobs, navidrome
 
-    from spica import config, jobs, navidrome
-
-    monkeypatch.setattr(config, "LOCAL_TZ", ZoneInfo("UTC"))
     conn = navidrome.connect(tmp_path / "index.db")
     job_id = jobs.create(conn, "refresh")
     jobs.claim(conn)
@@ -212,6 +209,5 @@ def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):
     assert isinstance(stored["finished_at"], int), "epoch seconds, not a formatted string"
 
     recent = jobs.recent(conn, 1)[0]
-    assert recent["finished_iso"].endswith("Z")
-    assert len(recent["finished_local"]) == 16, "YYYY-MM-DD HH:MM"
-    assert recent["finished_local"] == recent["finished_iso"][:16].replace("T", " ")
+    assert recent["finished_iso"].endswith("Z"), "the browser localises this stamp"
+    assert "finished_local" not in recent

@@ -15,9 +15,7 @@ import json
 import math
 import sqlite3
 import time
-from datetime import datetime
-
-from . import config, ledger
+from . import ledger
 from . import years as year_store
 from .queries import jobs as job_queries
 
@@ -92,13 +90,6 @@ def _iso(ts) -> str:
     return ledger.utc_stamp(int(ts)) if ts else ""
 
 
-def _local(ts) -> str:
-    """The server's own clock, for a browser that cannot localise the stamp."""
-    if not ts:
-        return ""
-    return datetime.fromtimestamp(int(ts), tz=config.LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
-
-
 def _took(row: dict) -> str:
     """How long the job ran, in the plainest form."""
     start, end = row.get("started_at"), row.get("finished_at")
@@ -164,7 +155,6 @@ def recent(conn: sqlite3.Connection, limit: int = 10) -> list[dict]:
         item["started_iso"] = _iso(item.get("started_at"))
         finished = item.get("finished_at") or item.get("created_at")
         item["finished_iso"] = _iso(finished)
-        item["finished_local"] = _local(finished)
         item["took"] = _took(item)
         item["note"] = _note(item)
         item["label"] = KIND_LABELS.get(item.get("kind", ""), item.get("kind", ""))

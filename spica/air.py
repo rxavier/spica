@@ -65,6 +65,6 @@ def air_pick(st, pick, *, displace: bool = False, log=print) -> Aired:
         "pushed": time.time(),
         "queued": line,
         "why": pick.reason,
-        "at": time.strftime("%H:%M:%S"),
+        "at": time.strftime("%H:%M:%S", time.gmtime()),
     }
     return Aired(True, position=position, displaced=displaced)

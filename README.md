@@ -57,7 +57,7 @@ mkdir spica && cd spica
 curl -O https://raw.githubusercontent.com/rxavier/spica/main/deploy/compose.yaml
 curl -o .env https://raw.githubusercontent.com/rxavier/spica/main/deploy/.env.example
 chmod 600 .env
-$EDITOR .env        # the three passwords, your Navidrome address, your timezone
+$EDITOR .env        # the three passwords, your Navidrome address, log timezone
 docker compose up -d
 ```
 
@@ -328,7 +328,7 @@ rack.
 | `SPICA_ADMIN_PASSWORD` | — | console password; empty disables writes |
 | `ICECAST_SOURCE_PASSWORD` | — | Icecast source password (the mixer) |
 | `ICECAST_ADMIN_PASSWORD` | generated | Icecast's own admin pages, first run |
-| `TZ` | `UTC` | logs and the console's fallback clock |
+| `TZ` | `UTC` | container log timestamps; the console uses each browser's clock |
 | `SPICA_PUBLIC_URL` | — | the address in stream URLs and links; also the first-run Icecast hostname |
 | `MB_USER_AGENT` | the project default | MusicBrainz contact |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |

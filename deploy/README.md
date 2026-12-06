@@ -24,7 +24,8 @@ openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
 openssl rand -hex 16   # SPICA_ADMIN_PASSWORD
 ```
 
-Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`, and `TZ`.
+Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`. `TZ` only affects
+container log timestamps; the console shows each browser's own clock.
 
 `.env` is not quite the only place a credential lives: the radio's Subsonic token is
 derived from a salt kept in `state/` and never expires, so `state/` is worth as much as

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import timezone, datetime
 from pathlib import Path
 
 from .. import config, features, jobs, rules
@@ -164,7 +164,9 @@ SOURCE_LABELS = {
 }
 
 
-LOCAL_TZ = config.LOCAL_TZ
+def utc_display(stamp: str) -> str:
+    """The server-side fallback for a time: the UTC stamp, formatted."""
+    return stamp[:16].replace("T", " ") if stamp else ""
 
 
 def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
@@ -172,14 +174,13 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
     live = store.norm(f"{now.get('artist', '')} {now.get('song', '')}") if now else ""
     rows = list(reversed(queue.recent(st, limit)))
     for row in rows:
-        # the ledger prints a time in the margin, and the browser corrects it to
-        # the listener's own clock; the server value is the fallback, in the
-        # station's timezone rather than UTC.
+        # The ledger stores UTC; the browser rewrites this fallback to the
+        # listener's own clock from the data-t stamp.
         stamp = row.get("t") or ""
         row["stamp"] = stamp
         moment = ledger.parse_stamp(stamp)
         row["clock"] = (
-            datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%H:%M")
+            datetime.fromtimestamp(moment, tz=timezone.utc).strftime("%H:%M")
             if moment is not None else ""
         )
         album_id = store.album_for(row.get("id", ""))
