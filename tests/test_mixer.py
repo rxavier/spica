@@ -29,3 +29,29 @@ def test_pending_uris_unwraps_the_escaping_around_the_gain_annotation(monkeypatc
         'annotate:liq_amplify="-10.9 dB":http://host/rest/stream?id=abc123'
     ]
     assert mixer.queued_ids(station) == ["abc123"]
+
+
+def test_reload_pool_asks_the_control_server(monkeypatch):
+    station = type("S", (), {"id": "alt"})()
+    sent: list[str] = []
+    monkeypatch.setattr(
+        mixer, "command", lambda line, timeout=3.0: sent.append(line) or "OK")
+    assert mixer.reload_pool(station) is True
+    assert sent == ["pool_alt.reload"]
+
+
+def test_reload_pool_reports_a_refused_reload(monkeypatch):
+    station = type("S", (), {"id": "alt"})()
+    monkeypatch.setattr(
+        mixer, "command", lambda line, timeout=3.0: "ERROR: no such source")
+    assert mixer.reload_pool(station) is False
+
+
+def test_reload_pool_is_best_effort_when_the_mixer_is_down(monkeypatch):
+    station = type("S", (), {"id": "alt"})()
+
+    def boom(line, timeout=3.0):
+        raise OSError("no route")
+
+    monkeypatch.setattr(mixer, "command", boom)
+    assert mixer.reload_pool(station) is False

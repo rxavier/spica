@@ -28,6 +28,21 @@ def command(line: str, timeout: float = 3.0) -> str:
     return buf.decode(errors="replace").replace("END\r\n", "").replace("\r", "").strip()
 
 
+def reload_pool(station) -> bool:
+    """Ask Liquidsoap to re-read the station's pool from its head.
+
+    Best effort: a mixer that is not up (or a test) simply says no, and the next
+    write tries again. `reload_mode="watch"` is not enough on its own because an
+    atomic rewrite replaces the inode, and a playlist that failed its initial load
+    never retries by itself.
+    """
+    try:
+        reply = command(f"pool_{station.id}.reload")
+    except OSError:
+        return False
+    return not reply.startswith("ERROR")
+
+
 def pending(station) -> int | None:
     """How many requests the station's queue still holds, or None if unreachable.
 
