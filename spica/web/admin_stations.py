@@ -9,6 +9,7 @@ from urllib.parse import quote
 from .. import config
 from .. import navidrome
 from .. import pool
+from .. import rules
 from .. import store
 from .. import auth
 from ..queries import labels as label_queries
@@ -40,7 +41,7 @@ STATION_ARTISTS_PER_PAGE = 30
 def _station_artist_page(conn, station, q: str = "", page: int = 1) -> dict:
     """One page of every artist the station's saved rules can play."""
     q = (q or "").strip()[:80]
-    rows = navidrome.rows_for_station(conn, station)
+    rows = rules.rows_for_station(conn, station)
     counts = Counter((row["album_artist"] or row["artist"] or "?") for row in rows)
     if q:
         folded = navidrome.name_key(q)

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from spica import features
-from spica_analyzer import extractor
+from spica_analyzer import audio, extractor
 from spica_analyzer import pipeline
 
 LOW = [f"ll_lowlevel_f{i:03d}" for i in range(377)]
@@ -168,7 +168,7 @@ def test_an_id3_tag_in_front_of_a_flac_is_stripped(tmp_path):
     tag = _id3(b"TIT2" + b"x" * 40)
     source = tmp_path / "track"
     source.write_bytes(tag + b"fLaC" + b"\\x00" * 64)
-    prepared = worker._prepare_audio(source)
+    prepared = audio.prepare_audio(source)
     assert prepared.name == "track.flac"
     assert prepared.read_bytes().startswith(b"fLaC")
 
@@ -178,7 +178,7 @@ def test_an_id3_tag_in_front_of_an_mp3_is_kept(tmp_path):
 
     source = tmp_path / "track"
     source.write_bytes(_id3(b"TAG" * 8) + b"\\xff\\xfb" + b"\\x00" * 64)
-    prepared = worker._prepare_audio(source)
+    prepared = audio.prepare_audio(source)
     assert prepared.name == "track.mp3"
     assert prepared.read_bytes().startswith(b"ID3")
 
@@ -188,7 +188,7 @@ def test_a_plain_file_is_named_by_its_magic(tmp_path):
 
     source = tmp_path / "track"
     source.write_bytes(b"fLaC" + b"\\x00" * 32)
-    assert worker._prepare_audio(source).name == "track.flac"
+    assert audio.prepare_audio(source).name == "track.flac"
 
 
 def test_stripping_does_not_clobber_the_source_when_the_name_matches(tmp_path):
@@ -196,6 +196,6 @@ def test_stripping_does_not_clobber_the_source_when_the_name_matches(tmp_path):
 
     source = tmp_path / "track.flac"
     source.write_bytes(_id3(b"TIT2" + b"x" * 20) + b"fLaC" + b"\x00" * 64)
-    prepared = worker._prepare_audio(source, "flac")
+    prepared = audio.prepare_audio(source, "flac")
     assert prepared != source
     assert prepared.read_bytes().startswith(b"fLaC")

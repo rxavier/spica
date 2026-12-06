@@ -19,7 +19,7 @@ import secrets
 import sqlite3
 import time
 
-from . import config, features, gain, mixer, navidrome, queue, subsonic
+from . import config, features, gain, mixer, navidrome, queue, rules, subsonic
 from . import tags as tag_store
 from .atomic import atomic_write
 from .queries import tracks as track_queries
@@ -174,7 +174,7 @@ def resume_after_now_playing(conn, stations: list[config.Station], log=print) ->
     the next track, not a replay of the one that is playing.
     """
     for st in stations:
-        rows = navidrome.rows_for_station(conn, st)
+        rows = rules.rows_for_station(conn, st)
         current = _on_air_id(st, rows)
         if current:
             if _rotate_after(st, current):
@@ -228,7 +228,7 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
         if store is not None:
             store.close()
     for st in stations:
-        rows = navidrome.rows_for_station(conn, st)
+        rows = rules.rows_for_station(conn, st)
         if st.exclude_instrumental and tag_map:
             kept = [r for r in rows
                     if not tag_store.instrumental(tag_map.get(r["id"]))]

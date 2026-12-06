@@ -1,0 +1,77 @@
+"""First-release years: one lookup per release, hits and misses cached."""
+
+from __future__ import annotations
+
+import time
+
+from .. import config, enrich, jobs
+from .. import years as year_lib
+from ..queries import enrichment as enrich_queries
+from ..queries import tracks as track_queries
+
+
+def missing_years(conn) -> int:
+    """Release/recording lookups the years job has not made yet."""
+    return len(year_lib.units(conn))
+
+
+def _year_for_unit(unit) -> tuple[str, int] | None:
+    """(mbid, year) for one unit; None when MusicBrainz could not be asked."""
+    if unit.kind == "release":
+        if unit.mbid:
+            return enrich.mb_release_year(unit.mbid)
+        return enrich.mb_search_release_year(unit.artist, unit.album)
+    if unit.kind == "recording":
+        if unit.mbid:
+            year = enrich.mb_recording_year(unit.mbid)
+            return None if year is None else (unit.mbid, year)
+        return enrich.mb_search_recording_year(unit.artist, unit.title)
+    # Nothing to search with (no album, artist or title): cache the dead end so the
+    # follow-up loop stops counting it, and leave the album fallback in place.
+    return "", 0
+
+
+def run_years(conn, job_id: int, log=print) -> dict:
+    """Fill the ranker's year input, one release (or lone recording) at a time.
+
+    A whole album is one unit, so a tagged-release lookup fills every track on it.
+    A compilation's tracks go through the recording instead, because the album's
+    year is not the song's. A definitive miss is cached so the next refresh does not
+    ask again; a failed request is not cached and fails the job only when nothing at
+    all came back, so the hourly retry can try later.
+    """
+    todo = year_lib.units(conn)
+    total = len(todo)
+    jobs.progress(conn, job_id, 0, total)
+    if not total:
+        return {"units": 0, "filled": 0, "tracks": 0, "note": "every year is checked"}
+
+    filled_units = filled_tracks = failures = 0
+    for i, unit in enumerate(todo, 1):
+        answer = _year_for_unit(unit)
+        if answer is None:
+            failures += 1
+        else:
+            mbid, year = answer
+            with conn:
+                enrich_queries.remember_year(
+                    conn, unit.key, mbid, year, int(time.time()))
+                if year and unit.kind != "track":
+                    track_queries.set_mbz_years(conn, unit.track_ids, year)
+            if year:
+                filled_units += 1
+                filled_tracks += len(unit.track_ids)
+        jobs.progress(conn, job_id, i, total)
+        if i % 20 == 0 or i == total:
+            log(f"years {i}/{total} units ({filled_tracks} tracks, {filled_units} found)")
+    if failures:
+        # The successful units are cached, so the hourly retry asks only the
+        # failures. A partial run must not leave the automatic loop stalled.
+        raise RuntimeError(f"{failures} release year lookup(s) failed")
+    if filled_tracks and config.ANALYSIS:
+        # Only now is it safe to build the embeddings that the old year touched.
+        jobs.create(conn, "reembed")
+    return {"units": total, "filled": filled_units, "tracks": filled_tracks,
+            "failed": failures}
+
+

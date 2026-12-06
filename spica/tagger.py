@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .queries import tags as tag_queries
 from .ranker import _gelu, load_safetensors
 
 BASE = "https://huggingface.co/rxavier/spica-tagger/resolve/main/"
@@ -71,6 +72,9 @@ class Tagger:
         self.weights = weights
         self.feature_columns = list(config["feature_columns"])
         self.targets = list(config["targets"])
+        if tuple(self.targets) != tuple(tag_queries.TARGETS):
+            raise ValueError(
+                "tagger target order does not match the tag table")
         self.target_index = {name: i for i, name in enumerate(self.targets)}
         self._indices: dict[tuple[str, ...], list[int]] = {}
         self.mean = np.asarray(config["feature_mean"], dtype=np.float32)

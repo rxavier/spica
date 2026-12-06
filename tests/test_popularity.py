@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from spica import config, navidrome, popularity
+from spica import config, navidrome, popularity, rules
 from spica.queries import enrichment
 from tests.factories import insert_track
 
@@ -98,5 +98,5 @@ def test_a_band_that_matches_nothing_is_ignored(conn):
 def test_the_station_match_applies_the_band(conn, monkeypatch):
     ranked = _seed(conn, "Ranked", [0, 100, 200, 300, 400])
     station = config.Station(id="x", name="X", min_popularity=90)
-    rows = navidrome.rows_for_station(conn, station)
+    rows = rules.rows_for_station(conn, station)
     assert {row["id"] for row in rows} == {ranked[4]}

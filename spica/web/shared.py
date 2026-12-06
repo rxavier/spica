@@ -8,7 +8,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from .. import config, features, jobs
+from .. import config, features, jobs, rules
 from ..atomic import atomic_write
 from .. import genres as genre_lib
 from .. import liqgen
@@ -17,6 +17,7 @@ from .. import ledger
 from .. import mixer
 from .. import navidrome
 from .. import queue
+from .. import rules
 from .. import store
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
@@ -208,7 +209,7 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
 def pool_preview(st) -> dict:
     """What the station's rules actually select, so the admin can see the result."""
     conn = store.conn()
-    rows = navidrome.rows_for_station(conn, st)
+    rows = rules.rows_for_station(conn, st)
     artists = {(r["album_artist"] or r["artist"] or "?") for r in rows}
     albums = {
         (r["album_artist"] or r["artist"] or "?") + " — " + (r["album"] or "?")

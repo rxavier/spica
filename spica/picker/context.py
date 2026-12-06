@@ -14,7 +14,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .. import config, features, navidrome
+from .. import config, features, navidrome, rules
 from .. import genres as genres_module
 from .. import ranker as ranker_module
 from .. import tags as tag_store
@@ -72,7 +72,7 @@ class LibraryCaches:
         key = (station, self.index_stamp(), aliases)
         if self._matcher_cache is not None and self._matcher_cache[0] == key:
             return self._matcher_cache[1]
-        ok = navidrome.station_matcher(self.conn, station, self.labels_by_track())
+        ok = rules.station_matcher(self.conn, station, self.labels_by_track())
         self._matcher_cache = (key, ok)
         return ok
 
@@ -83,7 +83,7 @@ class LibraryCaches:
         if (self._rows_cache is not None and self._rows_cache[0] is station
                 and now - self._rows_cache[1] < 5.0):
             return self._rows_cache[2], self._rows_cache[3]
-        rows, fallback = navidrome.station_match(
+        rows, fallback = rules.station_match(
             self.conn, station, matcher=self.matcher(station))
         self._rows_cache = (station, now, rows, fallback)
         return rows, fallback
