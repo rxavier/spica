@@ -5,9 +5,8 @@ The store is versioned twice: one version for the feature pipeline (extractor +
 flattening) and one per embedding model, so a changed model re-embeds from stored
 features without decoding audio again.
 
-``track_features`` and ``track_embeddings`` are new tables in the same
-``analysis.db`` the old EffNet pipeline uses; the old ``track_analysis`` table is
-dropped when that pipeline is removed.
+``track_features`` and ``track_embeddings`` live in ``analysis.db`` beside the
+feature store. The old EffNet tables are not used by this pipeline.
 """
 
 from __future__ import annotations
@@ -74,9 +73,25 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
+# sqlite3.Connection is not weak-referenceable. The store path identifies the
+# schema, and the dims are immutable once registered, so a process-lifetime map
+# keyed by (path, kind) is enough.
+_DIMS: dict[tuple[str, str], list[str]] = {}
+
+
+def _store_path(conn: sqlite3.Connection) -> str:
+    row = conn.execute("PRAGMA database_list").fetchone()
+    return str(row["file"] or "") if row else ""
+
+
 def dims(conn: sqlite3.Connection, kind: str) -> list[str]:
-    return [row["name"] for row in conn.execute(
-        "SELECT name FROM feature_dims WHERE kind = ? ORDER BY ordinal", (kind,))]
+    key = (_store_path(conn), kind)
+    names = _DIMS.get(key)
+    if names is None:
+        names = [row["name"] for row in conn.execute(
+            "SELECT name FROM feature_dims WHERE kind = ? ORDER BY ordinal", (kind,))]
+        _DIMS[key] = names
+    return names
 
 
 def set_dims(conn: sqlite3.Connection, kind: str, names: list[str]) -> None:
@@ -84,6 +99,7 @@ def set_dims(conn: sqlite3.Connection, kind: str, names: list[str]) -> None:
         conn.executemany(
             "INSERT OR IGNORE INTO feature_dims (kind, name, ordinal) VALUES (?,?,?)",
             [(kind, name, i) for i, name in enumerate(names)])
+    _DIMS.pop((_store_path(conn), kind), None)
 
 
 def insert_feature(conn: sqlite3.Connection, values: tuple) -> None:

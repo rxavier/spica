@@ -156,13 +156,23 @@ def fetch(directory: str | Path, log=print) -> Path:
     return directory
 
 
+_MODEL_IDS: dict[tuple[str, tuple], str] = {}
+
+
 def model_id(directory: str | Path) -> str:
     """A short id for a checkpoint and its preprocessing (the embedding cache key)."""
     directory = Path(directory)
+    files = [directory / name for name in ("config.json", "model.safetensors")]
+    key = (str(directory), tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in files))
+    cached = _MODEL_IDS.get(key)
+    if cached is not None:
+        return cached
     digest = hashlib.sha256()
-    for name in ("config.json", "model.safetensors"):
-        digest.update((directory / name).read_bytes())
-    return digest.hexdigest()[:16]
+    for path in files:
+        digest.update(path.read_bytes())
+    value = digest.hexdigest()[:16]
+    _MODEL_IDS[key] = value
+    return value
 
 
 def load_safetensors(path: str | Path) -> dict[str, np.ndarray]:

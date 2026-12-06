@@ -102,7 +102,6 @@ def test_a_miss_is_cached_and_not_asked_again(index, monkeypatch):
 
     worker.run_years(index, 1, log=lambda *a: None)
     assert worker.missing_years(index) == 0
-    assert years.paused(index) is False, "a checked miss is not a pending year"
 
     worker.run_years(index, 1, log=lambda *a: None)
     assert asked == ["rel-1"]
@@ -115,17 +114,16 @@ def test_a_failed_lookup_is_not_cached(index, monkeypatch):
     assert worker.missing_years(index) == 3, "the dead end is checked; the failures are not"
 
 
-def test_analysis_is_paused_while_years_are_pending(index):
-    assert years.status(index)["paused"] is True
+def test_pending_years_are_the_analysis_work_list(index):
+    assert years.status(index)["pending"] == 4
     assert years.pending_track_ids(index) == {"a0", "a1", "a2", "c0", "b0", "z0"}
 
 
-def test_analysis_is_not_paused_once_every_year_is_checked(index, monkeypatch):
+def test_a_checked_year_leaves_no_pending_units(index, monkeypatch):
     _silence(monkeypatch)
     worker.run_years(index, 1, log=lambda *a: None)
     status = years.status(index)
     assert status["pending"] == 0
-    assert status["paused"] is False
     assert status["unknown"] == 6, "the album year is absent here, so every year is unknown"
 
 

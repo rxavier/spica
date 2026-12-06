@@ -10,7 +10,6 @@ from .. import config
 from .. import navidrome
 from .. import pool
 from .. import store
-from .. import years
 from .. import auth
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
@@ -82,10 +81,9 @@ async def admin_station_artists(request: Request, station_id: str, q: str = "", 
 @router.get("/admin/stations", response_class=HTMLResponse)
 async def admin_stations(request: Request):
     items = await asyncio.to_thread(_raw_stations)
-    year_gate = await asyncio.to_thread(years.status, store.conn())
     return templates.TemplateResponse(
         request, "admin_stations.html",
-        {"items": items, "stations": store.stations(), "year_gate": year_gate},
+        {"items": items, "stations": store.stations()},
     )
 
 
@@ -202,6 +200,7 @@ def _apply_form(item: dict, station_id: str, *, name: str,
     duration_min, duration_max = _durations(min_duration, max_duration)
     popularity_min, popularity_max = _percentile_band(min_popularity, max_popularity)
     item.pop("description", None)
+    item.pop("popularity", None)
     item.update(
         {
             "streams": list(wanted_streams),

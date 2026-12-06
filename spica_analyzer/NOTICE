@@ -1,7 +1,8 @@
 Spica's analyzer is not MIT. It runs Essentia's extractor, which is
 AGPL-3.0-or-later, and the combination is AGPL-3.0-or-later. The picker
-package, spica/, and the ranker model (rxavier/spica-ranker) are MIT and do
-not depend on anything in this directory.
+process and the ranker model (rxavier/spica-ranker) are MIT. The worker process
+imports this package, so the worker image and the code path that runs it are
+AGPL-3.0-or-later.
 
 1. AcousticBrainz's extractor
 

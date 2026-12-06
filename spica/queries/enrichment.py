@@ -122,12 +122,6 @@ def fresh_mb_genre_keys(conn: sqlite3.Connection, cutoff: int) -> set[str]:
 # ------------------------------------------------------------ MusicBrainz years
 
 
-def year_row(conn: sqlite3.Connection, key: str) -> sqlite3.Row | None:
-    return conn.execute(
-        "SELECT mbid, year, fetched_at FROM year_lookups WHERE key = ?", (key,)
-    ).fetchone()
-
-
 def remember_year(
     conn: sqlite3.Connection, key: str, mbid: str, year: int, fetched_at: int
 ) -> None:

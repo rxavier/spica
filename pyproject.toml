@@ -13,8 +13,8 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The picker scores embeddings; the analyzer runs the same numpy forward pass and
-# a pure-Python Gaia chain. numpy is the only optional dependency either half has.
+# The picker scores embeddings; the analyzer runs the same numpy forward pass and the
+# tagger. numpy is the only optional dependency either half has.
 vectors = ["numpy>=1.26"]
 
 [dependency-groups]

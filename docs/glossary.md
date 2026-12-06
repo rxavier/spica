@@ -8,9 +8,9 @@ model-facing concept any more.
 | picker | `spica/picker/rank.py` | One pick: eligible tracks minus the live guards, context, score, choose. |
 | candidate | `rank.candidates` | A station's tracks after its rules and the live exclusions. |
 | guards | `spica/picker/memory.py` | On air, queued, last 40 plays, last 12 record artists, last album. |
-| context | `rank._context` | The last six aired tracks with an embedding, oldest first. |
-| top-k | `rank.choose` | Sample from the k best scores, thinned to one track per artist and album, with a temperature. |
-| argmax | `rank.choose` | Take the single best score. |
+| context | `rank._context` | The last six picker picks with an embedding, plus the rotation track on air, oldest first. |
+| top-k | `rank._draw` | Sample from the k best scores, thinned to one track per artist and album, with a temperature. |
+| argmax | `rank._draw` | Take the single best score. |
 | fallback | `rank.pick_next` | A uniform draw when there is no context or too little coverage. |
 | coverage | `features.coverage` | Share of playable tracks with features, and with embeddings. |
 | feature store | `spica/features.py`, `state/analysis.db` | The 443 low-level scalars, the year and the 256-d embedding. |

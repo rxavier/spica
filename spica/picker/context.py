@@ -143,48 +143,37 @@ class LibraryCaches:
         return self._ranker
 
     def embeddings(self):
-        """Every current embedding, cached until analysis.db changes."""
+        """Every current embedding, reloaded at most once a minute.
+
+        The analysis store commits one row at a time, so its mtime changes on every
+        track during a backfill; keying the cache on that reloaded every vector on
+        nearly every pick.
+        """
         store = self.feature_store()
         model = self.model()
         if store is None or model is None:
             return None
-        try:
-            stamp = features.store_path().stat().st_mtime_ns
-        except OSError:
-            return None
-        if self._embeddings is None or self._embeddings_at != stamp:
+        now = time.monotonic()
+        if self._embeddings is None or now - (self._embeddings_at or 0.0) > 60:
             try:
                 self._embeddings = features.embeddings(store, model)
             except Exception as exc:  # noqa: BLE001 - an old schema falls back
                 _warn("analysis", exc)
                 return None
-            self._embeddings_at = stamp
+            self._embeddings_at = now
         return self._embeddings
 
     def tags(self):
-        """Tag rows for the current tagger, cached until analysis.db changes."""
+        """Tag rows for the current tagger, reloaded at most once a minute."""
         store = self.feature_store()
         if store is None:
             return {}
-        try:
-            stamp = features.store_path().stat().st_mtime_ns
-        except OSError:
-            return {}
-        if self._tags is None or self._tags_at != stamp:
+        now = time.monotonic()
+        if self._tags is None or now - (self._tags_at or 0.0) > 60:
             try:
                 self._tags = tag_queries.by_track(store, tag_store.VERSION)
             except Exception as exc:  # noqa: BLE001 - an old schema falls back
                 _warn("tags", exc)
                 return {}
-            self._tags_at = stamp
+            self._tags_at = now
         return self._tags
-
-    def coverage(self) -> dict | None:
-        store = self.feature_store()
-        if store is None:
-            return None
-        try:
-            return features.coverage(self.conn, store)
-        except Exception as exc:  # noqa: BLE001
-            _warn("analysis", exc)
-            return None

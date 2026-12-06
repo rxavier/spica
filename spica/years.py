@@ -12,10 +12,9 @@ the fallback. One lookup covers a whole release, so the job works in *units*:
 A unit is done when `year_lookups` has a fresh row, whether it found a year or not:
 a miss is an answer, or the same unfindable record is asked again on every refresh.
 
-The gate reads the same table. While units are still pending and the share of tracks
-with a first-release year is under the floor, an embedding would bake in the album
-year, so the worker does not queue analysis. Once the job has tried everything, the
-gate opens even if some years are unknown: the encoder has a `known` input for that.
+Analysis holds back only the tracks whose year is still pending: the rest of the
+library is embedded with the year it has. A track with no year at all is a valid
+`known = 0` model input, so it is not a reason to stop the backfill.
 """
 
 from __future__ import annotations
@@ -99,26 +98,17 @@ def pending_track_ids(conn) -> set[str]:
 
 
 def status(conn) -> dict:
-    """The library page's year numbers, and whether automatic analysis may run."""
+    """The library page's year numbers."""
     counts = track_queries.year_counts(conn)
     total = counts["total"]
-    pending = len(units(conn))
-    share = counts["first"] / total if total else 0.0
     return {
         "known": counts["first"],
         "fallback": counts["fallback"],
         "unknown": counts["unknown"],
         "total": total,
         "percent": math.floor(counts["first"] * 1000.0 / total) / 10 if total else 0.0,
-        "pending": pending,
-        "paused": bool(pending and total and share < config.YEAR_COVERAGE_FLOOR),
-        "floor": int(config.YEAR_COVERAGE_FLOOR * 100),
+        "pending": len(units(conn)),
     }
 
 
-def paused(conn) -> bool:
-    """True while the years job still has work and coverage is under the floor."""
-    return status(conn)["paused"]
-
-
-__all__ = ["Unit", "paused", "pending_track_ids", "status", "units"]
+__all__ = ["Unit", "pending_track_ids", "status", "units"]

@@ -90,8 +90,9 @@ def test_todo_excludes_skipped_audio(store, tmp_path):
     features.save(store, _feature("a"))
     features.save_skip(store, "c", "completely silent")
     assert features.todo(index, store) == []
-    assert features.skipped_ids(store) == {"c"}
-    assert features.skipped_ids(store, version="old") == set()
+    from spica.queries import features as feature_queries
+    assert feature_queries.skip_ids(store, features.FEATURE_VERSION) == {"c"}
+    assert feature_queries.skip_ids(store, "old") == set()
 
 
 def test_embeddings_roundtrip_and_model_scope(store):
@@ -133,3 +134,14 @@ def test_forget_removes_features_and_embedding(store):
     features.forget(store, "a")
     assert features.get(store, "a") is None
     assert len(features.embeddings(store, "model-1")) == 0
+
+
+def test_prune_drops_features_for_tracks_that_left_the_library(store, tmp_path):
+    index = _index(tmp_path)
+    for track_id in ("a", "b", "c"):
+        features.save(store, _feature(track_id))
+
+    assert features.prune(index, store) == 1, "b has no uri, so it is not playable"
+    assert features.get(store, "b") is None
+    assert features.get(store, "a") is not None
+    assert features.get(store, "c") is not None

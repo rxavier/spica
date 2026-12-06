@@ -124,8 +124,8 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
                PRIMARY KEY (track_id, raw)
            )"""
     )
-    # How well known a track is. Two providers, batched where possible; the source
-    # is stored because ranks only compare inside one of them.
+    # How well known a track is, from ListenBrainz; the source is stored so a
+    # different provider cannot silently mix its scale into the ranks.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS track_popularity (
                track_id   TEXT PRIMARY KEY,

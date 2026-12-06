@@ -108,6 +108,6 @@ services:
     depends_on:
       init:
         condition: service_completed_successfully
-    # Idle, the worker needs almost nothing. One analysis process loads the 18 Gaia
-    # chains (~90 MB); two by default, plus one extractor subprocess at a time each.
+    # Idle, the worker needs almost nothing. One analysis process loads the ranker
+    # and tagger (~8 MB); two by default, plus one extractor subprocess at a time each.
     mem_limit: 2g

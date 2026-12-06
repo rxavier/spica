@@ -84,8 +84,8 @@ class Sampler:
         if self.min_p:
             keep = weights >= self.min_p * weights.max()
             top, weights = top[keep], weights[keep]
-        weights = weights / weights.sum()
-        chosen = int(top[rng.choices(range(len(top)), weights=weights.tolist())[0]])
+        # Draw through the production sampler so the softmax cannot drift from it.
+        chosen = rank._draw(scores, top, station, rng)
         self.pool_sizes.append(len(top))
         self.seats.append(int(np.flatnonzero(original == chosen)[0]) + 1)
         return chosen

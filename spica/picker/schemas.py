@@ -12,7 +12,7 @@ class Pick:
     track: navidrome.Track
     # The one line the console shows under the song. No model wrote it.
     reason: str = ""
-    # "topk", "argmax", "random", "random-partial" or "relaxed".
+    # "topk", "argmax", "random" or "random-partial".
     strategy: str = ""
     coverage: float | None = None
     score: float | None = None

@@ -59,7 +59,6 @@ def configure_console(monkeypatch, tmp_path, stations, *, pool_counts=None,
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     monkeypatch.setattr(mixer, "pending", lambda st: 0)
     monkeypatch.setattr(mixer, "pending_uris", lambda st: [])
-    monkeypatch.setattr(mixer, "set_queue", lambda st, uris: True)
     monkeypatch.setattr(mixer, "now_lines", lambda st: [])
     monkeypatch.setattr(
         pool, "write_pools",

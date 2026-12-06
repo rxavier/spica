@@ -82,7 +82,6 @@ SESSION_SECRET_FILE = STATE_DIR / ".session-secret"
 SESSION_HOURS = 12
 # Liquidsoap's control server, for restarting the mixer after a station change.
 LIQ_TELNET = os.environ.get("LIQ_TELNET", "mixer:1234")
-# How far ahead the picker keeps each listened-to station.
 # Poll interval for the loop, seconds.
 POLL_S = int(os.environ.get("POLL_S", "20"))
 # Only used when Liquidsoap's control server is unreachable: without it the loop
@@ -102,10 +101,8 @@ REFRESH_CHECK_S = int(os.environ.get("REFRESH_CHECK_S", "900"))
 # One read costs ~200 ms of wall clock, so this is the only place it happens; the
 # page poll, /status and the picker all read the snapshot instead.
 ICECAST_POLL_S = float(os.environ.get("ICECAST_POLL_S", "2"))
-# Shortest track a station will play. An album's silent gaps, a four-second interlude
-# and a hidden "silence" file are all tracks to the index, and the rotation aired one
-# of them fifty-two times: they are not music, so they are not eligible anywhere —
-# pool, candidates, tools. Zero turns the rule off.
+# Shortest track a station will play. Silent gaps and interludes are tracks to the
+# index but not music, so they are not eligible anywhere. Zero turns the rule off.
 MIN_TRACK_S = int(os.environ.get("SPICA_MIN_TRACK", "30"))
 # How long a MusicBrainz genre miss stands before the artist is asked about again. A miss
 # is cached as an empty answer, because leaving no trace is what made the follow-up queue
@@ -115,10 +112,6 @@ MB_GENRES_TTL_S = int(float(os.environ.get("SPICA_MB_GENRES_DAYS", "30")) * 8640
 # The same rule for release years: an album MusicBrainz has no date for is remembered
 # as checked, or the years job would re-ask the same unfindable records on every tick.
 MB_YEARS_TTL_S = int(float(os.environ.get("SPICA_MB_YEARS_DAYS", "30")) * 86400)
-# How much of the playable library must carry a MusicBrainz first-release year before
-# the *automatic* analysis job runs. Below it, the years job is still filling the gap
-# and embedding now would bake in the album year instead. Manual jobs ignore this.
-YEAR_COVERAGE_FLOOR = float(os.environ.get("SPICA_YEAR_COVERAGE", "0.9"))
 
 
 # Three streams, one per codec, each at a bitrate that suits it. No knobs: the

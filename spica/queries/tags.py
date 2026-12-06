@@ -19,6 +19,14 @@ def insert(conn: sqlite3.Connection, values: tuple) -> None:
             " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", values)
 
 
+def insert_many(conn: sqlite3.Connection, rows) -> None:
+    with conn:
+        conn.executemany(
+            f"INSERT OR REPLACE INTO track_tags"
+            f" (track_id, version, {COLUMNS}, tagged_at)"
+            " VALUES (?,?,?,?,?,?,?,?,?,?,?,?)", rows)
+
+
 def for_track(conn: sqlite3.Connection, track_id: str,
               version: str) -> np.ndarray | None:
     row = conn.execute(

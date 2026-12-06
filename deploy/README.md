@@ -95,8 +95,8 @@ the worker image can still fetch the published binary at runtime.
 
 The MIT ranker weights (~7 MB) and the Spotify-style tagger weights (~1.3 MB,
 research licence) are fetched into `state/models/` on first use. The released ranker
-uses the low-level descriptors and the year only; the Gaia/SVM classifier models are
-not fetched or run. The tagger supplies the station's instrumental filter and
+uses the low-level descriptors and the year only; the old high-level classifier
+models are not fetched or run. The tagger supplies the station's instrumental filter and
 energy/valence transition penalty. Set
 `SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
 

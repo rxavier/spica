@@ -3,7 +3,7 @@
 Two stages write here and one reads:
 
 - the analysis pass fetches audio, runs the AcousticBrainz extractor, and saves
-  :class:`Feature` (all 527 low-level values and the year);
+  :class:`Feature` (all 443 low-level values and the year);
 - the embedding pass runs :class:`spica.ranker.Ranker` over stored features and
   saves the vector, keyed by the model id;
 - the picker loads the vectors and never touches the raw features.
@@ -149,10 +149,6 @@ def save_skip(conn, track_id: str, reason: str,
     feature_queries.insert_skip(conn, (track_id, version, reason, int(time.time())))
 
 
-def skipped_ids(conn, version: str = FEATURE_VERSION) -> set[str]:
-    return feature_queries.skip_ids(conn, version)
-
-
 def find_md5(conn, md5: str, version: str = FEATURE_VERSION) -> Feature | None:
     """The first track with the same audio, to copy features without re-extracting."""
     if not md5:
@@ -283,10 +279,18 @@ def embedding_coverage(index_conn, conn, model: str) -> dict:
     return db.coverage(len(known), len(playable))
 
 
+_COVERAGE: tuple[int, float, dict] | None = None
+
+
 def coverage_for(index_conn) -> dict | None:
     """Feature and embedding coverage for the console, or None when analysis is off."""
+    global _COVERAGE
     if not config.ANALYSIS:
         return None
+    now = time.monotonic()
+    if (_COVERAGE is not None and _COVERAGE[0] == id(index_conn)
+            and now - _COVERAGE[1] < 5.0):
+        return _COVERAGE[2]
     conn = connect(readonly=True)
     if conn is None:
         return None
@@ -298,11 +302,29 @@ def coverage_for(index_conn) -> dict | None:
             model = None
         out["embeddings"] = (embedding_coverage(index_conn, conn, model)
                              if model else None)
+        _COVERAGE = (id(index_conn), now, out)
         return out
     except Exception:  # noqa: BLE001 - an old schema means "not analysed"
         return None
     finally:
         conn.close()
+
+
+def prune(index_conn, conn, version: str = FEATURE_VERSION) -> int:
+    """Drop analysis rows for tracks the library no longer has.
+
+    Guarded against a partial index: if the index lost more than a tenth of the
+    analysed library in one go, a scan is probably in progress and pruning would
+    throw away work that is about to be valid again.
+    """
+    known = set(track_queries.playable_ids(index_conn))
+    analysed = feature_queries.feature_ids(conn, version)
+    if not analysed or (len(analysed) > 100 and len(known) < len(analysed) * 0.9):
+        return 0
+    stale = analysed - known
+    for track_id in stale:
+        feature_queries.delete_track(conn, track_id)
+    return len(stale)
 
 
 def forget(conn, track_id: str) -> None:

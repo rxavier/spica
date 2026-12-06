@@ -331,7 +331,7 @@ def test_an_unauthenticated_write_is_401_not_a_login_page(console):
 
 
 
-def test_the_library_pauses_analysis_and_stations_warn_until_years_exist(console, monkeypatch):
+def test_the_library_shows_years_without_pausing_analysis(console, monkeypatch):
     client, _, _ = console
     insert_track(
         store.conn(), id="a", uri="http://navidrome/a.flac", title="A",
@@ -342,8 +342,6 @@ def test_the_library_pauses_analysis_and_stations_warn_until_years_exist(console
     login(client)
 
     library = client.get("/admin/library").text
-    assert "Automatic audio analysis is paused" in library
     assert "Fetch years" in library
-
-    stations = client.get("/admin/stations").text
-    assert "Automatic audio analysis is paused" in stations
+    assert "Automatic audio analysis is paused" not in library
+    assert "Automatic audio analysis is paused" not in client.get("/admin/stations").text

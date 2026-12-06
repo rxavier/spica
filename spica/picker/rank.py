@@ -147,12 +147,6 @@ def top_candidates(scores: np.ndarray, station: config.Station,
     return _diverse(scores, rows, k)
 
 
-def choose(scores: np.ndarray, station: config.Station, rng: random.Random,
-           rows=None) -> int:
-    """Argmax, or a softmax draw from the top k."""
-    return _draw(scores, top_candidates(scores, station, rows=rows), station, rng)
-
-
 def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
           rng: random.Random) -> int:
     if len(top) == 1:
@@ -223,7 +217,7 @@ def pick_next(lib, station: config.Station, *,
                     candidates=len(rows), penalties=labels)
 
     ceiling = float(np.max(raw))
-    scores = raw
+    scores = raw.copy()
     recent_ids = [str(entry.get("id") or "") for entry in plays]
     recent_ids += [str(track_id) for track_id in queued]
     if axes:
@@ -252,8 +246,10 @@ def pick_next(lib, station: config.Station, *,
     index = _draw(scores, pool, station, rng)
     row = analysed[index]
 
-    limit = 8 if station.pick_mode == "argmax" else min(max(1, station.pick_k), 64)
-    shown = _diverse(scores, analysed, min(limit, len(scores)))
+    if station.pick_mode == "argmax":
+        shown = _diverse(scores, analysed, min(8, len(scores)))
+    else:
+        shown = [int(i) for i in pool[:64]]
     top = [{
         "id": analysed[i]["id"],
         "artist": analysed[i]["artist"] or "",
@@ -286,5 +282,4 @@ def detail(pick: Pick | None) -> dict:
     return pick.detail() if pick else {}
 
 
-__all__ = ["candidates", "choose", "pick_and_air", "pick_next",
-           "top_candidates"]
+__all__ = ["candidates", "pick_and_air", "pick_next", "top_candidates"]

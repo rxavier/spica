@@ -7,8 +7,7 @@ service.
 
 The outputs are ``valence, energy, danceability, instrumentalness, acousticness,
 speechiness, liveness, tempo, loudness``. ``liveness`` and ``tempo`` are weak and
-must not be used for decisions; ``instrumentalness`` is the good instrumental signal
-the Gaia classifier never was.
+must not be used for decisions; ``instrumentalness`` is the good instrumental signal.
 """
 
 from __future__ import annotations
@@ -48,12 +47,22 @@ def fetch(directory: str | Path, log=print) -> Path:
     return directory
 
 
+_MODEL_IDS: dict[tuple[str, tuple], str] = {}
+
+
 def model_id(directory: str | Path) -> str:
     directory = Path(directory)
+    files = [directory / name for name in FILES]
+    key = (str(directory), tuple((p.stat().st_mtime_ns, p.stat().st_size) for p in files))
+    cached = _MODEL_IDS.get(key)
+    if cached is not None:
+        return cached
     digest = hashlib.sha256()
-    for name in FILES:
-        digest.update((directory / name).read_bytes())
-    return digest.hexdigest()[:16]
+    for path in files:
+        digest.update(path.read_bytes())
+    value = digest.hexdigest()[:16]
+    _MODEL_IDS[key] = value
+    return value
 
 
 class Tagger:
@@ -63,6 +72,7 @@ class Tagger:
         self.feature_columns = list(config["feature_columns"])
         self.targets = list(config["targets"])
         self.target_index = {name: i for i, name in enumerate(self.targets)}
+        self._indices: dict[tuple[str, ...], list[int]] = {}
         self.mean = np.asarray(config["feature_mean"], dtype=np.float32)
         self.std = np.asarray(config["feature_std"], dtype=np.float32)
         self.clip = float(config.get("clip", 10.0))
@@ -90,7 +100,11 @@ class Tagger:
 
     def select(self, lowlevel: np.ndarray, dims: list[str]) -> np.ndarray:
         low = np.asarray(lowlevel, dtype=np.float32)
-        return low[..., self.indices(dims)]
+        key = tuple(dims)
+        indices = self._indices.get(key)
+        if indices is None:
+            indices = self._indices[key] = self.indices(dims)
+        return low[..., indices]
 
     def _linear(self, x: np.ndarray, name: str) -> np.ndarray:
         return x @ self.weights[f"net.{name}.weight"].T + self.weights[f"net.{name}.bias"]

@@ -149,8 +149,7 @@ cost is measurable before a station turns one on.
 
 `exclude_instrumental` is a hard filter on the tagger's `instrumentalness`:
 candidates at or above **0.8** are removed from the picker and from the fallback
-rotation. It is not the old Gaia voice classifier; the tagger's instrumentalness is
-a much better signal.
+rotation. It is the tagger's own instrumentalness, not a separate classifier.
 
 `penalize_transition` is a soft score penalty against hard energy/valence cuts. It
 takes the tags of the **last played/queued track** and subtracts
@@ -203,16 +202,15 @@ The analysis pass runs once per track and stores what the picker needs:
    speechiness, liveness, tempo, loudness. `liveness` and `tempo` are weak and unused;
    the rest drive the station's instrumental filter and transition smoothness.
 4. **The embedding.** The ranker's track encoder turns `377 + year` into one 256-d
-   vector, stored beside the features. The published ranker no longer uses the 71
-   AcousticBrainz high-level classifier probabilities; the Gaia chains and their
-   non-commercial model files are not fetched or run.
+   vector, stored beside the features. Only the low-level vector and the year are
+   model inputs; the 71 AcousticBrainz high-level probabilities are not used.
 
 The year is the other model input, and it has its own **MusicBrainz years** job: one
 release-group lookup per album (a name search when the tags carry no MusicBrainz id),
-with the album year as the fallback. Automatic analysis waits while years are pending
-and less than 90% of the library has a first-release year, so a track is not embedded
-from the album year and then rebuilt. When a year does change afterwards, a re-embed
-runs from the stored low-level vector — no second audio pass.
+with the album year as the fallback. Analysis holds back only the tracks whose year is
+still pending, so a track is not embedded from the album year and then rebuilt; the rest
+of the library is analysed normally. When a year does change afterwards, a re-embed runs
+from the stored low-level vector — no second audio pass.
 
 The ranker and tagger weights come from Hugging Face. The extractor is built into the worker image
 (or fetched as the fallback described above). A slice of 200 tracks is one job; the
@@ -292,7 +290,7 @@ each published stream. `/admin` is the console:
   rules select, and the artist lists.
 - **Library** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
-- **Queue** — what is on air, what is in hand, and the last picks with their strategy,
+- **Queue** — what is on air, what's next, and the last picks with their strategy,
   coverage, score and candidate count.
 - **Genres** — merge, add, assign and veto labels.
 

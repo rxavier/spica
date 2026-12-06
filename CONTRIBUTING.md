@@ -49,9 +49,8 @@ fixtures point `config.STATE_DIR` at a temporary directory, so no test can touch
 `genres.alias_path()` and the other import-time paths with it. What is covered is the
 part that has to be right: the candidate set and its guards, the fallback, top-k and
 argmax, the feature store and its versions, the analyzer's flatten/dedupe/embed path,
-and the numpy forward pass against the published ONNX graph. The latter two skip unless
-`SPICA_RANKER_DIR` (and, for the Gaia chain, `SPICA_GAIA_MODELS`) point at the real
-artefacts.
+and the numpy forward pass against the published ONNX graph. The latter two skip
+unless `SPICA_RANKER_DIR` points at the real artefacts.
 
 A test that cannot fail is not worth its runtime: break the behaviour deliberately and
 watch the test go red before trusting it.

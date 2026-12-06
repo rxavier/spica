@@ -39,6 +39,8 @@ from .queries import labels as label_queries
 from .queries import tracks as track_queries
 
 POLL_SECONDS = 5
+# How long a failed job waits before the same kind is tried again.
+RETRY_S = 3600
 
 
 def run_refresh(conn, job_id: int, log=print) -> dict:
@@ -47,11 +49,20 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
     log("refresh: indexing the library")
     tracks = navidrome.rebuild_index(conn, log=log)
     jobs.progress(conn, job_id, 1, 2)
+    store = features.connect(create=True)
+    pruned = 0
+    if store is not None:
+        try:
+            pruned = features.prune(conn, store)
+        finally:
+            store.close()
+    if pruned:
+        log(f"refresh: pruned {pruned} analysis row(s) for tracks that left")
     log(f"refresh: {tracks} tracks indexed, rewriting pools")
     stations = config.load_stations()
     counts = pool.write_pools(conn, stations, log=log)
     jobs.progress(conn, job_id, 2, 2)
-    return {"tracks": tracks, "pools": counts}
+    return {"tracks": tracks, "pools": counts, "pruned": pruned}
 
 
 def run_popularity(conn, job_id: int, log=print) -> dict:
@@ -143,6 +154,7 @@ def _infer_from_artist(conn) -> int:
         artist = row["artist"] or ""
         counts.setdefault(artist, Counter())[row["label"]] += int(row["c"])
         totals[artist] = totals.get(artist, 0) + int(row["c"])
+    pairs: list[tuple[str, str]] = []
     filled = 0
     for row in untagged:
         artist = row["artist"] or ""
@@ -154,10 +166,11 @@ def _infer_from_artist(conn) -> int:
                   if count >= 2 and count >= total * 0.25]
         if not labels:
             continue
-        with conn:
-            label_queries.insert(
-                conn, [(row["id"], label) for label in labels], "inferred")
+        pairs.extend((row["id"], label) for label in labels)
         filled += 1
+    if pairs:
+        with conn:
+            label_queries.insert(conn, pairs, "inferred")
     return filled
 
 
@@ -544,7 +557,8 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
     if store is None:
         return {"tracks": 0, "note": "could not open the feature store"}
     try:
-        tagged = tag_store.ensure(store, tagger, log=log)
+        tagged = tag_store.ensure(
+            store, tagger, limit=config.ANALYSIS_SLICE, log=log)
         # A track whose year the years job has not resolved waits for it: analysing
         # now would embed the album year and need a re-embed for no reason.
         pending = year_lib.pending_track_ids(conn)
@@ -621,7 +635,7 @@ def _due(conn, kind: str, enabled: bool, backlog) -> bool:
         return False
     last = jobs.last(conn, kind)
     if last is not None and last["status"] == "failed":
-        if time.time() - float(last["finished_at"] or 0) < 3600:
+        if time.time() - float(last["finished_at"] or 0) < RETRY_S:
             return False
     try:
         return backlog() > 0
@@ -631,10 +645,7 @@ def _due(conn, kind: str, enabled: bool, backlog) -> bool:
 
 
 def _analysis_due(conn) -> bool:
-    """The feature backfill has work, years are settled enough, and nothing is pending."""
-    if year_lib.paused(conn):
-        return False
-
+    """The feature backfill has work and nothing is pending for it."""
     def backlog() -> int:
         store = features.connect(readonly=True)
         if store is None:
@@ -689,7 +700,7 @@ if not {kind for kind, _counter, _label in FOLLOWUPS} <= set(jobs.KINDS):
     )
 
 
-def _retry_due(conn: sqlite3.Connection, kind: str, after: float = 3600.0) -> bool:
+def _retry_due(conn: sqlite3.Connection, kind: str, after: float = RETRY_S) -> bool:
     """True when the last attempt at this job failed long enough ago to try again."""
     last = jobs.last(conn, kind)
     if last is None or last["status"] != "failed":
@@ -719,7 +730,6 @@ def queue_followups(conn: sqlite3.Connection, seen: dict[str, int]) -> bool:
     if _analysis_due(conn):
         print("audio analysis backlog — queueing", flush=True)
         jobs.create(conn, "analysis")
-        return True
         return True
     return False
 

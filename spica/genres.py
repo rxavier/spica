@@ -24,7 +24,7 @@ asked for, never broader.
     station "Pop Punk"  ← track "Pop"              ✗ broader than asked
     station "Rap"       ← track "Trap"             ✗ not a word boundary
 
-Two registers use these layers. The INDEX and the picker's tools use layers 1-2 only
+Two registers use these layers. The INDEX and the picker use layers 1-2 only
 (the fine vocabulary the library and MusicBrainz actually carry). STATION
 MATCHING and the admin console use all three: an operator alias like
 "nu disco -> Electronic" is how the operator ticks one rollup instead of twelve, and
@@ -256,16 +256,6 @@ def targets(station_genres) -> list[list[str]]:
     return [_words(canonical(g)) for g in (station_genres or ()) if fold(g)]
 
 
-def targets_fine(genres) -> list[list[str]]:
-    """Picker-tool genre words -> canonical word lists, WITHOUT the operator rollup.
-
-    `filter` must answer what the model actually asked: "Nu Disco" matches the
-    nu-disco labels, not the "Electronic" rollup the operator files them under for
-    stations. Builtin spelling fixes ("synthpop" -> "Synth Pop") still apply.
-    """
-    return [_words(canonical(g, operator=False)) for g in (genres or ()) if fold(g)]
-
-
 def covers(label: object, target_words: list[str]) -> bool:
     """True when the label is the target or refines it (contiguous word slice)."""
     if not target_words:
@@ -380,7 +370,7 @@ def merge(conn, labels, into, *, relabel: bool = False) -> int:
     The rule is what makes this stick: station matching canonicalises both sides, so
     a "Nu Disco" track answers a station that ticks "Electronic" without the stored
     label being rewritten. Rewriting rows would destroy the fine vocabulary the
-    picker's tools match on, so `relabel` does that only when the operator asks for
+    picker matches on, so `relabel` does that only when the operator asks for
     one label instead of two.
 
     Returns how many stored labels the rule now covers.

@@ -11,14 +11,6 @@ import sqlite3
 
 from .. import db, navidrome
 
-# Every word must land in one of these columns; a name spread over artist and
-# title ("Beach House Space Song") still matches.
-SEARCH_COLUMNS = (
-    "title LIKE ? OR artist LIKE ? OR album LIKE ? OR album_artist LIKE ? "
-    "OR album_artist_key LIKE ?"
-)
-
-
 def track_by_id(
     conn: sqlite3.Connection, track_id: str, columns: str = "*"
 ) -> sqlite3.Row | None:
@@ -175,14 +167,6 @@ def all_for_index(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     return conn.execute("SELECT id, title, artist, album_id FROM tracks").fetchall()
 
 
-# The columns a picker row needs. Hot queries select these instead of `*`; the
-# full-row accessors keep `*`.
-ROW_COLUMNS = (
-    "id, uri, title, artist, album, album_id, track_no, year, genre, duration,"
-    " mbz_album, mbz_recording, album_artist"
-)
-
-
 def playable_tracks(
     conn: sqlite3.Connection, columns: str = "*"
 ) -> list[sqlite3.Row]:
@@ -211,52 +195,6 @@ def record_artist_albums(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     artist = db.artist_expr()
     return conn.execute(
         f"SELECT DISTINCT {artist} AS artist, album FROM tracks WHERE album != ''"
-    ).fetchall()
-
-
-def album_artist_names(conn: sqlite3.Connection) -> list[str]:
-    """Distinct non-empty record artists, for fuzzy artist matching."""
-    artist = db.artist_expr()
-    return [
-        row["name"]
-        for row in conn.execute(
-            f"SELECT {artist} AS name FROM tracks"
-            f" WHERE {artist} != '' GROUP BY 1"
-        )
-    ]
-
-
-def tracks_for_album_artist(
-    conn: sqlite3.Connection, name: str, columns: str = "*"
-) -> list[sqlite3.Row]:
-    return conn.execute(
-        f"SELECT {columns} FROM tracks WHERE album_artist = ?", (name,)
-    ).fetchall()
-
-
-def track_ids_for_artist(conn: sqlite3.Connection, artist_key: str) -> list[str]:
-    return [
-        row["id"]
-        for row in conn.execute(
-            "SELECT id FROM tracks WHERE album_artist_key = ?", (artist_key,)
-        )
-    ]
-
-
-def tracks_with_album_artist(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    return conn.execute(
-        "SELECT id, album_artist FROM tracks WHERE album_artist != ''"
-    ).fetchall()
-
-
-def tracks_missing_external_genres(conn: sqlite3.Connection) -> list[sqlite3.Row]:
-    artist = db.artist_expr()
-    return conn.execute(
-        f"""SELECT id, {artist} AS artist
-            FROM tracks
-            WHERE {artist} != '' AND NOT EXISTS
-                  (SELECT 1 FROM track_genres g
-                    WHERE g.track_id = tracks.id AND g.source = 'external')"""
     ).fetchall()
 
 
@@ -305,78 +243,4 @@ def artists_missing_mbid_with_album(conn: sqlite3.Connection) -> list[sqlite3.Ro
               AND {artist} != ''
               AND t.mbz_album != ''
             GROUP BY artist"""
-    ).fetchall()
-
-
-def tracks_by_artist_keys(
-    conn: sqlite3.Connection, keys, *, random_order: bool = False
-) -> list[sqlite3.Row]:
-    where, args = db.where_in("album_artist_key", keys)
-    order = " ORDER BY RANDOM()" if random_order else ""
-    return conn.execute(f"SELECT {ROW_COLUMNS} FROM tracks WHERE {where}{order}", args).fetchall()
-
-
-def dominant_genre(conn: sqlite3.Connection, artist_key: str) -> str:
-    row = conn.execute(
-        """SELECT genre FROM tracks WHERE album_artist_key = ? AND genre != ''
-           GROUP BY genre ORDER BY COUNT(*) DESC LIMIT 1""",
-        (artist_key,),
-    ).fetchone()
-    return row["genre"] if row else ""
-
-
-def tracks_in_genre_excluding_artist(
-    conn: sqlite3.Connection, genre: str, artist_key: str
-) -> list[sqlite3.Row]:
-    return conn.execute(
-        f"SELECT {ROW_COLUMNS} FROM tracks WHERE genre = ? AND album_artist_key <> ?"
-        " ORDER BY RANDOM()",
-        (genre, artist_key),
-    ).fetchall()
-
-
-def _search_args(token: str) -> list:
-    like = f"%{token}%"
-    return [like, like, like, like, f"%{navidrome.name_key(token)}%"]
-
-
-def search(
-    conn: sqlite3.Connection, text: str, tokens: list[str], fetch_limit: int
-) -> list[sqlite3.Row]:
-    """Tracks matching every word, falling back to the whole string."""
-    where, args = [db.PLAYABLE], []
-    for token in tokens:
-        where.append("(" + SEARCH_COLUMNS + ")")
-        args += _search_args(token)
-    rows = conn.execute(
-        f"SELECT {ROW_COLUMNS} FROM tracks WHERE " + " AND ".join(where)
-        + " ORDER BY album_artist, album, track_no LIMIT ?",
-        (*args, fetch_limit),
-    ).fetchall()
-    if not rows and len(tokens) > 1:
-        rows = conn.execute(
-            f"SELECT {ROW_COLUMNS} FROM tracks WHERE (" + SEARCH_COLUMNS + f") AND {db.PLAYABLE}"
-            + " ORDER BY album_artist, album, track_no LIMIT ?",
-            (*_search_args(text), fetch_limit),
-        ).fetchall()
-    return rows
-
-
-def catalogue(
-    conn: sqlite3.Connection, artist: str | None, album: str | None
-) -> list[sqlite3.Row] | None:
-    """Playable tracks under an artist and/or album; None when neither is given."""
-    if not artist and not album:
-        return None
-    where, args = [db.PLAYABLE], []
-    if artist:
-        where.append("(album_artist_key = ? OR artist = ? COLLATE NOCASE)")
-        args.extend([navidrome.name_key(artist), artist.strip()])
-    if album:
-        where.append("album LIKE ?")
-        args.append(f"%{album.strip()}%")
-    return conn.execute(
-        f"SELECT {ROW_COLUMNS} FROM tracks WHERE " + " AND ".join(where)
-        + f" ORDER BY {db.artist_expr()}, album, track_no",
-        args,
     ).fetchall()

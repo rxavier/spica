@@ -61,9 +61,12 @@ def ensure(conn, tagger, *, version: str = VERSION, limit: int | None = None,
         lows = [np.frombuffer(row["lowlevel"], dtype=np.float32) for row in block]
         matrix = np.stack([tagger.select(low, dims) for low in lows])
         values = tagger.score(matrix)
-        for row, tags in zip(block, values):
-            save(conn, row["track_id"], tags, version)
-            done += 1
+        now = int(time.time())
+        tag_queries.insert_many(conn, [
+            (row["track_id"], version, *[float(v) for v in tags], now)
+            for row, tags in zip(block, values)
+        ])
+        done += len(block)
     log(f"tagger: tagged {done} track(s)")
     return done
 
