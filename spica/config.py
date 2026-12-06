@@ -6,6 +6,7 @@ import json
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 STATE_DIR = Path(os.environ.get("SPICA_STATE", "./state"))
 CONFIG_DIR = Path(os.environ.get("SPICA_CONFIG", "./config"))
@@ -77,6 +78,9 @@ LOUDNESS_MAX_CUT_DB = float(os.environ.get("SPICA_LOUDNESS_MAX_CUT", "12"))
 # --- web UI ---------------------------------------------------------------
 # Admin side is one password; listener side is public by design.
 ADMIN_PASSWORD = os.environ.get("SPICA_ADMIN_PASSWORD", "")
+# The console's fallback clock, for a page before the browser has localised its
+# data-t stamps. `SPICA_TZ` is the station's own timezone, not the listener's.
+LOCAL_TZ = ZoneInfo(os.environ.get("SPICA_TZ", "America/Montevideo"))
 SESSION_SECRET_FILE = STATE_DIR / ".session-secret"
 SESSION_HOURS = 12
 # Liquidsoap's control server, for restarting the mixer after a station change.

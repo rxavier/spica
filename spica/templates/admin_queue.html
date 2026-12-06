@@ -46,7 +46,7 @@
   {% for p in view.picks %}
     <details>
       <summary>
-        <span class="mono">{{ p.at }}</span>
+        <time class="mono" data-t="{{ p.t }}" data-t-format="datetime">{{ p.at }}</time>
         <span class="who">{{ p.artist }}{% if p.artist and p.title %} — {% endif %}{{ p.title }}</span>
         <span class="said">{{ p.why }}</span>
       </summary>

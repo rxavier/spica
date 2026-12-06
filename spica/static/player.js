@@ -240,8 +240,12 @@
       if (!raw) return;
       const when = new Date(raw.includes("T") ? raw : raw.replace(" ", "T"));
       if (Number.isNaN(when.getTime())) return;
+      const pad = (value) => String(value).padStart(2, "0");
+      const clock = pad(when.getHours()) + ":" + pad(when.getMinutes());
       el.textContent =
-        String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
+        el.dataset.tFormat === "time"
+          ? clock
+          : `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${clock}`;
       el.title = when.toLocaleString();
     });
   }

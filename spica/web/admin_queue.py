@@ -37,7 +37,7 @@ def _local(iso: str) -> str:
     moment = ledger.parse_stamp(iso)
     if moment is None:
         return iso or ""
-    return datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+    return datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M")
 
 
 def _next_track(station) -> dict:
@@ -66,6 +66,7 @@ def _stations_view() -> list[dict]:
             picks.append(
                 {
                     "at": _local(entry.get("t", "")),
+                    "t": entry.get("t", ""),
                     "id": entry.get("id", ""),
                     "title": entry.get("title", ""),
                     "artist": entry.get("artist", ""),

@@ -165,14 +165,7 @@ SOURCE_LABELS = {
 }
 
 
-def _local_tz():
-    """The clock the ledger speaks in when the browser cannot answer."""
-    from zoneinfo import ZoneInfo
-
-    return ZoneInfo(os.environ.get("SPICA_TZ", "America/Montevideo"))
-
-
-LOCAL_TZ = _local_tz()
+LOCAL_TZ = config.LOCAL_TZ
 
 
 def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
