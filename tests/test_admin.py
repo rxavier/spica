@@ -193,13 +193,16 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     client.post(
         "/admin/stations/alt",
         data={"name": "Alternative", "description": "Nudged.",
-              "penalize_artist": "on", "min_duration": "120",
+              "penalize_artist": "on", "exclude_instrumental": "on",
+              "penalize_transition": "on", "min_duration": "120",
               "max_duration": "600"},
     )
     stations = {item["id"]: item for item in saved_stations(cfg)}
     alt = stations["alt"]
     assert alt["penalize_artist"] is True
     assert alt["penalize_genre"] is False
+    assert alt["exclude_instrumental"] is True
+    assert alt["penalize_transition"] is True
     assert alt["min_duration"] == 120
     assert alt["max_duration"] == 600
 

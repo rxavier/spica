@@ -19,6 +19,7 @@ import sqlite3
 import time
 
 from . import config, features, gain, navidrome, queue, subsonic
+from . import tags as tag_store
 from .atomic import atomic_write
 from .queries import tracks as track_queries
 
@@ -197,14 +198,22 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
     # The feature store is global, not per-station: one read for the whole write.
     store = features.connect(readonly=True)
     gains: dict[str, float | None] = {}
+    tag_map: dict = {}
     try:
         if store is not None:
             gains = features.replay_gains(store)
+            if any(st.exclude_instrumental for st in stations):
+                tag_map = tag_store.by_track(store)
     finally:
         if store is not None:
             store.close()
     for st in stations:
         rows = navidrome.rows_for_station(conn, st)
+        if st.exclude_instrumental and tag_map:
+            kept = [r for r in rows
+                    if not tag_store.instrumental(tag_map.get(r["id"]))]
+            if kept:
+                rows = kept
         avoid, recent_artists, last_album = _recent_context(conn, st)
         if avoid:
             kept = [r for r in rows if r["id"] not in avoid]

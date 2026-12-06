@@ -49,6 +49,7 @@ EXTRACTOR_DIR = MODELS_DIR / "extractor"
 BUNDLED_EXTRACTOR = Path("/opt/spica-extractor/streaming_extractor_music")
 EXTRACTOR_BINARY = os.environ.get("SPICA_EXTRACTOR", "").strip()
 RANKER_DIR = MODELS_DIR / "ranker"
+TAGGER_DIR = MODELS_DIR / "tagger"
 # Tracks per job slice: enough to make progress, few enough that genre and
 # MusicBrainz work is not starved behind a multi-hour backfill.
 ANALYSIS_SLICE = int(os.environ.get("SPICA_ANALYSIS_SLICE", "200"))
@@ -155,6 +156,10 @@ class Station:
     penalize_genre: bool = False
     penalize_year: bool = False
     penalize_artist: bool = False
+    # Hard filter: drop candidates whose tagger instrumentalness clears 0.8.
+    exclude_instrumental: bool = False
+    # Soft penalty: prefer a candidate whose energy/valence is near the recent picks.
+    penalize_transition: bool = False
 
     def __post_init__(self) -> None:
         if self.pick_mode not in ("topk", "argmax"):
@@ -253,6 +258,8 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 penalize_genre=bool(item.get("penalize_genre", False)),
                 penalize_year=bool(item.get("penalize_year", False)),
                 penalize_artist=bool(item.get("penalize_artist", False)),
+                exclude_instrumental=bool(item.get("exclude_instrumental", False)),
+                penalize_transition=bool(item.get("penalize_transition", False)),
             )
         )
     return out

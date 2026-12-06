@@ -33,8 +33,14 @@ class FakeRanker:
         return np.ones((1, 256), dtype=np.float32)
 
 
+class FakeTagger:
+    def score_low(self, lowlevel, dims):
+        return np.full((1, 9), 0.5, dtype=np.float32)
+
+
 def _analyzer():
-    return pipeline.Analyzer(binary=None, ranker=FakeRanker(), model="model-1")
+    return pipeline.Analyzer(binary=None, ranker=FakeRanker(),
+                             tagger=FakeTagger(), model="model-1")
 
 
 @pytest.fixture()
@@ -107,6 +113,8 @@ def test_analyze_saves_features_and_embedding(store, tmp_path, monkeypatch):
     assert len(features.dimensions(store)) == 380     # 377 + bpm + length + gain
     stored = features.get(store, "t1")
     assert stored is not None and np.array_equal(stored.lowlevel, feature.lowlevel)
+    from spica import tags
+    assert np.allclose(tags.for_track(store, "t1"), 0.5)
     embeddings = features.embeddings(store, "model-1")
     assert embeddings.ids == ("t1",)
     assert embeddings.vectors.shape == (1, 256)

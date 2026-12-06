@@ -35,3 +35,12 @@ not depend on anything in this directory.
    descriptors and the release year; it does not use the AcousticBrainz
    high-level classifier probabilities or the Gaia/SVM chains. The
    non-commercial Gaia model files are no longer fetched or used.
+
+3. The Spotify-style tagger
+
+   rxavier/spica-tagger, Hugging Face licence "other". It is a small tabular
+   student of nine Spotify audio attributes (valence, energy, danceability,
+   instrumentalness, acousticness, speechiness, liveness, tempo, loudness)
+   trained on Spotify-derived targets. It is published for research use with
+   no licence granted over the underlying Spotify data. The weights are
+   fetched at runtime, never vendored, and are not MIT.

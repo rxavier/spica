@@ -28,6 +28,8 @@ from pathlib import Path
 from . import bootstrap
 from . import genres as genre_lib
 from . import config, enrich, features, genres, jobs, navidrome, pool, queue, subsonic
+from . import tagger as tagger_module
+from . import tags as tag_store
 from .queries import enrichment as enrich_queries
 from .queries import jobs as job_queries
 from .queries import labels as label_queries
@@ -263,11 +265,13 @@ _ANALYZER = None
 _STORE = None
 
 
-def _analysis_init(binary: str, ranker_dir: str, store_path: str) -> None:
+def _analysis_init(binary: str, ranker_dir: str, tagger_dir: str,
+                   store_path: str) -> None:
     global _ANALYZER, _STORE
     from spica_analyzer.pipeline import Analyzer
 
-    _ANALYZER = Analyzer.build(binary=binary, ranker_dir=ranker_dir)
+    _ANALYZER = Analyzer.build(binary=binary, ranker_dir=ranker_dir,
+                               tagger_dir=tagger_dir)
     _STORE = features.connect(store_path)
 
 
@@ -428,11 +432,14 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
     ranker_module.fetch(config.RANKER_DIR, log=log)
     ranker = ranker_module.Ranker.load(config.RANKER_DIR)
     model = ranker_module.model_id(config.RANKER_DIR)
+    tagger_module.fetch(config.TAGGER_DIR, log=log)
+    tagger = tagger_module.Tagger.load(config.TAGGER_DIR)
 
     store = features.connect(create=True)
     if store is None:
         return {"tracks": 0, "note": "could not open the feature store"}
     try:
+        tagged = tag_store.ensure(store, tagger, log=log)
         rows = features.todo(conn, store, limit=config.ANALYSIS_SLICE)
         total = len(rows)
         jobs.progress(conn, job_id, 0, total)
@@ -465,11 +472,12 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
                     job_id, total, process_pool=True,
                     initializer=_analysis_init,
                     initargs=(str(binary), str(config.RANKER_DIR),
-                              str(features.store_path())),
+                              str(config.TAGGER_DIR), str(features.store_path())),
                 )
             else:
                 analyzer = Analyzer.build(binary=binary,
-                                          ranker_dir=config.RANKER_DIR)
+                                          ranker_dir=config.RANKER_DIR,
+                                          tagger_dir=config.TAGGER_DIR)
                 for i, (track_id, year, suffix) in enumerate(tasks, 1):
                     try:
                         on_result((track_id, year, suffix),
@@ -485,7 +493,7 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
             detail = errors[0] if errors else "no track could be analysed"
             raise RuntimeError(f"no track could be analysed ({failed} failed): {detail}")
         return {"tracks": done, "failed": failed, "skipped": skipped,
-                "embedded": embedded, "remaining": remaining,
+                "tagged": tagged, "embedded": embedded, "remaining": remaining,
                 "seconds": int(time.time() - started)}
     finally:
         store.close()
@@ -521,7 +529,7 @@ def _analysis_due(conn) -> bool:
             # No store yet: a library with playable tracks is the backlog.
             return track_queries.library_size(conn)
         try:
-            return len(features.todo(conn, store))
+            return len(features.todo(conn, store)) + tag_store.pending(store, tag_store.VERSION)
         finally:
             store.close()
 

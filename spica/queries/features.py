@@ -48,6 +48,21 @@ CREATE TABLE IF NOT EXISTS analysis_skips (
     skipped_at INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS analysis_skips_version ON analysis_skips(version);
+CREATE TABLE IF NOT EXISTS track_tags (
+    track_id        TEXT PRIMARY KEY,
+    version         TEXT NOT NULL,
+    valence         REAL,
+    energy          REAL,
+    danceability    REAL,
+    instrumentalness REAL,
+    acousticness    REAL,
+    speechiness     REAL,
+    liveness        REAL,
+    tempo           REAL,
+    loudness        REAL,
+    tagged_at       INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS track_tags_version ON track_tags(version);
 """
 
 FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel,"
@@ -152,4 +167,5 @@ def delete_track(conn: sqlite3.Connection, track_id: str) -> None:
     with conn:
         conn.execute("DELETE FROM track_features WHERE track_id = ?", (track_id,))
         conn.execute("DELETE FROM track_embeddings WHERE track_id = ?", (track_id,))
+        conn.execute("DELETE FROM track_tags WHERE track_id = ?", (track_id,))
         conn.execute("DELETE FROM analysis_skips WHERE track_id = ?", (track_id,))

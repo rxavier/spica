@@ -96,6 +96,8 @@ A station is a set of rules, not a playlist:
 | `pick_k` | how many candidates the sample chooses from (1–500, default 32) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 1.0) |
 | `penalize_genre` / `penalize_year` / `penalize_artist` | soft repeat penalties over the last 40 picks |
+| `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
+| `penalize_transition` | soft penalty on large energy/valence jumps from the recent picks |
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -128,6 +130,19 @@ artists, album adjacency) stay, and a candidate with a high enough score can sti
 The defaults are off; the simulator has `--penalize-genre`, `--penalize-year` and
 `--penalize-artist`, and reports the chosen score against the best raw score so the
 cost is measurable before a station turns one on.
+
+### Vibe filters
+
+`exclude_instrumental` is a hard filter on the tagger's `instrumentalness`:
+candidates at or above **0.8** are removed from the picker and from the fallback
+rotation. It is not the old Gaia voice classifier; the tagger's instrumentalness is
+a much better signal.
+
+`penalize_transition` is a soft score penalty against hard energy/valence cuts. It
+takes the mean tags of the last three played/queued tracks and subtracts
+`6 × max(0, |energy−recent| + |valence−recent| − 0.35)` from each candidate. Small
+moves are free; a full aggressive-to-calm flip pays about four logits. It uses the
+two most reliable tag axes and leaves the ranking otherwise untouched.
 
 Duration bounds are separate: they are hard filters on the station's candidate set,
 like the year bounds. An unknown duration is not a veto.
@@ -169,12 +184,16 @@ The analysis pass runs once per track and stores what the picker needs:
    static binary is the fallback for source checkouts or non-x86_64 hosts. 443 numeric
    scalar leaves, including all 377 columns the ranker selects. It reports replay gain
    and the audio md5.
-3. **The embedding.** The ranker's track encoder turns `377 + year` into one 256-d
+3. **Spotify-style tags.** A small tagger predicts nine attributes from the same
+   low-level vector: valence, energy, danceability, instrumentalness, acousticness,
+   speechiness, liveness, tempo, loudness. `liveness` and `tempo` are weak and unused;
+   the rest drive the station's instrumental filter and transition smoothness.
+4. **The embedding.** The ranker's track encoder turns `377 + year` into one 256-d
    vector, stored beside the features. The published ranker no longer uses the 71
    AcousticBrainz high-level classifier probabilities; the Gaia chains and their
    non-commercial model files are not fetched or run.
 
-The ranker weights come from Hugging Face. The extractor is built into the worker image
+The ranker and tagger weights come from Hugging Face. The extractor is built into the worker image
 (or fetched as the fallback described above). A slice of 200 tracks is one job; the
 rest is requeued, so the cheap jobs interleave with a backfill.
 
@@ -332,7 +351,7 @@ config/                     stations.json, icecast.xml, spica.liq, providers.jso
 state/
   index.db                  the library index, genres, popularity, similarity
   analysis.db               the 443 low-level features and the 256-d embeddings
-  models/                   the extractor and the ranker weights
+  models/                   the extractor, the ranker and the tagger weights
   pools/<station>.m3u       the fallback rotation
   queue/<station>.txt       the one track waiting for the mixer
   now/<station>.txt         what the mixer has on air
@@ -351,7 +370,9 @@ The picker, the station code and the ranker model are MIT. The analyzer — the 
 extractor it runs — is AGPL-3.0-or-later. The two ship as separate images; see
 [`spica_analyzer/NOTICE`](spica_analyzer/NOTICE). The extractor is built from pinned
 upstream sources with a patch in [`deploy/extractor/`](deploy/extractor/); no compiled
-binary is vendored. The ranker weights are MIT and fetched at runtime.
+binary is vendored. The ranker weights are MIT and fetched at runtime. The tagger
+weights are a research model trained on Spotify-derived targets (Hugging Face licence
+`other`); they are fetched at runtime, not vendored, and are not an MIT artifact.
 
 ## Contributing
 

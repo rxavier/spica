@@ -131,6 +131,16 @@
       <p class="sub">A candidate whose genre, year bucket or artist is common in the last 40 picks loses score. The hard guards still apply; nothing is removed.</p>
     </div>
     <div class="field">
+      <label>vibe filters</label>
+      <div class="grid2">
+        <label><input type="checkbox" name="exclude_instrumental" value="on"
+                      {% if item.exclude_instrumental %}checked{% endif %}> exclude instrumentals (tag ≥ 0.8)</label>
+        <label><input type="checkbox" name="penalize_transition" value="on"
+                      {% if item.penalize_transition %}checked{% endif %}> smooth energy/valence jumps</label>
+      </div>
+      <p class="sub">Instrumentals are a hard filter from the Spotify-style tagger. The transition penalty softly lowers candidates whose energy or valence is far from the last few picks.</p>
+    </div>
+    <div class="field">
       <label for="min_duration">min duration (seconds)</label>
       <input type="number" id="min_duration" name="min_duration" min="0" step="1"
              value="{{ '' if item.min_duration is none else item.min_duration }}">

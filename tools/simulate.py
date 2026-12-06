@@ -12,8 +12,9 @@ Run it against a real deployment (features must be backfilled):
         uv run python -m tools.simulate --station alt --steps 200
 
 Useful comparisons: ``--mode topk --k 8`` (tight) vs ``--k 64`` (looser),
-``--mode argmax`` (deterministic), and ``--penalize-genre`` / ``--penalize-year`` /
-``--penalize-artist``. ``--json`` prints the numbers for a notebook.
+``--mode argmax`` (deterministic), ``--penalize-genre`` / ``--penalize-year`` /
+``--penalize-artist``, ``--exclude-instrumental`` and ``--penalize-transition``.
+``--json`` prints the numbers for a notebook.
 """
 
 from __future__ import annotations
@@ -167,7 +168,9 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         "cosine_to_first_mid": window(to_first, 10, 50),
         "cosine_to_first_tail": window(to_first, 50, len(to_first)),
         "cosine_to_first_last": round(to_first[-1], 3) if to_first else None,
-        "penalties": list(penalties.enabled(station)),
+        "penalties": (list(penalties.enabled(station))
+                      + (["instrumental"] if station.exclude_instrumental else [])
+                      + (["transition"] if station.penalize_transition else [])),
         "penalized_picks": penalized,
         "repeat_window": penalties.REPEAT_WINDOW,
         "top_genres": genres.most_common(6),
@@ -193,7 +196,7 @@ def report(result: dict) -> str:
         f"  cosine: consecutive {result['cosine_consecutive']}, "
         f"head {result['cosine_to_first_head']} mid {result['cosine_to_first_mid']} "
         f"tail {result['cosine_to_first_tail']} last {result['cosine_to_first_last']}",
-        f"  repeat penalties: {', '.join(result['penalties']) or 'off'} "
+        f"  penalties: {', '.join(result['penalties']) or 'off'} "
         f"window={result['repeat_window']} "
         f"applied {result['penalized_picks']}/{result['steps']}",
         f"  genres {result['top_genres']}  eras {result['top_eras']}  "
@@ -213,6 +216,8 @@ def main() -> int:
     parser.add_argument("--penalize-genre", action="store_true")
     parser.add_argument("--penalize-year", action="store_true")
     parser.add_argument("--penalize-artist", action="store_true")
+    parser.add_argument("--exclude-instrumental", action="store_true")
+    parser.add_argument("--penalize-transition", action="store_true")
     parser.add_argument("--start", help="comma-separated track ids for the initial context")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
@@ -234,6 +239,10 @@ def main() -> int:
         changes["penalize_year"] = True
     if args.penalize_artist:
         changes["penalize_artist"] = True
+    if args.exclude_instrumental:
+        changes["exclude_instrumental"] = True
+    if args.penalize_transition:
+        changes["penalize_transition"] = True
     if changes:
         station = replace(station, **changes)
 

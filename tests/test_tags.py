@@ -1,0 +1,76 @@
+"""The tagger table: pending work, roundtrip and the instrumental cutoff."""
+
+from __future__ import annotations
+
+import numpy as np
+
+from spica import features, tags
+from spica.features import Feature
+
+LOW = [f"low.{i}" for i in range(4)]
+
+
+class FakeTagger:
+    def select(self, lowlevel, dims):
+        return np.asarray(lowlevel, dtype=np.float32)
+
+    def score(self, matrix):
+        out = np.full((len(matrix), len(tags.TARGETS)), 0.1, dtype=np.float32)
+        out[:, tags.TARGET["instrumentalness"]] = 0.9
+        return out
+
+
+def _store(tmp_path):
+    conn = features.connect(tmp_path / "analysis.db", create=True)
+    features.register_dimensions(conn, LOW)
+    return conn
+
+
+def _feature(track_id):
+    return Feature(track_id=track_id, lowlevel=np.arange(4, dtype=np.float32))
+
+
+def test_ensure_tags_every_feature_row(tmp_path):
+    conn = _store(tmp_path)
+    try:
+        features.save(conn, _feature("a"))
+        features.save(conn, _feature("b"))
+        assert tags.pending(conn) == 2
+        assert tags.ensure(conn, FakeTagger(), log=lambda *_: None) == 2
+        assert tags.pending(conn) == 0
+        row = tags.for_track(conn, "a")
+        assert row is not None and row[tags.TARGET["instrumentalness"]] == 0.9
+        assert set(tags.by_track(conn)) == {"a", "b"}
+        assert tags.instrumental(row)
+    finally:
+        conn.close()
+
+
+def test_ensure_is_idempotent(tmp_path):
+    conn = _store(tmp_path)
+    try:
+        features.save(conn, _feature("a"))
+        assert tags.ensure(conn, FakeTagger(), log=lambda *_: None) == 1
+        assert tags.ensure(conn, FakeTagger(), log=lambda *_: None) == 0
+    finally:
+        conn.close()
+
+
+def test_instrumental_cutoff_is_point_eight():
+    values = np.zeros(len(tags.TARGETS), dtype=np.float32)
+    values[tags.TARGET["instrumentalness"]] = 0.8
+    assert tags.instrumental(values)
+    values[tags.TARGET["instrumentalness"]] = 0.799
+    assert not tags.instrumental(values)
+    assert not tags.instrumental(None)
+
+
+def test_forget_removes_tags(tmp_path):
+    conn = _store(tmp_path)
+    try:
+        features.save(conn, _feature("a"))
+        tags.ensure(conn, FakeTagger(), log=lambda *_: None)
+        features.forget(conn, "a")
+        assert tags.for_track(conn, "a") is None
+    finally:
+        conn.close()

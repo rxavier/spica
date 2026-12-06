@@ -17,6 +17,8 @@ import time
 from .. import config, features, navidrome
 from .. import genres as genres_module
 from .. import ranker as ranker_module
+from .. import tags as tag_store
+from ..queries import tags as tag_queries
 from ..queries import tracks as track_queries
 from . import penalties
 
@@ -41,6 +43,8 @@ class LibraryCaches:
         self._feature_at: float | None = None
         self._embeddings = None
         self._embeddings_at = None
+        self._tags = None
+        self._tags_at = None
         self._model: str | None = None
         self._ranker = None
 
@@ -156,6 +160,24 @@ class LibraryCaches:
                 return None
             self._embeddings_at = stamp
         return self._embeddings
+
+    def tags(self):
+        """Tag rows for the current tagger, cached until analysis.db changes."""
+        store = self.feature_store()
+        if store is None:
+            return {}
+        try:
+            stamp = features.store_path().stat().st_mtime_ns
+        except OSError:
+            return {}
+        if self._tags is None or self._tags_at != stamp:
+            try:
+                self._tags = tag_queries.by_track(store, tag_store.VERSION)
+            except Exception as exc:  # noqa: BLE001 - an old schema falls back
+                _warn("tags", exc)
+                return {}
+            self._tags_at = stamp
+        return self._tags
 
     def coverage(self) -> dict | None:
         store = self.feature_store()

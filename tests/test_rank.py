@@ -8,7 +8,7 @@ import random
 import numpy as np
 import pytest
 
-from spica import config, features, mixer, navidrome
+from spica import config, features, mixer, navidrome, tags as tag_store
 from spica.picker import memory, rank
 from spica.picker.library import Library
 from tests.factories import insert_track
@@ -245,6 +245,48 @@ def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
     # t44 has the highest raw score, but its artist appeared 40 picks ago.
     assert pick.track.id == "t43", pick.track.id
     assert pick.penalties == ("artist",)
+
+
+def _tags(energy=0.5, valence=0.5, instrumental=0.0):
+    values = np.zeros(len(tag_store.TARGETS), dtype=np.float32)
+    values[tag_store.TARGET["energy"]] = energy
+    values[tag_store.TARGET["valence"]] = valence
+    values[tag_store.TARGET["instrumentalness"]] = instrumental
+    return values
+
+
+def test_instrumental_filter_drops_tagged_candidates(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    lib.caches.tags = lambda: {"t43": _tags(instrumental=0.1),
+                               "t44": _tags(instrumental=0.9)}
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="argmax", exclude_instrumental=True)
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+    assert pick.track.id == "t43", pick.track.id
+
+
+def test_transition_penalty_moves_away_from_a_big_jump(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    lib.caches.tags = lambda: {
+        "t37": _tags(0.5, 0.5), "t38": _tags(0.5, 0.5),
+        "t39": _tags(0.5, 0.5),
+        "t43": _tags(0.5, 0.5), "t44": _tags(1.0, 1.0),
+    }
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="argmax", penalize_transition=True)
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+    assert pick.track.id == "t43", pick.track.id
+    assert "transition" in pick.penalties
 
 
 def test_station_duration_bounds_filter_candidates(lib, station):

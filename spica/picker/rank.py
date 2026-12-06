@@ -22,11 +22,15 @@ import random
 import numpy as np
 
 from .. import air, config, queue, store
+from .. import tags as tag_store
 from ..queries import tracks as track_queries
 from . import memory, penalties
 from .schemas import Pick
 
 CONTEXT = 6
+TRANSITION_WEIGHT = 6.0
+TRANSITION_DEADBAND = 0.35
+RECENT_TAGS = 3
 LADDER = (
     (memory.TRACK_WINDOW, memory.ARTIST_WINDOW, True),
     (1, memory.ARTIST_WINDOW, True),
@@ -114,6 +118,16 @@ def pick_next(lib, station: config.Station, *,
         return None
 
     axes = penalties.enabled(station)
+    tag_map = (lib.caches.tags()
+               if station.exclude_instrumental or station.penalize_transition
+               else {})
+    if station.exclude_instrumental and tag_map:
+        kept = [row for row in rows
+                if not tag_store.instrumental(tag_map.get(row["id"]))]
+        if kept:
+            rows = kept
+
+    labels = axes + (("transition",) if station.penalize_transition else ())
 
     embeddings = lib.caches.embeddings()
     ranker = lib.caches.ranker()
@@ -135,7 +149,7 @@ def pick_next(lib, station: config.Station, *,
             strategy, reason = "random-partial", "random — analysis incomplete"
         return Pick(track=lib.full(row), reason=reason, strategy=strategy,
                     coverage=round(coverage, 3), candidates=len(rows),
-                    penalties=axes)
+                    penalties=labels)
 
     matrix = embeddings.vectors[[embeddings.rows[row["id"]] for row in analysed]]
     raw = ranker.score(np.stack(context), matrix, chunk=config.RANKER_CHUNK)
@@ -143,24 +157,38 @@ def pick_next(lib, station: config.Station, *,
         row = rng.choice(analysed)
         return Pick(track=lib.full(row), reason="random — the ranker returned no score",
                     strategy="random", coverage=round(coverage, 3),
-                    candidates=len(rows), penalties=axes)
+                    candidates=len(rows), penalties=labels)
 
     ceiling = float(np.max(raw))
     scores = raw
+    recent_ids = [str(entry.get("id") or "") for entry in plays]
+    recent_ids += [str(track_id) for track_id in queued]
     if axes:
-        recent_ids = [str(entry.get("id") or "") for entry in plays]
-        recent_ids += [str(track_id) for track_id in queued]
         buckets = lib.caches.era_buckets(station)
         counts = penalties.recent_counts(
             lib, recent_ids[-penalties.REPEAT_WINDOW:], buckets)
-        scores = raw - penalties.penalty_for_rows(analysed, counts, buckets, axes)
+        scores = scores - penalties.penalty_for_rows(analysed, counts, buckets, axes)
+    if station.penalize_transition and tag_map:
+        vectors = [tag_map[track_id] for track_id in recent_ids[-RECENT_TAGS:]
+                   if track_id in tag_map]
+        if vectors:
+            recent = np.mean(vectors, axis=0)
+            energy = tag_store.TARGET["energy"]
+            valence = tag_store.TARGET["valence"]
+            for i, candidate in enumerate(analysed):
+                tags = tag_map.get(candidate["id"])
+                if tags is None:
+                    continue
+                jump = (abs(float(tags[energy]) - float(recent[energy]))
+                        + abs(float(tags[valence]) - float(recent[valence])))
+                scores[i] -= TRANSITION_WEIGHT * max(0.0, jump - TRANSITION_DEADBAND)
 
     index = choose(scores, station, rng)
     row = analysed[index]
     return Pick(track=lib.full(row), reason="the ranker",
                 strategy=station.pick_mode, coverage=round(coverage, 3),
                 score=round(float(raw[index]), 3), ceiling=round(ceiling, 3),
-                candidates=len(rows), penalties=axes)
+                candidates=len(rows), penalties=labels)
 
 
 def pick_and_air(station: config.Station, *, displace: bool = False,

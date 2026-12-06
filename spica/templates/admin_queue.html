@@ -62,7 +62,7 @@
           {% if p.coverage is not none %}{{ (p.coverage * 100)|round(1) }}% of the station was embedded{% endif %}
           {% if p.score is not none %} · score {{ p.score }}{% if p.ceiling is not none %} / ceiling {{ p.ceiling }}{% endif %}{% endif %}
           {% if p.candidates %} · {{ p.candidates }} candidates{% endif %}
-          {% if p.penalties %} · repeat penalties: {{ p.penalties|join(", ") }}{% endif %}
+          {% if p.penalties %} · penalties: {{ p.penalties|join(", ") }}{% endif %}
         </div>
         {% if p.presence %}<div class="sub">{{ p.presence }}</div>{% endif %}
         {% if not p.coverage and p.score is none %}

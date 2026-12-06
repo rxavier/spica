@@ -23,6 +23,8 @@ import numpy as np
 
 from spica import features
 from spica import ranker as ranker_module
+from spica import tagger as tagger_module
+from spica import tags as tag_store
 
 from . import extractor as extractor_module
 
@@ -48,19 +50,23 @@ def year_for(row) -> int:
 class Analyzer:
     binary: Path
     ranker: ranker_module.Ranker
+    tagger: tagger_module.Tagger
     model: str
 
     @classmethod
-    def build(cls, *, binary, ranker_dir) -> Analyzer:
+    def build(cls, *, binary, ranker_dir, tagger_dir) -> Analyzer:
         ranker = ranker_module.Ranker.load(ranker_dir)
-        return cls(binary=Path(binary), ranker=ranker,
+        tagger = tagger_module.Tagger.load(tagger_dir)
+        return cls(binary=Path(binary), ranker=ranker, tagger=tagger,
                    model=ranker_module.model_id(ranker_dir))
 
     @classmethod
-    def load(cls, *, extractor_dir, ranker_dir, log=print) -> Analyzer:
+    def load(cls, *, extractor_dir, ranker_dir, tagger_dir, log=print) -> Analyzer:
         binary = extractor_module.fetch(extractor_dir, log=log)
         ranker_module.fetch(ranker_dir, log=log)
-        return cls.build(binary=binary, ranker_dir=ranker_dir)
+        tagger_module.fetch(tagger_dir, log=log)
+        return cls.build(binary=binary, ranker_dir=ranker_dir,
+                         tagger_dir=tagger_dir)
 
     # ------------------------------------------------------------- analysis
 
@@ -83,8 +89,19 @@ class Analyzer:
             track_id=row["id"], lowlevel=low, year=year, md5=md5,
             replay_gain=gain)
         features.save(conn, feature)
+        self.tag(conn, feature)
         self.embed(conn, feature)
         return feature
+
+    # ---------------------------------------------------------------- tags
+
+    def tag(self, conn, feature: features.Feature) -> None:
+        dims = features.dimensions(conn)
+        values = self.tagger.score_low(feature.lowlevel, dims)[0]
+        tag_store.save(conn, feature.track_id, values)
+
+    def tag_pending(self, conn, *, log=print) -> int:
+        return tag_store.ensure(conn, self.tagger, log=log)
 
     # ------------------------------------------------------------ embedding
 
