@@ -16,7 +16,7 @@ from fastapi import FastAPI, HTTPException, Request
 
 from . import air
 from . import bootstrap
-from . import config, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, subsonic, web
+from . import config, features, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, subsonic, web
 from . import enrich as enrich_mod
 from . import genres as genre_lib
 from . import jobs
@@ -78,17 +78,20 @@ async def loop() -> None:
                 # One queue read gives both the wait count and the picker's
                 # exclusions; asking twice was a second telnet round-trip per pick.
                 waiting = await asyncio.to_thread(mixer.pending_uris, st)
+                queued: list[str] = []
                 if waiting is None:
                     # No control connection: fall back to a cooldown so a broken
-                    # telnet can never stack picks again.
+                    # telnet can never stack picks again. Picking still works — the
+                    # queue is a file — we just cannot see what is already waiting.
                     if time.time() - LAST.get(st.id, {}).get("pushed", 0.0) < config.PICK_COOLDOWN:
                         continue
-                elif len(waiting) >= config.KEEP_AHEAD:
-                    # One waiting means one waiting: `>=` keeps the loop from
-                    # stocking a second pick while the first is still queued.
-                    continue
-                queued = [track_id for uri in waiting
-                          if (track_id := subsonic.song_id(uri))]
+                else:
+                    if len(waiting) >= config.KEEP_AHEAD:
+                        # One waiting means one waiting: `>=` keeps the loop from
+                        # stocking a second pick while the first is still queued.
+                        continue
+                    queued = [track_id for uri in waiting
+                              if (track_id := subsonic.song_id(uri))]
                 p = await asyncio.to_thread(
                     picker.pick_next, store.library(), st, queued=queued
                 )
@@ -248,8 +251,9 @@ async def rebuild() -> dict:
     def _run() -> dict:
         conn = store.conn()
         n = navidrome.rebuild_index(conn, log=log.info)
+        pruned = features.prune_library(conn)
         counts = pool.write_pools(conn, store.stations(), log=log.info)
-        return {"tracks": n, "pools": counts}
+        return {"tracks": n, "pools": counts, "pruned": pruned}
 
     return await asyncio.to_thread(_run)
 

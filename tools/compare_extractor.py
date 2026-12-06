@@ -4,13 +4,21 @@ The worker image carries a locally built `streaming_extractor_music` with a
 decode-once patch; the published AcousticBrainz binary is the fallback. This is
 the check that they still agree on the 443 numeric leaves the model uses.
 
-    uv run python -m tools.compare_extractor \
-        /opt/spica-extractor/streaming_extractor_music \
-        /tmp/published/streaming_extractor_music \
+    uv run python -m tools.compare_extractor \\
+        /opt/spica-extractor/streaming_extractor_music \\
+        /tmp/published/streaming_extractor_music \\
         tests/fixtures/*.flac
 
-Exits non-zero when a shared scalar moves by more than ``--tolerance`` (relative,
-0.1% by default) or a scalar exists in one output and not the other.
+The extractor is not bit-deterministic: two runs of the *same* binary differ, with
+a few percent on some descriptors. So each binary runs ``--runs`` times (3 by
+default), the per-scalar medians are compared, and a difference only counts when it
+exceeds both a noise floor (``--tolerance`` relative, 5% by default, with an
+absolute ``--epsilon`` floor for near-zero descriptors) and the observed run-to-run
+spread of either binary. That gate catches a changed patch or a different build
+while accepting the same binary's own noise.
+
+Exits non-zero when a scalar exists in one output and not the other, or when a
+shared scalar moves past that gate.
 """
 
 from __future__ import annotations
@@ -24,62 +32,126 @@ import numpy as np
 
 from spica_analyzer import extractor
 
+DEFAULT_RUNS = 3
+DEFAULT_TOLERANCE = 0.05
+DEFAULT_EPSILON = 1e-3
 
-def compare_scalars(names_a, values_a, names_b, values_b,
-                    tolerance: float = 1e-3) -> dict:
-    """Max relative and absolute delta over the shared scalars, and what differs."""
-    a = dict(zip(names_a, np.asarray(values_a, dtype=np.float64)))
-    b = dict(zip(names_b, np.asarray(values_b, dtype=np.float64)))
-    shared = sorted(set(a) & set(b))
-    missing = sorted(set(a) ^ set(b))
+
+def _medians_and_spread(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Per-scalar median across runs and the observed min-to-max spread."""
+    return np.median(samples, axis=0), samples.max(axis=0) - samples.min(axis=0)
+
+
+def compare_samples(names_a, samples_a, names_b, samples_b, *,
+                    tolerance: float = DEFAULT_TOLERANCE,
+                    epsilon: float = DEFAULT_EPSILON) -> dict:
+    """Compare per-scalar medians, allowing each binary's own run-to-run spread.
+
+    ``samples_*`` are ``runs x scalars`` arrays in the same name order. A scalar is
+    over when the median delta exceeds the noise floor
+    (``epsilon + tolerance * scale``) and the spread of either binary.
+    """
+    names_a = list(names_a)
+    names_b = list(names_b)
+    a = np.atleast_2d(np.asarray(samples_a, dtype=np.float64))
+    b = np.atleast_2d(np.asarray(samples_b, dtype=np.float64))
+    where_a = {name: i for i, name in enumerate(names_a)}
+    where_b = {name: i for i, name in enumerate(names_b)}
+    shared = sorted(set(where_a) & set(where_b))
+    missing = sorted(set(where_a) ^ set(where_b))
+    runs = int(max(a.shape[0], b.shape[0]))
     if not shared:
-        return {"shared": 0, "missing": missing, "max_relative": None,
-                "max_absolute": None, "over": []}
-    av = np.array([a[name] for name in shared])
-    bv = np.array([b[name] for name in shared])
-    delta = np.abs(av - bv)
-    scale = np.maximum(np.maximum(np.abs(av), np.abs(bv)), 1e-9)
+        return {"shared": 0, "missing": missing, "runs": runs,
+                "max_relative": None, "max_absolute": None, "max_within": None,
+                "over": [], "tolerance": tolerance, "epsilon": epsilon}
+
+    index_a = [where_a[name] for name in shared]
+    index_b = [where_b[name] for name in shared]
+    median_a, within_a = _medians_and_spread(a[:, index_a])
+    median_b, within_b = _medians_and_spread(b[:, index_b])
+    delta = np.abs(median_a - median_b)
+    scale = np.maximum(np.maximum(np.abs(median_a), np.abs(median_b)), epsilon)
     relative = delta / scale
+    within = np.maximum(within_a, within_b)
+    allowed = np.maximum(within, epsilon + tolerance * scale)
     over = [
-        {"name": name, "a": float(a[name]), "b": float(b[name]),
-         "relative": float(rel)}
-        for name, rel in zip(shared, relative) if rel > tolerance
+        {"name": name, "a": float(median_a[i]), "b": float(median_b[i]),
+         "relative": float(relative[i]), "delta": float(delta[i]),
+         "within": float(within[i]), "allowed": float(allowed[i])}
+        for i, name in enumerate(shared) if delta[i] > allowed[i]
     ]
     worst = int(np.argmax(relative))
     return {
         "shared": len(shared),
         "missing": missing,
+        "runs": runs,
         "max_relative": float(relative[worst]),
         "max_relative_at": shared[worst],
         "max_absolute": float(delta.max()),
+        "max_within": float(within.max()),
         "over": over,
         "tolerance": tolerance,
+        "epsilon": epsilon,
     }
 
 
-def compare_binaries(binary_a, binary_b, audio, tolerance: float = 1e-3) -> dict:
+def compare_scalars(names_a, values_a, names_b, values_b,
+                    tolerance: float = DEFAULT_TOLERANCE,
+                    epsilon: float = DEFAULT_EPSILON) -> dict:
+    """One run per binary: a convenience wrapper over :func:`compare_samples`."""
+    return compare_samples(names_a, [values_a], names_b, [values_b],
+                           tolerance=tolerance, epsilon=epsilon)
+
+
+def _run_samples(binary, audio, runs: int):
+    """Run one binary ``runs`` times and return its names and a runs x scalars array."""
+    names = None
+    rows = []
     with tempfile.TemporaryDirectory() as tmp:
-        out_a = Path(tmp) / "a.json"
-        out_b = Path(tmp) / "b.json"
-        names_a, values_a = extractor.flatten(extractor.run(binary_a, audio, out_a))
-        names_b, values_b = extractor.flatten(extractor.run(binary_b, audio, out_b))
-    return compare_scalars(names_a, values_a, names_b, values_b, tolerance)
+        for i in range(runs):
+            output = Path(tmp) / f"{i}.json"
+            run_names, values = extractor.flatten(
+                extractor.run(binary, audio, output))
+            if names is None:
+                names = run_names
+            elif run_names != names:
+                raise extractor.ExtractorError(
+                    "the extractor's descriptor names changed between runs")
+            rows.append(values)
+    return names, np.vstack(rows)
+
+
+def compare_binaries(binary_a, binary_b, audio, *, runs: int = DEFAULT_RUNS,
+                     tolerance: float = DEFAULT_TOLERANCE,
+                     epsilon: float = DEFAULT_EPSILON) -> dict:
+    names_a, samples_a = _run_samples(binary_a, audio, runs)
+    names_b, samples_b = _run_samples(binary_b, audio, runs)
+    return compare_samples(names_a, samples_a, names_b, samples_b,
+                           tolerance=tolerance, epsilon=epsilon)
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("a", help="first extractor binary")
     parser.add_argument("b", help="second extractor binary")
     parser.add_argument("audio", nargs="+", help="audio file(s) to compare")
-    parser.add_argument("--tolerance", type=float, default=1e-3,
-                        help="max relative delta (default 0.001)")
+    parser.add_argument("--runs", type=int, default=DEFAULT_RUNS,
+                        help=f"runs per binary (default {DEFAULT_RUNS})")
+    parser.add_argument("--tolerance", type=float, default=DEFAULT_TOLERANCE,
+                        help=f"relative noise floor (default {DEFAULT_TOLERANCE:g})")
+    parser.add_argument("--epsilon", type=float, default=DEFAULT_EPSILON,
+                        help=f"absolute floor for near-zero scalars "
+                             f"(default {DEFAULT_EPSILON:g})")
     parser.add_argument("--json", action="store_true", help="machine-readable output")
     args = parser.parse_args()
 
     failures = 0
     report = {}
     for audio in args.audio:
-        result = compare_binaries(args.a, args.b, audio, args.tolerance)
+        result = compare_binaries(args.a, args.b, audio, runs=args.runs,
+                                  tolerance=args.tolerance, epsilon=args.epsilon)
         report[audio] = result
         bad = result["missing"] or result["over"]
         failures += 1 if bad else 0
@@ -89,9 +161,11 @@ def main() -> int:
             else:
                 line = (
                     f"{audio}: {result['shared']} shared, "
-                    f"max relative {result['max_relative']:.2e} "
+                    f"max median relative {result['max_relative']:.2e} "
                     f"at {result['max_relative_at']}, "
-                    f"{len(result['over'])} over {args.tolerance:g}"
+                    f"within-binary spread {result['max_within']:.2e}, "
+                    f"{len(result['over'])} past the noise gate "
+                    f"({result['runs']} runs)"
                 )
             print(("FAIL " if bad else "ok   ") + line)
     if args.json:

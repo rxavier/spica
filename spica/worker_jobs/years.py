@@ -37,8 +37,8 @@ def run_years(conn, job_id: int, log=print) -> dict:
     A whole album is one unit, so a tagged-release lookup fills every track on it.
     A compilation's tracks go through the recording instead, because the album's
     year is not the song's. A definitive miss is cached so the next refresh does not
-    ask again; a failed request is not cached and fails the job only when nothing at
-    all came back, so the hourly retry can try later.
+    ask again; a failed request is not cached and fails the job, so the hourly retry
+    re-asks only what did not answer.
     """
     todo = year_lib.units(conn)
     total = len(todo)

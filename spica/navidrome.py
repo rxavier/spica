@@ -17,7 +17,7 @@ from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, db
+from . import db
 from .names import name_key
 from . import genres as genre_lib
 from . import subsonic

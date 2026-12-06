@@ -105,14 +105,10 @@ def station_match(conn: sqlite3.Connection, st: config.Station,
     typo: callers that ask "may this track play?" have to allow anything, the same
     way the pool and the tools do.
     """
-    from .queries import tracks as track_queries
-
     rows = track_queries.playable_tracks(conn)
     ok = matcher if matcher is not None else station_matcher(conn, st)
     picked = [r for r in rows if ok(r)]
     if picked:
-        from . import popularity
-
         # The relative-popularity band is a refinement, not a rule: when it would
         # empty an otherwise valid station it is ignored rather than falling back
         # to the whole library.

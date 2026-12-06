@@ -123,6 +123,28 @@ def test_a_fresh_pool_starts_after_the_track_on_air(tmp_path, monkeypatch, stati
     assert ids[0] != "b1", "the track on air is not the head a reload starts from"
 
 
+def test_a_pool_rewrite_does_not_replay_the_track_on_air(tmp_path, monkeypatch, station):
+    """The on-air track is the newest play, so the avoid window removes it."""
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_tracks(
+            conn,
+            [_track("a1", "Band A", "First", "al1"),
+             _track("b1", "Band B", "Other", "al2"),
+             _track("c1", "Band C", "Third", "al3")],
+            columns=("id", "uri", "title", "artist", "album", "album_id"),
+        )
+    queue.record(station, "b1", "title b1", "Band B", "picker")
+    monkeypatch.setattr(pool.mixer, "now_tail", lambda st: "Band B - title b1")
+
+    pool.write_pools(conn, [station], log=lambda *a, **k: None)
+    ids = [subsonic.song_id(line) for line in
+           station.pool_file.read_text(encoding="utf-8").splitlines()]
+
+    assert "b1" not in ids, "the track on air is not in the pool a reload reads"
+
+
 def _reference_order(station, rows, salt, seed_artists=None, seed_album=""):
     """The original linear scan, kept here as the behavioural reference."""
     scored = sorted(rows, key=lambda row: pool._score(station, row, salt))

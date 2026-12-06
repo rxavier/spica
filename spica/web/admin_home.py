@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from .. import config
+from .. import features
 from .. import jobs
 from .. import navidrome
 from .. import pool
@@ -90,19 +91,25 @@ async def admin_library(request: Request):
 @router.post("/admin/rebuild", response_class=HTMLResponse)
 async def admin_rebuild(request: Request):
 
-    def _run() -> tuple[int, dict]:
+    def _run() -> tuple[int, dict, int]:
         conn = store.conn()
         n = navidrome.rebuild_index(conn, log=lambda *_: None)
         store.forget_tracks()
+        pruned = features.prune_library(conn)
         counts = pool.write_pools(conn, store.reload_stations())
-        return n, counts
+        return n, counts, pruned
 
-    n, counts = await asyncio.to_thread(_run)
+    n, counts, pruned = await asyncio.to_thread(_run)
+    message = (
+        f"Index: {n} tracks. Station rotations: "
+        + ", ".join(f"{k} {v}" for k, v in counts.items())
+        + (f". Pruned {pruned} analysis row(s)." if pruned else ".")
+    )
     return templates.TemplateResponse(
         request,
         "_saved.html",
         {
-            "message": f"Index: {n} tracks. Station rotations: " + ", ".join(f"{k} {v}" for k, v in counts.items()),
+            "message": message,
             "station_id": "",
         },
     )

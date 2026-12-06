@@ -331,7 +331,10 @@ rack.
 | `SPICA_PUBLIC_URL` | — | the address in stream URLs and links |
 | `SPICA_ADMIN_PASSWORD` | — | console password; empty disables writes |
 | `MB_USER_AGENT` | the project default | MusicBrainz contact |
+| `SPICA_MB_GENRES_DAYS` | `30` | how long a cached genre answer (including a miss) is trusted |
+| `SPICA_MB_YEARS_DAYS` | `30` | how long a cached year answer (including a miss) is trusted |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
+| `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
 | `SPICA_ANALYSIS_SLICE` | `200` | tracks per analysis job |
 | `SPICA_ANALYSIS_WORKERS` | `min(2, cpu)` | processes per analysis job |
 | `SPICA_ANALYSIS_COVERAGE` | `0.5` | below this, a station picks randomly |

@@ -23,8 +23,15 @@ To update the extractor, change the Essentia commit/hash in `build.sh`, refresh
 `decode-once.patch` against that commit, rebuild the worker image, and compare it
 with the published binary before adopting it:
 
-    uv run python -m tools.compare_extractor         /opt/spica-extractor/streaming_extractor_music         /tmp/published/streaming_extractor_music         track.flac
+    uv run python -m tools.compare_extractor \
+        /opt/spica-extractor/streaming_extractor_music \
+        /tmp/published/streaming_extractor_music \
+        track.flac
 
-It reports the maximum relative delta over the 443 shared scalars and exits
-non-zero when one moves past `--tolerance` (0.1% by default). Keep the patch and `build.sh` available: they are the Corresponding Source
-for the AGPL binary in the worker image.
+The extractor is not bit-deterministic: the same binary moves some descriptors by a
+few percent between runs. The tool runs each binary three times, compares the 443
+shared scalars by their per-run medians, and only flags a difference that exceeds
+both a 5% relative / 0.001 absolute noise floor and the observed within-binary
+spread. Use `--runs` for more samples and `--json` for the full report. Keep the
+patch and `build.sh` available: they are the Corresponding Source for the AGPL
+binary in the worker image.

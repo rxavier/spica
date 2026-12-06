@@ -200,3 +200,11 @@ def test_stripping_does_not_clobber_the_source_when_the_name_matches(tmp_path):
     prepared = audio.prepare_audio(source, "flac")
     assert prepared != source
     assert prepared.read_bytes().startswith(b"fLaC")
+
+
+def test_the_extractor_is_only_available_where_one_can_be_obtained(monkeypatch):
+    monkeypatch.setattr(extractor.platform, "machine", lambda: "aarch64")
+    assert extractor.available() is False
+    assert extractor.available(bundled="/nonexistent") is False
+    assert extractor.available(override="/opt/extractor") is True
+    assert extractor.available(bundled=__file__) is True

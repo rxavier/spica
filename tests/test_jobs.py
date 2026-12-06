@@ -43,6 +43,34 @@ def test_the_due_helper_shares_the_pending_and_failure_rules(monkeypatch):
     assert worker._due(None, "analysis", False, lambda: 1) is False
 
 
+def test_analysis_is_queued_alongside_a_network_followup(monkeypatch):
+    from spica import worker
+
+    queued: list[str] = []
+    monkeypatch.setattr(worker, "_analysis_due", lambda conn: True)
+    monkeypatch.setattr(worker.jobs, "create", lambda conn, kind: queued.append(kind))
+    monkeypatch.setattr(worker.jobs, "last", lambda conn, kind: None)
+    monkeypatch.setattr(
+        worker, "FOLLOWUPS",
+        (("years", lambda conn: 3, "years waiting"),
+         ("musicbrainz", lambda conn: 3, "genres waiting"),
+         ("popularity", lambda conn: 3, "popularity waiting")),
+    )
+
+    assert worker.queue_followups(None, {}) is True
+    assert queued == ["years", "analysis"], (
+        "one network job per pass, but analysis goes in behind it, not last")
+
+
+def test_analysis_is_not_queued_without_an_extractor(monkeypatch):
+    from spica import worker
+    from spica_analyzer import extractor
+
+    monkeypatch.setattr(extractor, "available", lambda **kwargs: False)
+    monkeypatch.setattr(worker, "_ANALYSIS_UNAVAILABLE", False)
+    assert worker._analysis_due(None) is False
+
+
 def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
 

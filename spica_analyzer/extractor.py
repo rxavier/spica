@@ -2,12 +2,16 @@
 
 Two binaries are supported, both built from the same Essentia commit and the
 same libav/fftw/taglib pins, so they agree within the extractor's own run-to-run
-noise:
+noise (the extractor is not bit-deterministic: two runs of one binary differ,
+which ``tools.compare_extractor`` accounts for):
 
-- the x86_64 binary AcousticBrainz published for v2.1_beta2, fetched and
-  SHA-1 verified on first use (the fallback for source checkouts and arm64);
+- the x86_64/i686 binary AcousticBrainz published for v2.1_beta2, fetched and
+  SHA-1 verified on first use (the fallback for source checkouts);
 - a local static build of that commit with Spica's decode-once patch, baked
   into the worker image by ``deploy/extractor`` (x86_64 only).
+
+AcousticBrainz published no arm64 binary. There, analysis stays off rather than
+queueing a job that can only fail; see :func:`available`.
 
 The output has 443 numeric scalar leaves, including all 377 columns the ranker
 selects. Vectors (barkbands, hpcp, ...) are not needed by the model and are not
@@ -84,6 +88,22 @@ def _machine() -> str:
             f"AcousticBrainz publishes no extractor for {machine or 'this platform'}"
             "; analysis needs x86_64 or i686")
     return machine
+
+
+def available(*, override: str | Path = "",
+              bundled: str | Path | None = None) -> bool:
+    """Whether this host can obtain an extractor without a platform error.
+
+    An explicit ``SPICA_EXTRACTOR`` is taken at its word (the operator built or
+    mounted it), a bundled binary is enough, and otherwise the published archive
+    has to exist for this machine. arm64 answers False: there is nothing to fetch,
+    so the backfill stays off instead of queueing a job that cannot run.
+    """
+    if str(override or "").strip():
+        return True
+    if bundled is not None and Path(bundled).is_file():
+        return True
+    return platform.machine().lower() in ARCHIVES
 
 
 def fetch(directory: str | Path, log=print) -> Path:

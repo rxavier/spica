@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 
 from spica import features, tags
+from spica.queries import features as feature_queries
 from spica.queries import tags as tag_queries
 from spica.features import Feature
 
@@ -71,7 +72,7 @@ def test_forget_removes_tags(tmp_path):
     try:
         features.save(conn, _feature("a"))
         tags.ensure(conn, FakeTagger(), log=lambda *_: None)
-        features.forget(conn, "a")
+        feature_queries.delete_track(conn, "a")
         assert tag_queries.for_track(conn, "a", tags.VERSION) is None
     finally:
         conn.close()

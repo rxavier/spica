@@ -29,7 +29,6 @@ N_HEAD = 4
 HEAD_DIM = D_MODEL // N_HEAD
 LAYER_NORM_EPS = 1e-5
 ATTN_SCALE = np.float32(1.0 / np.sqrt(HEAD_DIM))
-_SQRT2 = np.float32(np.sqrt(2.0))
 _CLIP = 10.0
 
 

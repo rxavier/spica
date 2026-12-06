@@ -11,13 +11,7 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
     log("refresh: indexing the library")
     tracks = navidrome.rebuild_index(conn, log=log)
     jobs.progress(conn, job_id, 1, 2)
-    store = features.connect(create=True)
-    pruned = 0
-    if store is not None:
-        try:
-            pruned = features.prune(conn, store)
-        finally:
-            store.close()
+    pruned = features.prune_library(conn)
     if pruned:
         log(f"refresh: pruned {pruned} analysis row(s) for tracks that left")
     log(f"refresh: {tracks} tracks indexed, rewriting pools")

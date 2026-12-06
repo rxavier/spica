@@ -15,9 +15,7 @@ from .. import liqgen
 from .. import icecast
 from .. import ledger
 from .. import mixer
-from .. import navidrome
 from .. import queue
-from .. import rules
 from .. import store
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
@@ -34,7 +32,7 @@ static = StaticFiles(directory=PACKAGE / "static")
 COVER_SIZE = 600  # the hero shows it up to 320px on a phone; 600 survives retina
 
 
-THUMB_SIZE = 96  # the ledger and the request slips render at 38px; 96 survives retina
+THUMB_SIZE = 96  # the ledger renders it at 38px; 96 survives retina
 
 
 ALBUM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -87,9 +85,9 @@ def now_playing(st, states: dict | None = None) -> dict:
         # instant a track starts, which is the freshest answer for every codec —
         # the ledger below is the picker's view and lands on its own 20-second tick.
         raw = mixer.now_tail(st)
-    # A station's title should be "Artist - Title". A URI here means the mixer
-    # announced the request rather than the track, and printing it would put a wall
-    # of credentials under the cover.
+    # A station's title should be "Artist - Title". A URI here is a request line,
+    # not a track title, and printing it would put a wall of credentials under the
+    # cover.
     if "://" in raw:
         raw = ""
     artist, song = queue.split_title(raw)

@@ -1,8 +1,8 @@
 """Caches for the picker: labels, station rows, the feature store and the ranker.
 
 Each has its own invalidation key. The index-backed caches key on the index mtime
-(or the station object for five seconds), the feature store on its file mtime, and
-the ranker is loaded once per process.
+(or the station object for five seconds), the feature store is re-read on a 60-second
+interval, and the ranker is loaded once per process.
 
 The feature store is optional at every step: a missing file, an old schema or a
 missing checkpoint makes :meth:`embeddings` return None, and the picker falls back

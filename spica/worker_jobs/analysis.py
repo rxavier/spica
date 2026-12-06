@@ -129,6 +129,10 @@ def run_analysis(conn, job_id: int, log=print) -> dict:
     from spica_analyzer.pipeline import Analyzer, embed_pending
     from .. import ranker as ranker_module
 
+    if not extractor_module.available(override=config.EXTRACTOR_BINARY,
+                                      bundled=config.BUNDLED_EXTRACTOR):
+        return {"tracks": 0, "note": "no extractor for this platform"}
+
     if config.EXTRACTOR_BINARY:
         binary = Path(config.EXTRACTOR_BINARY)
         if not binary.is_file():

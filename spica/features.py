@@ -292,22 +292,30 @@ def coverage_for(index_conn) -> dict | None:
         conn.close()
 
 
-def prune(index_conn, conn, version: str = FEATURE_VERSION) -> int:
+def prune(index_conn, conn) -> int:
     """Drop analysis rows for tracks the library no longer has.
 
-    Guarded against a partial index: if the index lost more than a tenth of the
-    analysed library in one go, a scan is probably in progress and pruning would
-    throw away work that is about to be valid again.
+    Covers every version and the skip entries, not just the current feature
+    version: an old row for a track that left is just as dead, and skips are not in
+    ``feature_ids`` at all. Guarded against a partial index: if the index lost more
+    than a tenth of the analysed library in one go, a scan is probably in progress
+    and pruning would throw away work that is about to be valid again.
     """
     known = set(track_queries.playable_ids(index_conn))
-    analysed = feature_queries.feature_ids(conn, version)
-    if not analysed or (len(analysed) > 100 and len(known) < len(analysed) * 0.9):
+    stored = feature_queries.stored_ids(conn)
+    if not stored or (len(stored) > 100 and len(known) < len(stored) * 0.9):
         return 0
-    stale = analysed - known
-    for track_id in stale:
-        feature_queries.delete_track(conn, track_id)
+    stale = stored - known
+    feature_queries.delete_tracks(conn, sorted(stale))
     return len(stale)
 
 
-def forget(conn, track_id: str) -> None:
-    feature_queries.delete_track(conn, track_id)
+def prune_library(index_conn) -> int:
+    """Prune after an index rebuild, without creating a store that is not there."""
+    store = connect()
+    if store is None:
+        return 0
+    try:
+        return prune(index_conn, store)
+    finally:
+        store.close()

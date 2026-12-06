@@ -7,6 +7,7 @@ import pytest
 
 from spica import features, navidrome
 from spica.features import Feature, FeatureError
+from spica.queries import features as feature_queries
 from tests.factories import insert_track
 
 LOW = [f"low.{i}" for i in range(4)]
@@ -131,7 +132,7 @@ def test_embedding_todo_reacts_to_year_and_model(store):
 def test_forget_removes_features_and_embedding(store):
     features.save(store, _feature("a"))
     features.save_embedding(store, "a", np.zeros(3, np.float16), "model-1")
-    features.forget(store, "a")
+    feature_queries.delete_track(store, "a")
     assert features.get(store, "a") is None
     assert len(features.embeddings(store, "model-1")) == 0
 
@@ -145,3 +146,36 @@ def test_prune_drops_features_for_tracks_that_left_the_library(store, tmp_path):
     assert features.get(store, "b") is None
     assert features.get(store, "a") is not None
     assert features.get(store, "c") is not None
+
+
+def test_prune_also_drops_old_versions_and_skips(store, tmp_path):
+    index = _index(tmp_path)
+    features.save(store, _feature("a"))
+    features.save(store, _feature("b", version="old"))
+    features.save_skip(store, "removed", "silent")
+
+    assert features.prune(index, store) == 2, "b left on an old version; removed only has a skip"
+    assert feature_queries.stored_ids(store) == {"a"}
+
+
+def test_prune_does_not_create_a_store(tmp_path):
+    index = _index(tmp_path)
+    assert features.prune_library(index) == 0
+    assert not (tmp_path / "analysis.db").exists()
+
+
+def test_dims_cache_sees_a_recreated_store(tmp_path):
+    path = tmp_path / "analysis.db"
+    first = features.connect(path, create=True)
+    features.register_dimensions(first, ["a", "b"])
+    assert feature_queries.dims(first, features.LOW) == ["a", "b"]
+    first.close()
+    path.unlink()
+
+    second = features.connect(path, create=True)
+    try:
+        assert feature_queries.dims(second, features.LOW) == []
+        features.register_dimensions(second, ["c", "d"])
+        assert feature_queries.dims(second, features.LOW) == ["c", "d"]
+    finally:
+        second.close()

@@ -10,7 +10,7 @@
 from __future__ import annotations
 
 from .library import Library
-from .rank import pick_and_air, pick_next
+from .rank import pick_next
 from .schemas import Pick
 
-__all__ = ["Library", "Pick", "pick_and_air", "pick_next"]
+__all__ = ["Library", "Pick", "pick_next"]

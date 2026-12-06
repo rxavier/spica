@@ -11,6 +11,7 @@ feature store. The old EffNet tables are not used by this pipeline.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 
 SCHEMA = """
@@ -73,19 +74,27 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.commit()
 
 
-# sqlite3.Connection is not weak-referenceable. The store path identifies the
-# schema, and the dims are immutable once registered, so a process-lifetime map
-# keyed by (path, kind) is enough.
-_DIMS: dict[tuple[str, str], list[str]] = {}
+# sqlite3.Connection is not weak-referenceable. The store path and inode identify
+# the file, and the connection identity makes a store recreated at the same path a
+# miss even when the filesystem reuses the inode. Keyed per connection so a
+# long-lived picker/worker connection still hits after the first read.
+_DIMS: dict[tuple[str, int, int, str], list[str]] = {}
 
 
-def _store_path(conn: sqlite3.Connection) -> str:
+def _store_identity(conn: sqlite3.Connection) -> tuple[str, int, int]:
     row = conn.execute("PRAGMA database_list").fetchone()
-    return str(row["file"] or "") if row else ""
+    path = str(row["file"] or "") if row else ""
+    inode = 0
+    if path:
+        try:
+            inode = os.stat(path).st_ino
+        except OSError:
+            inode = 0
+    return path, inode, id(conn)
 
 
 def dims(conn: sqlite3.Connection, kind: str) -> list[str]:
-    key = (_store_path(conn), kind)
+    key = (*_store_identity(conn), kind)
     names = _DIMS.get(key)
     if names is None:
         names = [row["name"] for row in conn.execute(
@@ -99,7 +108,7 @@ def set_dims(conn: sqlite3.Connection, kind: str, names: list[str]) -> None:
         conn.executemany(
             "INSERT OR IGNORE INTO feature_dims (kind, name, ordinal) VALUES (?,?,?)",
             [(kind, name, i) for i, name in enumerate(names)])
-    _DIMS.pop((_store_path(conn), kind), None)
+    _DIMS.pop((*_store_identity(conn), kind), None)
 
 
 def insert_feature(conn: sqlite3.Connection, values: tuple) -> None:
@@ -193,9 +202,28 @@ def embedding_todo(conn: sqlite3.Connection, model: str,
         " WHERE f.version = ? AND e.track_id IS NULL", (model, version)).fetchall()
 
 
-def delete_track(conn: sqlite3.Connection, track_id: str) -> None:
+def stored_ids(conn: sqlite3.Connection) -> set[str]:
+    """Every track id with an analysis row, across versions and skip entries."""
+    ids: set[str] = set()
+    for table in ("track_features", "track_embeddings", "track_tags",
+                  "analysis_skips"):
+        ids.update(row[0] for row in conn.execute(
+            f"SELECT DISTINCT track_id FROM {table}"))
+    return ids
+
+
+def delete_tracks(conn: sqlite3.Connection, track_ids) -> int:
+    """Delete every analysis row for a batch of tracks, in one transaction."""
+    ids = list(track_ids)
+    if not ids:
+        return 0
     with conn:
-        conn.execute("DELETE FROM track_features WHERE track_id = ?", (track_id,))
-        conn.execute("DELETE FROM track_embeddings WHERE track_id = ?", (track_id,))
-        conn.execute("DELETE FROM track_tags WHERE track_id = ?", (track_id,))
-        conn.execute("DELETE FROM analysis_skips WHERE track_id = ?", (track_id,))
+        for table in ("track_features", "track_embeddings", "track_tags",
+                      "analysis_skips"):
+            conn.executemany(f"DELETE FROM {table} WHERE track_id = ?",
+                             ((track_id,) for track_id in ids))
+    return len(ids)
+
+
+def delete_track(conn: sqlite3.Connection, track_id: str) -> None:
+    delete_tracks(conn, [track_id])

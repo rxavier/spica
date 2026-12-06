@@ -22,7 +22,6 @@ from .queries import jobs as job_queries
 from .queries import tags as tag_queries
 from .queries import tracks as track_queries
 from .worker_jobs import (
-    _artists_without_mb_genres,
     missing_musicbrainz,
     missing_popularity,
     missing_years,
@@ -37,6 +36,8 @@ from .worker_jobs import (
 POLL_SECONDS = 5
 # How long a failed job waits before the same kind is tried again.
 RETRY_S = 3600
+# The platform warning should appear once, not on every idle tick.
+_ANALYSIS_UNAVAILABLE = False
 
 
 def _due(conn, kind: str, enabled: bool, backlog) -> bool:
@@ -62,7 +63,20 @@ def _due(conn, kind: str, enabled: bool, backlog) -> bool:
 
 
 def _analysis_due(conn) -> bool:
-    """The feature backfill has work and nothing is pending for it."""
+    """The feature backfill has work, an extractor exists for this host, and
+    nothing is pending for it."""
+    global _ANALYSIS_UNAVAILABLE
+
+    from spica_analyzer import extractor as extractor_module
+
+    if not extractor_module.available(override=config.EXTRACTOR_BINARY,
+                                      bundled=config.BUNDLED_EXTRACTOR):
+        if not _ANALYSIS_UNAVAILABLE:
+            print("analysis: no extractor for this platform — the backfill is off",
+                  flush=True)
+            _ANALYSIS_UNAVAILABLE = True
+        return False
+
     def backlog() -> int:
         store = features.connect(readonly=True)
         if store is None:
@@ -102,9 +116,9 @@ if set(HANDLERS) != set(jobs.KINDS):
         f"job handlers and kinds disagree: {sorted(set(HANDLERS) ^ set(jobs.KINDS))}"
     )
 
-# The follow-ups worth queueing when the index changes, in the order they matter:
-# the year is the ranker's input and gates analysis, genres decide what a station may
-# play, and the rest are cheap extras. MusicBrainz fills both, one job kind each.
+# The follow-ups worth queueing when the index changes: years feed the ranker,
+# genres decide what a station may play, and popularity is the extra. The audio
+# backfill is checked in the same pass (see queue_followups), not after them.
 FOLLOWUPS = (
     ("years", missing_years, "release year check(s) waiting"),
     ("musicbrainz", missing_musicbrainz, "artist(s) and release(s) without genres"),
@@ -131,24 +145,31 @@ def queue_followups(conn: sqlite3.Connection, seen: dict[str, int]) -> bool:
     `seen` is the backlog this process last looked at. A track with no figure on any
     provider never gets one, so the rule is "the backlog grew since last time", not
     "there is a backlog" — otherwise the same unfillable gaps are retried forever.
+
+    One network job per pass, but the analysis backlog is checked in the same pass.
+    That queues its first slice behind the network job instead of after years, genres
+    and popularity have all finished; the requeued slices then alternate with the
+    remaining network jobs.
     """
+    queued = False
     for kind, counter, label in FOLLOWUPS:
         try:
             missing = counter(conn)
         except Exception as exc:
             print(f"{kind}: could not count the backlog: {exc}", flush=True)
             continue
-        if (missing and missing > seen.get(kind, -1)) or _retry_due(conn, kind):
-            seen[kind] = missing
+        due = (missing and missing > seen.get(kind, -1)) or _retry_due(conn, kind)
+        seen[kind] = missing
+        if due:
             print(f"{missing} {label} — queueing", flush=True)
             jobs.create(conn, kind)
-            return True
-        seen[kind] = missing
+            queued = True
+            break
     if _analysis_due(conn):
         print("audio analysis backlog — queueing", flush=True)
         jobs.create(conn, "analysis")
-        return True
-    return False
+        queued = True
+    return queued
 
 
 def main() -> int:

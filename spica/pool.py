@@ -260,6 +260,7 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
             store.close()
     for st in stations:
         rows = rules.rows_for_station(conn, st)
+        known = rows
         if st.exclude_instrumental and tag_map:
             kept = [r for r in rows
                     if not tag_store.instrumental(tag_map.get(r["id"]))]
@@ -284,9 +285,11 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
                 continue
             seen.add(r["id"])
             pairs.append((r["id"], uri))
-        # A watch reload starts at the first line: put the next track there, so the
-        # one on air is not replayed.
-        current = _on_air_id(st, rows)
+        # The current track is normally among the recent plays, so it was left
+        # out of the rotation above and cannot be replayed from it. When it
+        # survives (a pool too small to exclude it), put it last so a reload does
+        # not start by playing it again.
+        current = _on_air_id(st, known)
         if current:
             for i, (track_id, _uri) in enumerate(pairs):
                 if track_id == current:

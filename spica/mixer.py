@@ -28,18 +28,6 @@ def command(line: str, timeout: float = 3.0) -> str:
     return buf.decode(errors="replace").replace("END\r\n", "").replace("\r", "").strip()
 
 
-def pending(station) -> int | None:
-    """How many requests the station's queue still holds, or None if unreachable.
-
-    An empty queue replies with nothing between the command and the END sentinel,
-    which is a real answer — 0 means the station is running on its own pool and the
-    picker is free to choose. None is reserved for a control server that is not there,
-    because the caller treats the two differently: one picks now, the other waits.
-    """
-    rids = _pending_rids(station)
-    return None if rids is None else len(rids)
-
-
 def _switches(station, codec, verb: str) -> bool:
     codecs = (codec,) if codec is not None else station.stream_set
     ok = True

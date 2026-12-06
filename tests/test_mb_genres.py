@@ -13,6 +13,7 @@ import time
 import pytest
 
 from spica import config, enrich, navidrome, worker
+from spica.worker_jobs.genres import _artists_without_mb_genres
 from tests.factories import insert_track, insert_tracks
 
 
@@ -89,7 +90,7 @@ def test_a_stale_miss_is_asked_again(conn):
             " VALUES (?,?,?,?)",
             ("quiet band", "", "[]", int(time.time())),
         )
-    missing = [row["artist"] for row in worker._artists_without_mb_genres(conn)]
+    missing = [row["artist"] for row in _artists_without_mb_genres(conn)]
     assert missing == ["Loud Band"]
 
 

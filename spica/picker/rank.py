@@ -13,7 +13,7 @@ import random
 
 import numpy as np
 
-from .. import air, config, navidrome, queue, store
+from .. import config, navidrome, queue
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
 from . import memory, penalties
@@ -246,18 +246,4 @@ def pick_next(lib, station: config.Station, *,
                 candidates=len(rows), penalties=labels, top=tuple(top))
 
 
-def pick_and_air(station: config.Station, *, displace: bool = False,
-                 log=print):
-    """Pick one track and hand it to the mixer through the one commit point."""
-    pick = pick_next(store.library(), station)
-    if pick is None:
-        log(f"picker: {station.id} has nothing playable")
-        return None
-    return air.air_pick(station, pick, displace=displace, log=log)
-
-
-def detail(pick: Pick | None) -> dict:
-    return pick.detail() if pick else {}
-
-
-__all__ = ["candidates", "pick_and_air", "pick_next", "top_candidates"]
+__all__ = ["candidates", "pick_next", "top_candidates"]
