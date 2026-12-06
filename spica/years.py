@@ -1,4 +1,4 @@
-"""First-release years: the work the years job fills, and the analysis gate.
+"""First-release years: the work the years job fills, and the per-track year wait.
 
 The ranker's year input is a MusicBrainz first-release year, with the album year as
 the fallback. One lookup covers a whole release, so the job works in *units*:

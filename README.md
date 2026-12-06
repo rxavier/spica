@@ -98,7 +98,7 @@ A station is a set of rules, not a playlist:
 | `penalize_genre` / `penalize_year` / `penalize_artist` | soft repeat penalties over the last 40 picks |
 | `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
 | `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
-| `penalize_transition` | soft penalty on large energy/valence jumps from the recent picks |
+| `penalize_transition` | soft penalty on large energy/valence jumps from the last aired track |
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -194,9 +194,9 @@ The analysis pass runs once per track and stores what the picker needs:
 2. **Low-level features.** `streaming_extractor_music` v2.1_beta2 (self-reports
    `music 1.0`), the Essentia commit AcousticBrainz used. The worker image builds it
    from pinned sources with a decode-once patch (`deploy/extractor/`); the published
-   static binary is the fallback for source checkouts or non-x86_64 hosts. 443 numeric
-   scalar leaves, including all 377 columns the ranker selects. It reports replay gain
-   and the audio md5.
+   static binary is the fallback for source checkouts on x86_64/i686; arm64 has no
+   archive and leaves analysis off. It reports 443 numeric scalar leaves, including
+   all 377 columns the ranker selects, plus replay gain and the audio md5.
 3. **Spotify-style tags.** A small tagger predicts nine attributes from the same
    low-level vector: valence, energy, danceability, instrumentalness, acousticness,
    speechiness, liveness, tempo, loudness. `liveness` and `tempo` are weak and unused;
@@ -260,10 +260,9 @@ gain on the request, as Liquidsoap's `liq_amplify` annotation, before the crossf
   so the lift is capped conservatively rather than computed from headroom.
 - **No gain, no change.** A track without features plays untouched.
 
-`SPICA_LOUDNESS=0` turns the gain off; `SPICA_LOUDNESS_TARGET`,
-`SPICA_LOUDNESS_MAX_BOOST` and `SPICA_LOUDNESS_MAX_CUT` are the knobs. There is no
-ffmpeg measurement job and no `loudness.db`: one source of gain, computed with the
-features.
+`SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` sets the target.
+The +6/−12 dB clamps are fixed safety margins in `config.py`. There is no ffmpeg
+measurement job and no `loudness.db`: one source of gain, computed with the features.
 
 ## Genres and the library
 
@@ -362,7 +361,7 @@ image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by de
 the state lives in `state/analysis.db` and `state/models/`.
 
 A station nobody listens to is cheap: the picker only picks for a station with a live
-mount and a listener, and the encoders close after `IDLE_STOP_S`. Idle, the picker is
+mount and a listener, and the encoders close after 90 seconds without one. Idle, the picker is
 about 190 MB and about 4% of one core with two stations on air. One analysis process
 adds ~10 MB for the ranker plus the extractor's own short-lived process.
 

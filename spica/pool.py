@@ -1,6 +1,6 @@
 """Heuristic rotation: one deterministic, human-ordered m3u per station.
 
-Ordering rules that matter and that an LLM should never be asked to do:
+Ordering rules that matter and that the picker should never be asked to do:
   * reordered on every rebuild, so a station is not the same sequence twice,
   * stable *between* rebuilds, because the mixer reads the file from its head at
     the next start and anything shuffling underneath a listener would be worse

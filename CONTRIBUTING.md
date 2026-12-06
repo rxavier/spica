@@ -57,8 +57,8 @@ watch the test go red before trusting it.
 
 ## Code, comments and docs
 
-Source reads like ordinary engineering prose; the radio voice belongs in the README,
-templates and prompts.
+Source reads like ordinary engineering prose; the radio voice belongs in the README and
+templates.
 
 1. The first docstring line says what a function returns or does, in the imperative,
    using the parameter names. No persona, no metaphor.

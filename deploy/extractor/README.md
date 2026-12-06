@@ -15,9 +15,9 @@ change: `decode-once.patch`.
   container start, and its toolchain never reaches the worker image.
 
 x86_64 only: AcousticBrainz published no arm64 extractor, and this build is
-pinned to the x86_64-era libav. On other architectures `build.sh` exits without
-a binary and the worker falls back to the published binary (and reports that the
-platform is unsupported).
+pinned to the x86_64-era libav. On other architectures `build.sh` exits without a
+binary; there is no published archive to fall back to, so the worker reports the
+platform as unsupported and leaves analysis off.
 
 To update the extractor, change the Essentia commit/hash in `build.sh`, refresh
 `decode-once.patch` against that commit, rebuild the worker image, and compare it
