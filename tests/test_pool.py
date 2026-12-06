@@ -100,22 +100,3 @@ def test_the_feature_store_is_read_once_for_all_stations(tmp_path, monkeypatch, 
     pool.write_pools(conn, [station, other], log=lambda *args, **kwargs: None)
 
     assert len(calls) == 1
-
-
-def test_a_pool_rewrite_tells_the_mixer_to_reload_the_playlist(
-        tmp_path, monkeypatch, station):
-    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
-    conn = navidrome.connect(tmp_path / "index.db")
-    with conn:
-        insert_tracks(
-            conn,
-            [_track("a1", "Band A", "First", "al1"), _track("b1", "Band B", "Other", "al2")],
-            columns=("id", "uri", "title", "artist", "album", "album_id"),
-        )
-    reloads: list[str] = []
-    monkeypatch.setattr(pool.mixer, "reload_pool",
-                        lambda st: reloads.append(st.id) or True)
-
-    pool.write_pools(conn, [station], log=lambda *a, **k: None)
-
-    assert reloads == [station.id], "a rewritten pool must not wait for the watcher"

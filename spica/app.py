@@ -143,10 +143,10 @@ async def lifespan(app: FastAPI):
         store.stations(), lambda st: (queue.recent(st, 1) or [{}])[-1], log=log.info
     )
     # A mixer that came up before this pool existed failed its initial load and
-    # will not retry on its own. The rotation above only reloads when it moved the
-    # head, so ask once per station regardless.
+    # will not retry on its own. Only nudge a playlist that has nothing next: a
+    # reload while a track is playing replays it.
     for station in store.stations():
-        mixer.reload_pool(station)
+        mixer.reload_pool_if_empty(station)
     task = asyncio.create_task(loop())
     yield
     task.cancel()

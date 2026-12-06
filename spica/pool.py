@@ -2,8 +2,9 @@
 
 Ordering rules that matter and that an LLM should never be asked to do:
   * reordered on every rebuild, so a station is not the same sequence twice,
-  * stable *between* rebuilds, because a rewrite restarts the playlist at its head
-    and anything shuffling underneath a listener would be worse than variety,
+  * stable *between* rebuilds, because the mixer reads the file from its head at
+    the next start and anything shuffling underneath a listener would be worse
+    than variety,
   * no two tracks from one album adjacent,
   * no artist repeat inside ARTIST_WINDOW tracks.
 
@@ -18,7 +19,7 @@ import secrets
 import sqlite3
 import time
 
-from . import config, features, gain, mixer, navidrome, queue, subsonic
+from . import config, features, gain, navidrome, queue, subsonic
 from . import tags as tag_store
 from .atomic import atomic_write
 from .queries import tracks as track_queries
@@ -90,10 +91,6 @@ def _index_of(lines: list[str], track_id: str) -> int | None:
 
 def _rewrite(st: config.Station, lines: list[str]) -> None:
     atomic_write(st.pool_file, "\n".join(lines) + "\n")
-    # `reload_mode="watch"` does not follow an atomic replace (the watcher is left
-    # on the old inode), and a playlist that failed its initial load never tries
-    # again. An explicit reload is what makes this rotation take effect.
-    mixer.reload_pool(st)
 
 
 def _rotate_after(st: config.Station, track_id: str) -> bool:
@@ -127,10 +124,10 @@ def _rotate_to(st: config.Station, track_id: str) -> bool:
 def skip_past(stations: list[config.Station], track_id: str, log=print) -> None:
     """Push a track the picker just queued to the far end of the pool.
 
-    A rewrite restarts a playlist at its first line, and this one rotates the list so
-    that line is the track after the pick — the pool resumes from there and the pick
-    itself is a full rotation away instead of turning up nine minutes later as a
-    repeat. Nothing is dropped; the order is a loop.
+    The mixer reads the pool from its first line at the next start, and this rotates
+    the list so that line is the track after the pick — the pool resumes from there
+    and the pick itself is a full rotation away instead of turning up nine minutes
+    later as a repeat. Nothing is dropped; the order is a loop.
     """
     if not track_id:
         return
@@ -239,7 +236,6 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
             body_lines.append(uri)
         body = "\n".join(body_lines)
         atomic_write(st.pool_file, body + "\n")
-        mixer.reload_pool(st)
         counts[st.id] = len(body_lines)
         log(f"pool {st.id}: {len(body_lines)} tracks")
     return counts

@@ -55,3 +55,21 @@ def test_reload_pool_is_best_effort_when_the_mixer_is_down(monkeypatch):
 
     monkeypatch.setattr(mixer, "command", boom)
     assert mixer.reload_pool(station) is False
+
+
+def test_reload_pool_if_empty_leaves_a_ready_playlist_alone(monkeypatch):
+    station = type("S", (), {"id": "alt"})()
+    sent: list[str] = []
+    monkeypatch.setattr(
+        mixer, "command",
+        lambda line, timeout=3.0: sent.append(line) or "[ready] http://host/stream")
+    assert mixer.reload_pool_if_empty(station) is False
+    assert sent == ["pool_alt.next"]
+
+
+def test_reload_pool_if_empty_recovers_an_empty_playlist(monkeypatch):
+    station = type("S", (), {"id": "alt"})()
+    replies = {"pool_alt.next": "", "pool_alt.reload": "OK"}
+    monkeypatch.setattr(
+        mixer, "command", lambda line, timeout=3.0: replies[line])
+    assert mixer.reload_pool_if_empty(station) is True

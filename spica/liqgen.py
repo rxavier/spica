@@ -104,7 +104,7 @@ def render(stations: list[config.Station], password: str) -> str:
             f"thread.run(every=1.0, poll_{st.id})",
             f"s_{st.id} = mksafe(fallback(id=\"src_{st.id}\", track_sensitive=true, [",
             f"  q_{st.id},",
-            f"  playlist(id=\"pool_{st.id}\", mode=\"normal\", reload_mode=\"watch\", \"{st.pool_file}\")",
+            f"  playlist(id=\"pool_{st.id}\", mode=\"normal\", reload_mode=\"never\", \"{st.pool_file}\")",
             "]))",
             # The picker writes each track's gain as an `annotate:` liq_amplify
             # value, and this applies it before the cross so a record enters the
