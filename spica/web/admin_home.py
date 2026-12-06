@@ -96,7 +96,7 @@ async def admin_rebuild(request: Request):
         indexed = navidrome.rebuild_index(conn, log=lambda *_: None)
         store.forget_tracks()
         safe = indexed.changed and not indexed.failed
-        pruned = features.prune_library(conn) if safe else 0
+        pruned = features.prune_library(conn, log=lambda *_: None) if safe else 0
         counts = pool.write_pools(conn, store.reload_stations()) if safe else {}
         return indexed, counts, pruned
 

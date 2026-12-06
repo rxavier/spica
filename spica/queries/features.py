@@ -228,7 +228,3 @@ def delete_tracks(conn: sqlite3.Connection, track_ids) -> int:
             conn.executemany(f"DELETE FROM {table} WHERE track_id = ?",
                              ((track_id,) for track_id in ids))
     return len(ids)
-
-
-def delete_track(conn: sqlite3.Connection, track_id: str) -> None:
-    delete_tracks(conn, [track_id])

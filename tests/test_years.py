@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from spica import enrich, features, navidrome, ranker, worker, years
+from spica import config, enrich, features, navidrome, ranker, worker, years
 from spica.features import Feature
 from spica.queries import enrichment as enrich_queries
 from spica_analyzer import pipeline
@@ -112,6 +112,20 @@ def test_a_failed_lookup_is_not_cached(index, monkeypatch):
     with pytest.raises(RuntimeError):
         worker.run_years(index, 1, log=lambda *a: None)
     assert worker.missing_years(index) == 3, "the dead end is checked; the failures are not"
+
+
+def test_a_years_slice_leaves_the_rest_queued(index, monkeypatch):
+    """One slice must unlock some years without waiting for the whole library."""
+    monkeypatch.setattr(config, "YEARS_SLICE", 1)
+    _silence(monkeypatch, release=("rg-1", 1994), recording=1991,
+             search=("rg-2", 2003))
+
+    result = worker.run_years(index, 1, log=lambda *a: None)
+
+    assert result["units"] == 1
+    assert result["tracks"] == 3, "the largest unit is the whole album"
+    assert result["remaining"] == 3
+    assert worker.missing_years(index) == 3
 
 
 def test_pending_years_are_the_analysis_work_list(index):

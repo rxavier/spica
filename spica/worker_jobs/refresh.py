@@ -20,7 +20,7 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
         log("refresh: library unchanged — keeping the analysis store and rotations")
         pruned = 0
     else:
-        pruned = features.prune_library(conn)
+        pruned = features.prune_library(conn, log=log)
     if pruned:
         log(f"refresh: pruned {pruned} analysis row(s) for tracks that left")
     if safe:
@@ -31,6 +31,6 @@ def run_refresh(conn, job_id: int, log=print) -> dict:
     counts = pool.write_pools(conn, stations, log=log) if safe else {}
     jobs.progress(conn, job_id, 2, 2)
     return {"tracks": indexed.tracks, "pools": counts, "pruned": pruned,
-            "changed": indexed.changed}
+            "changed": indexed.changed, "failed": indexed.failed}
 
 

@@ -298,7 +298,7 @@ PRUNE_KEEP = 0.9
 PRUNE_BACKUP_MIN = 25
 
 
-def prune(index_conn, conn) -> int:
+def prune(index_conn, conn, *, log=print) -> int:
     """Drop analysis rows for tracks the library no longer has.
 
     Covers every version and the skip entries, not just the current feature
@@ -310,7 +310,7 @@ def prune(index_conn, conn) -> int:
     volume, a scan that dropped albums or a re-import with new ids therefore leaves
     the store alone. A prune that would delete ``PRUNE_BACKUP_MIN`` rows or more first
     copies the store to ``analysis.db.bak`` beside it, so even a wrong delete is
-    recoverable.
+    recoverable; if that copy fails, nothing is deleted.
     """
     known = set(track_queries.playable_ids(index_conn))
     stored = feature_queries.stored_ids(conn)
@@ -319,31 +319,44 @@ def prune(index_conn, conn) -> int:
     if len(stored & known) < len(stored) * PRUNE_KEEP:
         return 0
     stale = stored - known
-    if len(stale) >= PRUNE_BACKUP_MIN:
-        _backup_store(conn)
+    if len(stale) >= PRUNE_BACKUP_MIN and not _backup_store(conn, log=log):
+        return 0
     feature_queries.delete_tracks(conn, sorted(stale))
     return len(stale)
 
 
-def _backup_store(conn) -> None:
+def _backup_store(conn, *, log=print) -> bool:
     """One rolling copy of the store beside it, taken before a large delete."""
     source = feature_queries.store_file(conn)
     if not source or source == ":memory:":
-        return
+        return True
     target = Path(source).with_name(Path(source).name + ".bak")
     part = target.with_name(target.name + ".part")
     part.unlink(missing_ok=True)
-    with sqlite3.connect(part) as copy:
-        conn.backup(copy)
-    os.replace(part, target)
+    try:
+        copy = sqlite3.connect(part)
+        try:
+            conn.backup(copy)
+        finally:
+            copy.close()
+        os.replace(part, target)
+    except (OSError, sqlite3.Error) as exc:
+        part.unlink(missing_ok=True)
+        log(f"analysis: could not back up the store ({exc}); not pruning")
+        return False
+    return True
 
 
-def prune_library(index_conn) -> int:
+def prune_library(index_conn, *, log=print) -> int:
     """Prune after an index rebuild, without creating a store that is not there."""
     store = connect()
     if store is None:
         return 0
     try:
-        return prune(index_conn, store)
+        # An upgraded install can still hold the old EffNet schema; the tables the
+        # prune asks about may not exist yet. Ensuring here is idempotent and keeps
+        # the rebuild from failing before the guard can run.
+        feature_queries.ensure_schema(store)
+        return prune(index_conn, store, log=log)
     finally:
         store.close()

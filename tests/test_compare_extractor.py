@@ -36,6 +36,16 @@ def test_run_to_run_noise_is_not_a_difference():
     assert result["max_within"] == pytest.approx(0.06)
 
 
+def test_medians_inside_each_other_range_are_noise():
+    """The re-review's centroid example: medians differ but the ranges overlap."""
+    a = [[55347], [58000], [60000], [62000], [63526]]
+    b = [[57890], [59000], [60500], [61500], [62422]]
+
+    result = compare_samples(["a"], a, ["a"], b)
+    assert not result["over"]
+    assert result["max_relative"] > 0
+
+
 def test_a_shift_past_the_noise_gate_is_reported():
     result = compare_samples(["a"], [[1.0]] * 3, ["a"], [[1.5]] * 3)
     assert result["over"][0]["name"] == "a"

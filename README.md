@@ -333,6 +333,7 @@ rack.
 | `MB_USER_AGENT` | the project default | MusicBrainz contact |
 | `SPICA_MB_GENRES_DAYS` | `30` | how long a cached genre answer (including a miss) is trusted |
 | `SPICA_MB_YEARS_DAYS` | `30` | how long a cached year answer (including a miss) is trusted |
+| `SPICA_YEARS_SLICE` | `200` | release units per years job slice |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
 | `SPICA_ANALYSIS_SLICE` | `200` | tracks per analysis job |
@@ -390,7 +391,9 @@ The index is disposable; the feature store is hours of CPU, so a backup should i
 safe: the analyzer treats it as missing and the stations fall back to random until the
 backfill catches up. A prune is conservative: it runs only when at least nine in ten
 stored ids are still in the playable index, it skips a refresh that lost albums, and a
-batch delete first leaves one rolling `analysis.db.bak` beside the store.
+batch delete first leaves one rolling `analysis.db.bak` beside the store. If you remove
+more than a tenth of the library on purpose, that guard keeps the old rows; delete
+`analysis.db` to force a clean re-analysis (or lower `PRUNE_KEEP` in `features.py`).
 
 ## Licence
 

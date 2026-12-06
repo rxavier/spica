@@ -134,7 +134,7 @@ def test_embedding_todo_reacts_to_year_and_model(store):
 def test_forget_removes_features_and_embedding(store):
     features.save(store, _feature("a"))
     features.save_embedding(store, "a", np.zeros(3, np.float16), "model-1")
-    feature_queries.delete_track(store, "a")
+    feature_queries.delete_tracks(store, ["a"])
     assert features.get(store, "a") is None
     assert len(features.embeddings(store, "model-1")) == 0
 
@@ -191,8 +191,8 @@ def test_prune_refuses_an_empty_index_even_for_a_tiny_store(store, tmp_path):
     assert feature_queries.stored_ids(store) == {"a"}
 
 
-def test_prune_keeps_a_backup_before_a_batch_delete(store, tmp_path, monkeypatch):
-    monkeypatch.setattr(features, "PRUNE_BACKUP_MIN", 1)
+def _ten_with_one_gone(store, tmp_path):
+    """Nine playable tracks and one unplayable, so the 90% guard lets a prune run."""
     index = navidrome.connect(tmp_path / "index.db")
     for i in range(10):
         track_id = f"t{i}"
@@ -200,12 +200,48 @@ def test_prune_keeps_a_backup_before_a_batch_delete(store, tmp_path, monkeypatch
                      uri="" if i == 9 else f"http://navidrome/{track_id}.flac",
                      title=track_id, artist="Band", duration=200, fetched_at=10)
         features.save(store, _feature(track_id))
+    return index
+
+
+def test_prune_keeps_a_backup_before_a_batch_delete(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(features, "PRUNE_BACKUP_MIN", 1)
+    index = _ten_with_one_gone(store, tmp_path)
 
     assert features.prune(index, store) == 1
     backup = tmp_path / "analysis.db.bak"
     assert backup.exists()
     with sqlite3.connect(backup) as copy:
         assert copy.execute("select count(*) from track_features").fetchone()[0] == 10
+
+
+def test_a_failed_backup_skips_the_prune(store, tmp_path, monkeypatch):
+    monkeypatch.setattr(features, "PRUNE_BACKUP_MIN", 1)
+    index = _ten_with_one_gone(store, tmp_path)
+
+    def broken(*args, **kwargs):
+        raise sqlite3.OperationalError("disk full")
+
+    monkeypatch.setattr(features.sqlite3, "connect", broken)
+    assert features.prune(index, store, log=lambda *_: None) == 0
+    assert feature_queries.stored_ids(store) == {f"t{i}" for i in range(10)}
+    assert not (tmp_path / "analysis.db.bak.part").exists()
+
+
+def test_prune_library_adds_the_schema_to_an_old_store(tmp_path, monkeypatch):
+    from spica import config
+
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
+    old = sqlite3.connect(tmp_path / "analysis.db")
+    old.execute("CREATE TABLE track_analysis (track_id TEXT PRIMARY KEY)")
+    old.commit()
+    old.close()
+
+    index = _index(tmp_path)
+    assert features.prune_library(index, log=lambda *_: None) == 0
+    with sqlite3.connect(tmp_path / "analysis.db") as check:
+        tables = {row[0] for row in check.execute(
+            "SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"track_analysis", "track_features", "track_tags"} <= tables
 
 
 def test_dims_cache_sees_a_recreated_store(tmp_path):

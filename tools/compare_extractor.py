@@ -10,15 +10,15 @@ the check that they still agree on the 443 numeric leaves the model uses.
         tests/fixtures/*.flac
 
 The extractor is not bit-deterministic: two runs of the *same* binary differ, with
-a few percent on some descriptors. So each binary runs ``--runs`` times (3 by
-default), the per-scalar medians are compared, and a difference only counts when it
-exceeds both a noise floor (``--tolerance`` relative, 5% by default, with an
-absolute ``--epsilon`` floor for near-zero descriptors) and the observed run-to-run
-spread of either binary. That gate catches a changed patch or a different build
+a few percent on some descriptors. So each binary runs ``--runs`` times (5 by
+default), the per-scalar medians are compared, and a difference only counts when
+the two observed ranges do **not** overlap and the median delta beats a noise floor
+(``--tolerance`` relative, 5% by default, with an absolute ``--epsilon`` floor for
+near-zero descriptors). That gate catches a changed patch or a different build
 while accepting the same binary's own noise.
 
 Exits non-zero when a scalar exists in one output and not the other, or when a
-shared scalar moves past that gate.
+shared scalar passes that gate.
 """
 
 from __future__ import annotations
@@ -32,24 +32,26 @@ import numpy as np
 
 from spica_analyzer import extractor
 
-DEFAULT_RUNS = 3
+DEFAULT_RUNS = 5
 DEFAULT_TOLERANCE = 0.05
 DEFAULT_EPSILON = 1e-3
 
 
-def _medians_and_spread(samples: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """Per-scalar median across runs and the observed min-to-max spread."""
-    return np.median(samples, axis=0), samples.max(axis=0) - samples.min(axis=0)
+def _summary(samples: np.ndarray):
+    """Per-scalar median and observed low/high across the runs."""
+    return np.median(samples, axis=0), samples.min(axis=0), samples.max(axis=0)
 
 
 def compare_samples(names_a, samples_a, names_b, samples_b, *,
                     tolerance: float = DEFAULT_TOLERANCE,
                     epsilon: float = DEFAULT_EPSILON) -> dict:
-    """Compare per-scalar medians, allowing each binary's own run-to-run spread.
+    """Compare per-scalar medians, allowing each binary's own run-to-run range.
 
     ``samples_*`` are ``runs x scalars`` arrays in the same name order. A scalar is
-    over when the median delta exceeds the noise floor
-    (``epsilon + tolerance * scale``) and the spread of either binary.
+    over when the two observed ranges do not overlap and the median delta beats the
+    noise floor (``epsilon + tolerance * scale``). Requiring non-overlap keeps a
+    descriptor that is stable within one invocation but noisy across invocations
+    from being gated.
     """
     names_a = list(names_a)
     names_b = list(names_b)
@@ -67,18 +69,21 @@ def compare_samples(names_a, samples_a, names_b, samples_b, *,
 
     index_a = [where_a[name] for name in shared]
     index_b = [where_b[name] for name in shared]
-    median_a, within_a = _medians_and_spread(a[:, index_a])
-    median_b, within_b = _medians_and_spread(b[:, index_b])
+    median_a, low_a, high_a = _summary(a[:, index_a])
+    median_b, low_b, high_b = _summary(b[:, index_b])
     delta = np.abs(median_a - median_b)
     scale = np.maximum(np.maximum(np.abs(median_a), np.abs(median_b)), epsilon)
     relative = delta / scale
-    within = np.maximum(within_a, within_b)
-    allowed = np.maximum(within, epsilon + tolerance * scale)
+    floor = epsilon + tolerance * scale
+    overlap = np.maximum(low_a, low_b) <= np.minimum(high_a, high_b)
     over = [
         {"name": name, "a": float(median_a[i]), "b": float(median_b[i]),
          "relative": float(relative[i]), "delta": float(delta[i]),
-         "within": float(within[i]), "allowed": float(allowed[i])}
-        for i, name in enumerate(shared) if delta[i] > allowed[i]
+         "range_a": [float(low_a[i]), float(high_a[i])],
+         "range_b": [float(low_b[i]), float(high_b[i])],
+         "floor": float(floor[i])}
+        for i, name in enumerate(shared)
+        if not overlap[i] and delta[i] > floor[i]
     ]
     worst = int(np.argmax(relative))
     return {
@@ -88,7 +93,7 @@ def compare_samples(names_a, samples_a, names_b, samples_b, *,
         "max_relative": float(relative[worst]),
         "max_relative_at": shared[worst],
         "max_absolute": float(delta.max()),
-        "max_within": float(within.max()),
+        "max_within": float(np.maximum(high_a - low_a, high_b - low_b).max()),
         "over": over,
         "tolerance": tolerance,
         "epsilon": epsilon,
@@ -163,8 +168,8 @@ def main() -> int:
                     f"{audio}: {result['shared']} shared, "
                     f"max median relative {result['max_relative']:.2e} "
                     f"at {result['max_relative_at']}, "
-                    f"within-binary spread {result['max_within']:.2e}, "
-                    f"{len(result['over'])} past the noise gate "
+                    f"largest observed range {result['max_within']:.2e}, "
+                    f"{len(result['over'])} past the gate "
                     f"({result['runs']} runs)"
                 )
             print(("FAIL " if bad else "ok   ") + line)

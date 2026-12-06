@@ -94,13 +94,13 @@ def available(*, override: str | Path = "",
               bundled: str | Path | None = None) -> bool:
     """Whether this host can obtain an extractor without a platform error.
 
-    An explicit ``SPICA_EXTRACTOR`` is taken at its word (the operator built or
-    mounted it), a bundled binary is enough, and otherwise the published archive
-    has to exist for this machine. arm64 answers False: there is nothing to fetch,
-    so the backfill stays off instead of queueing a job that cannot run.
+    An explicit ``SPICA_EXTRACTOR`` must point at an existing file, a bundled
+    binary is enough, and otherwise the published archive has to exist for this
+    machine. arm64 answers False: there is nothing to fetch, so the backfill stays
+    off instead of queueing a job that cannot run.
     """
     if str(override or "").strip():
-        return True
+        return Path(override).is_file()
     if bundled is not None and Path(bundled).is_file():
         return True
     return platform.machine().lower() in ARCHIVES

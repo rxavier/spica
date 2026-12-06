@@ -72,7 +72,7 @@ def test_forget_removes_tags(tmp_path):
     try:
         features.save(conn, _feature("a"))
         tags.ensure(conn, FakeTagger(), log=lambda *_: None)
-        feature_queries.delete_track(conn, "a")
+        feature_queries.delete_tracks(conn, ["a"])
         assert tag_queries.for_track(conn, "a", tags.VERSION) is None
     finally:
         conn.close()

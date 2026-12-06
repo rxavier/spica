@@ -39,15 +39,20 @@ def run_years(conn, job_id: int, log=print) -> dict:
     year is not the song's. A definitive miss is cached so the next refresh does not
     ask again; a failed request is not cached and fails the job, so the hourly retry
     re-asks only what did not answer.
+
+    One slice, not the whole backlog: the first slice is what unlocks the analysis
+    backfill, and the rest requeues so genres and analysis get a turn.
     """
     todo = year_lib.units(conn)
     total = len(todo)
-    jobs.progress(conn, job_id, 0, total)
+    batch = todo[:max(1, config.YEARS_SLICE)]
+    jobs.progress(conn, job_id, 0, len(batch))
     if not total:
-        return {"units": 0, "filled": 0, "tracks": 0, "note": "every year is checked"}
+        return {"units": 0, "filled": 0, "tracks": 0, "remaining": 0,
+                "note": "every year is checked"}
 
     filled_units = filled_tracks = failures = 0
-    for i, unit in enumerate(todo, 1):
+    for i, unit in enumerate(batch, 1):
         answer = _year_for_unit(unit)
         if answer is None:
             failures += 1
@@ -61,9 +66,10 @@ def run_years(conn, job_id: int, log=print) -> dict:
             if year:
                 filled_units += 1
                 filled_tracks += len(unit.track_ids)
-        jobs.progress(conn, job_id, i, total)
-        if i % 20 == 0 or i == total:
-            log(f"years {i}/{total} units ({filled_tracks} tracks, {filled_units} found)")
+        jobs.progress(conn, job_id, i, len(batch))
+        if i % 20 == 0 or i == len(batch):
+            log(f"years {i}/{len(batch)} units ({filled_tracks} tracks, "
+                f"{filled_units} found)")
     if failures:
         # The successful units are cached, so the hourly retry asks only the
         # failures. A partial run must not leave the automatic loop stalled.
@@ -71,7 +77,7 @@ def run_years(conn, job_id: int, log=print) -> dict:
     if filled_tracks and config.ANALYSIS:
         # Only now is it safe to build the embeddings that the old year touched.
         jobs.create(conn, "reembed")
-    return {"units": total, "filled": filled_units, "tracks": filled_tracks,
-            "failed": failures}
+    return {"units": len(batch), "filled": filled_units, "tracks": filled_tracks,
+            "failed": failures, "remaining": total - len(batch)}
 
 

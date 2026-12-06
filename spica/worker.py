@@ -77,6 +77,7 @@ def _analysis_due(conn) -> bool:
                   flush=True)
             _ANALYSIS_UNAVAILABLE = True
         return False
+    _ANALYSIS_UNAVAILABLE = False
 
     def backlog() -> int:
         store = features.connect(readonly=True)
@@ -242,17 +243,23 @@ def main() -> int:
             continue
         kind, job_id = job["kind"], job["id"]
         print(f"job {job_id} {kind}: start", flush=True)
+        result = None
         try:
             result = HANDLERS[kind](conn, job_id)
             jobs.finish(conn, job_id, result)
-            # The rest of the slice goes to the back of the queue, so other job kinds
-            # queued in between get a turn instead of waiting behind the whole backfill.
-            if kind in jobs.SLICED and (result or {}).get("remaining"):
-                jobs.create(conn, kind)
             print(f"job {job_id} {kind}: done {result}", flush=True)
         except Exception as exc:  # a bad job must not kill the worker
             jobs.fail(conn, job_id, str(exc))
             print(f"job {job_id} {kind}: FAILED {exc}", flush=True)
+        if (kind in jobs.SLICED and result
+                and (result or {}).get("remaining")):
+            # Give another due kind the slot before this slice's successor, so a
+            # backfill does not hold the queue for hours.
+            try:
+                queue_followups(conn, seen)
+                jobs.create(conn, kind)
+            except sqlite3.Error as exc:
+                print(f"could not queue the next {kind} slice: {exc}", flush=True)
         # The backlog just moved; let the next idle tick judge it.
         last_idle = 0.0
 

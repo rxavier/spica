@@ -87,7 +87,8 @@ def test_refresh_keeps_the_store_when_albums_failed(monkeypatch):
                         lambda conn, stations, log=print: {})
 
     result = refresh.run_refresh(None, 1, log=lambda *a: None)
-    assert result == {"tracks": 10, "pools": {}, "pruned": 0, "changed": True}
+    assert result == {"tracks": 10, "pools": {}, "pruned": 0,
+                      "changed": True, "failed": 2}
     assert pruned == [], "a partial index must not trigger a prune"
 
 
@@ -107,7 +108,8 @@ def test_refresh_leaves_the_store_and_rotations_alone_when_nothing_changed(monke
                         lambda conn, stations, log=print: calls.append("pools") or {})
 
     result = refresh.run_refresh(None, 1, log=lambda *a: None)
-    assert result == {"tracks": 10, "pools": {}, "pruned": 0, "changed": False}
+    assert result == {"tracks": 10, "pools": {}, "pruned": 0,
+                      "changed": False, "failed": 0}
     assert calls == []
 
 

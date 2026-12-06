@@ -29,9 +29,9 @@ with the published binary before adopting it:
         track.flac
 
 The extractor is not bit-deterministic: the same binary moves some descriptors by a
-few percent between runs. The tool runs each binary three times, compares the 443
-shared scalars by their per-run medians, and only flags a difference that exceeds
-both a 5% relative / 0.001 absolute noise floor and the observed within-binary
-spread. Use `--runs` for more samples and `--json` for the full report. Keep the
+few percent between runs. The tool runs each binary five times, compares the 443
+shared scalars by their per-run medians, and only flags a scalar whose two observed
+ranges do not overlap and whose median delta exceeds a 5% relative / 0.001 absolute
+noise floor. Use `--runs` for more samples and `--json` for the full report. Keep the
 patch and `build.sh` available: they are the Corresponding Source for the AGPL
 binary in the worker image.
