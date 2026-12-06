@@ -251,10 +251,12 @@ def test_the_library_names_each_job_and_the_current_offer(console):
     client, _, _ = console
     login(client)
     page = client.get("/admin/library").text
-    for phrase in ("How the picker works", "What the picker knows", "Fetch popularity",
-                   "Cache similar artists", "MusicBrainz", "Last.fm tags",
-                   "Audio analysis"):
+    for phrase in ("How the picker works", "What the picker knows", "Fetch MB",
+                   "Fetch Last.fm", "top rank scores", "max rank score",
+                   "Audio analysis", "Analyze"):
         assert phrase in page, phrase
+    assert "Navidrome reports" not in page
+    assert "Rebuild the library index" not in page
 
 
 
