@@ -152,7 +152,6 @@
 <div id="action-result"></div>
 
 <h2>Recent jobs</h2>
-<p class="sub">The table above says which number each job moves. A failed job waits an hour before retrying.</p>
 <div id="jobs" hx-get="/admin/jobs" hx-trigger="every 5s [document.visibilityState === 'visible']" hx-swap="innerHTML">
   {% include "_jobs.html" %}
 </div>
