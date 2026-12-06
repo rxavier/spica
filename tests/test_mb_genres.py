@@ -42,6 +42,19 @@ def answer(artist, albums=None, mbid=None):
             "genres": [{"name": "Progressive Rock", "votes": 3}]}
 
 
+def test_a_partial_musicbrainz_failure_keeps_the_slice_going(conn, monkeypatch):
+    def flaky(artist, albums=None, mbid=None):
+        return answer(artist, albums, mbid) if artist == "Loud Band" else None
+
+    monkeypatch.setattr(enrich, "mb_artist_genres", flaky)
+    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+
+    assert result["artists"] == 2
+    assert result["failed"] == 1
+    assert result["remaining"] == 1, "the unanswered artist is retried"
+    assert result["inferred"] == 0, "inference waits for the provider pass"
+
+
 def test_a_musicbrainz_slice_leaves_the_rest_for_the_next_job(conn, monkeypatch):
     monkeypatch.setattr(config, "MB_SLICE", 1)
     monkeypatch.setattr(enrich, "mb_artist_genres", answer)
@@ -235,10 +248,13 @@ def test_a_failed_release_lookup_is_not_cached(conn, monkeypatch):
     monkeypatch.setattr(enrich, "mb_release_genres",
                         lambda rid: asked.append(rid) or None)
 
-    with pytest.raises(RuntimeError):
-        worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    result = worker.run_musicbrainz(conn, 1, log=lambda *a: None)
+    assert result["failed"] == 1 and result["remaining"] == 1
     assert worker.missing_musicbrainz(conn) == 1
+
     with pytest.raises(RuntimeError):
+        # Now the release is the whole slice; nothing answered, so the hourly
+        # retry takes over instead of spinning.
         worker.run_musicbrainz(conn, 1, log=lambda *a: None)
     assert asked == ["rel-1", "rel-1"], "a failed request is retried, not remembered"
 

@@ -169,6 +169,20 @@ def test_a_noop_refresh_note_omits_the_empty_parts():
     assert jobs._note(row) == "5,489 tracks"
 
 
+def test_a_genre_slice_note_hides_the_release_zeros():
+    from spica import jobs
+
+    row = {"result": json.dumps({
+        "artists": 200, "found": 31, "releases": 0, "release_found": 0,
+        "tracks_from_release": 0, "inferred": 0, "failed": 0, "remaining": 4800,
+    })}
+    note = jobs._note(row)
+
+    assert "200 artists" in note and "31 with genres" in note
+    assert "0 releases" not in note and "0 inferred" not in note
+    assert "4,800 remaining" in note
+
+
 def test_job_times_are_epoch_and_carry_a_local_fallback(tmp_path, monkeypatch):
     from zoneinfo import ZoneInfo
 

@@ -99,6 +99,18 @@ def _fill_artist(conn, row, albums) -> tuple[bool, bool]:
     return True, bool(info.get("genres"))
 
 
+def _mb_pending(conn) -> int:
+    """Provider lookups that still need a request: uncached artists and releases."""
+    cutoff = int(time.time()) - config.MB_GENRES_TTL_S
+    fresh = enrich_queries.fresh_release_genre_ids(conn, cutoff)
+    releases = {
+        str(row["mbz_album"])
+        for row in track_queries.untagged_tracks(conn)
+        if row["mbz_album"] and str(row["mbz_album"]) not in fresh
+    }
+    return len(_artists_without_mb_genres(conn)) + len(releases)
+
+
 def _fill_release(conn, release_id: str, track_ids, fresh) -> tuple[bool, list[str]]:
     """Apply or fetch one release group's genres. Returns (answered, labels)."""
     cached = enrich_queries.cached_release_genres(conn, release_id)
@@ -182,11 +194,13 @@ def run_musicbrainz(conn, job_id: int, log=print) -> dict:
             log(f"musicbrainz {i}/{len(batch)} units ({found} artists, "
                 f"{release_found} releases with genres)")
 
-    if failures:
-        # Successful units are cached, so the hourly retry asks only the failures.
+    if failures and failures == len(batch):
+        # A provider that answers nothing is down, not flaky: wait for the hourly
+        # retry instead of spinning through slices. A partial failure below is
+        # returned, so successes are kept and the next slice retries the rest.
         raise RuntimeError(f"musicbrainz: {failures} lookup(s) failed")
 
-    remaining = len(work) - len(batch)
+    remaining = _mb_pending(conn)
     inferred = 0
     if not remaining:
         inferred = _infer_from_artist(conn)

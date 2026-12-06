@@ -109,9 +109,25 @@ def test_a_miss_is_cached_and_not_asked_again(index, monkeypatch):
 
 def test_a_failed_lookup_is_not_cached(index, monkeypatch):
     _silence(monkeypatch, release=None, recording=None, search=None)
-    with pytest.raises(RuntimeError):
-        worker.run_years(index, 1, log=lambda *a: None)
-    assert worker.missing_years(index) == 3, "the dead end is checked; the failures are not"
+
+    result = worker.run_years(index, 1, log=lambda *a: None)
+
+    assert result["failed"] == 3
+    assert result["remaining"] == 3, "the dead end is checked; the failures are not"
+    assert worker.missing_years(index) == 3
+
+
+def test_a_partial_years_failure_keeps_the_slice_going(index, monkeypatch):
+    monkeypatch.setattr(enrich, "mb_release_year", lambda mbid: ("rg-1", 1994))
+    monkeypatch.setattr(enrich, "mb_recording_year", lambda mbid: None)
+    monkeypatch.setattr(enrich, "mb_search_release_year",
+                        lambda artist, album: ("rg-2", 2003))
+
+    result = worker.run_years(index, 1, log=lambda *a: None)
+
+    assert result["failed"] == 1
+    assert result["remaining"] == 1, "the failed recording is the only unit left"
+    assert worker.missing_years(index) == 1
 
 
 def test_a_years_slice_leaves_the_rest_queued(index, monkeypatch):
@@ -178,7 +194,7 @@ def test_the_reembed_job_syncs_and_rebuilds(index, store, monkeypatch):
     assert features.get(store, "a0").year == 1994
 
 
-def test_a_partial_failure_fails_the_job_so_the_rest_is_retried(index, monkeypatch):
+def test_a_partial_failure_returns_so_the_next_slice_retries_it(index, monkeypatch):
     asked: list[str] = []
 
     def release(mbid):
@@ -189,8 +205,9 @@ def test_a_partial_failure_fails_the_job_so_the_rest_is_retried(index, monkeypat
     monkeypatch.setattr(enrich, "mb_recording_year", lambda mbid: 1991)
     monkeypatch.setattr(enrich, "mb_search_release_year", lambda a, b: ("rg-3", 2003))
 
-    with pytest.raises(RuntimeError):
-        worker.run_years(index, 1, log=lambda *a: None)
+    result = worker.run_years(index, 1, log=lambda *a: None)
 
-    assert worker.missing_years(index) == 1, "the failures stay pending"
+    assert result["failed"] == 1
+    assert result["remaining"] == 1, "the failures stay pending"
+    assert worker.missing_years(index) == 1
     assert index.execute("SELECT mbz_year FROM tracks WHERE id = 'c0'").fetchone()[0] == 1991

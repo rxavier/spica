@@ -115,6 +115,8 @@ def _took(row: dict) -> str:
 
 
 _WORDS = {"found": "with genres", "artists": "artists", "tracks": "tracks", "albums": "albums"}
+_ZERO_SILENT = {"pruned", "failed", "releases", "release_found",
+                "tracks_from_release", "inferred"}
 
 
 def _note(row: dict) -> str:
@@ -136,8 +138,8 @@ def _note(row: dict) -> str:
                     if value:
                         parts.append(_WORDS.get(key, key.replace("_", " ")))
                 elif isinstance(value, int):
-                    # Zero pruned/failed is the quiet case; do not spell it out.
-                    if value or key not in ("pruned", "failed"):
+                    # Zero in these fields is the quiet/usual case; do not spell it out.
+                    if value or key not in _ZERO_SILENT:
                         parts.append(f"{value:,} {_WORDS.get(key, key.replace('_', ' '))}")
                 else:
                     parts.append(f"{key.replace('_', ' ')} {value}")

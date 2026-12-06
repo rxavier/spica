@@ -37,8 +37,8 @@ def run_years(conn, job_id: int, log=print) -> dict:
     A whole album is one unit, so a tagged-release lookup fills every track on it.
     A compilation's tracks go through the recording instead, because the album's
     year is not the song's. A definitive miss is cached so the next refresh does not
-    ask again; a failed request is not cached and fails the job, so the hourly retry
-    re-asks only what did not answer.
+    ask again; a failed request is not cached, so the next slice retries it. If the
+    whole slice fails the job is failed and waits for the hourly retry.
 
     One slice, not the whole backlog: the first slice is what unlocks the analysis
     backfill, and the rest requeues so genres and analysis get a turn.
@@ -70,9 +70,10 @@ def run_years(conn, job_id: int, log=print) -> dict:
         if i % 20 == 0 or i == len(batch):
             log(f"years {i}/{len(batch)} units ({filled_tracks} tracks, "
                 f"{filled_units} found)")
-    if failures:
-        # The successful units are cached, so the hourly retry asks only the
-        # failures. A partial run must not leave the automatic loop stalled.
+    if failures == len(batch):
+        # A provider that answers nothing is down, not flaky: let the hourly retry
+        # handle it instead of spinning through slices. A partial failure below is
+        # returned, so the successes are kept and the next slice retries the rest.
         raise RuntimeError(f"{failures} release year lookup(s) failed")
     if filled_tracks and config.ANALYSIS:
         # Only now is it safe to build the embeddings that the old year touched.
