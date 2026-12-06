@@ -3,7 +3,6 @@
    listen / stop; the arc under the card is the level, fed by the stream itself. */
 (() => {
   const stream = document.getElementById("stream");
-  const statik = document.getElementById("static");
 
   let ctx = null, analyser = null, wave = null, raf = 0, wanted = false;
   let current = null;              // the station currently loaded
@@ -147,7 +146,6 @@
       if (primed && ticks === seen) {
         if (++stalled >= 2) {            // two beats with no audio moving
           stopBeat();
-          statik.pause();
           stream.pause();
           setPill("off air");
           stopAnimation();
@@ -198,11 +196,6 @@
     const src = "/listen/" + station + (codec ? "/" + codec : "");
     current = station;
 
-    statik.volume = 0.35;
-    statik.play().catch(() => {
-      if (mine === attempt) setPill("off air");
-    });
-
     if (await isLive(stateUrl + streamQuery())) {
       if (mine !== attempt) return;
       if (!(await join(src))) setPill("off air");
@@ -224,7 +217,6 @@
       }
     }
     if (mine !== attempt) return;
-    statik.pause();
     setPill("off air");
   }
 
@@ -233,7 +225,6 @@
     playing = false;
     wanted = false;
     stopBeat();
-    statik.pause();
     stream.pause();
     stream.removeAttribute("src");
     stream.load();
@@ -249,8 +240,12 @@
       if (!raw) return;
       const when = new Date(raw.includes("T") ? raw : raw.replace(" ", "T"));
       if (Number.isNaN(when.getTime())) return;
+      const pad = (value) => String(value).padStart(2, "0");
+      const clock = pad(when.getHours()) + ":" + pad(when.getMinutes());
       el.textContent =
-        String(when.getHours()).padStart(2, "0") + ":" + String(when.getMinutes()).padStart(2, "0");
+        el.dataset.tFormat === "time"
+          ? clock
+          : `${when.getFullYear()}-${pad(when.getMonth() + 1)}-${pad(when.getDate())} ${clock}`;
       el.title = when.toLocaleString();
     });
   }
@@ -289,29 +284,10 @@
       vol.addEventListener("input", () => {
         const v = Number(vol.value) / 100;
         stream.volume = v;
-        statik.volume = 0;
         stream.muted = v === 0;
         paint();
       });
     }
-  }
-
-  function wireTabs() {
-    const tabs = [...document.querySelectorAll("[data-tabs] .tab")];
-    const panes = [...document.querySelectorAll(".pane")];
-    tabs.forEach((tab) => {
-      if (tab.dataset.wired === "1") return;
-      tab.dataset.wired = "1";
-      tab.addEventListener("click", () => {
-        tabs.forEach((other) => other.classList.toggle("is-on", other === tab));
-        const name = tab.dataset.pane;
-        panes.forEach((pane) => (pane.hidden = pane.id !== "pane-" + name));
-        const pane = document.getElementById("pane-" + name);
-        if (pane && pane.dataset.src && window.htmx) {
-          htmx.ajax("GET", pane.dataset.src, { target: "#" + pane.dataset.target, swap: "innerHTML" });
-        }
-      });
-    });
   }
 
   /* Arriving on a station opens its mount so the first track is already being
@@ -348,7 +324,6 @@
     if (!bar) return;
     if (bar.dataset.name) document.title = bar.dataset.name + " · Spica";
     wireBar();
-    wireTabs();
     if (!isPlaying()) restArc();
     bar.dataset.ready = "1";
     if (!current) {
@@ -364,14 +339,6 @@
   stream.addEventListener("playing", () => {
     playing = true;
     setPill("live", "live");
-    const fade = setInterval(() => {
-      statik.volume = Math.max(0, statik.volume - 0.1);
-      if (statik.volume <= 0.01) {
-        clearInterval(fade);
-        statik.pause();
-        statik.volume = 0.35;
-      }
-    }, 45);
     animate();
   });
   stream.addEventListener("pause", () => { playing = false; setPill("off air"); stopAnimation(); });
@@ -384,7 +351,6 @@
   stream.addEventListener("error", () => {
     if (!wanted) return;
     playing = false;
-    statik.pause();
     setPill("off air");
     stopAnimation();
     // The mount closed underneath us. Without this the page keeps posting its
@@ -405,40 +371,32 @@
   window.initPlayer = init;
   document.body.addEventListener("htmx:afterSettle", init);
 
-  /* ---- DJ sets in the ledger keep their open state across the ten-second refresh ---- */
+  /* The ledger changes only when the track changes, and the 5 s live swap is the
+     signal. The 60 s poll is a safety net, not the primary path. */
+  let lastTrack = null;
 
-  const SETS_KEY = "spica.closedSets";
-
-  function restoreSetState() {
-    let closed = [];
-    try {
-      closed = JSON.parse(sessionStorage.getItem(SETS_KEY) || "[]");
-    } catch {
+  function noteTrack() {
+    const el = document.querySelector("#live [data-track]");
+    const track = el ? el.dataset.track || "" : "";
+    if (lastTrack === null) {
+      lastTrack = track;
       return;
     }
-    const hidden = new Set(closed);
-    document.querySelectorAll("#hist details.set-details").forEach((el) => {
-      el.open = !hidden.has(el.dataset.set);
-    });
+    if (track === lastTrack) return;
+    lastTrack = track;
+    if (window.htmx) htmx.trigger("#hist", "refresh");
   }
 
-  const swapTarget = (event) => event.detail?.target || event.target;
-
-  document.body.addEventListener("htmx:beforeSwap", (event) => {
-    if (swapTarget(event).id !== "hist") return;
-    const closed = [...document.querySelectorAll("#hist details.set-details:not([open])")]
-      .map((el) => el.dataset.set);
-    try {
-      sessionStorage.setItem(SETS_KEY, JSON.stringify(closed));
-    } catch {
-      /* private mode: open state is a nicety, not a requirement */
+  document.body.addEventListener("htmx:afterSwap", (event) => {
+    const target = event.detail?.target || event.target;
+    if (!target) return;
+    if (target.id === "live") noteTrack();
+    else if (target.id === "station") {
+      lastTrack = null;
+      noteTrack();
     }
   });
-  document.body.addEventListener("htmx:afterSwap", (event) => {
-    if (swapTarget(event).id === "hist") restoreSetState();
-  });
-  document.body.addEventListener("htmx:afterSettle", restoreSetState);
 
   init();
-  restoreSetState();
+  noteTrack();
 })();

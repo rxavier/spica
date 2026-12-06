@@ -4,10 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-from .. import analysis
 from .. import config
+from .. import features
 from .. import jobs
-from .. import loudness
 from .. import navidrome
 from .. import pool
 from .. import store
@@ -66,35 +65,10 @@ def _library_context() -> dict:
         scan, library_tracks = "", None
         library_error = f"Navidrome did not answer: {exc}"
     coverage = coverage_context(conn)
-    analysis_coverage = coverage.get("analysis")
-    analysis_stations = (analysis_coverage or {}).get("stations") or {}
-    analysis_on = analysis.enabled()
-    mode = config.dj_mode()
-    llm = config.llm_settings()
-    has_model = bool(llm["base"] and llm["key"])
-    dj = []
-    for st in config.load_stations():
-        a = analysis_stations.get(st.id) or {}
-        pct = a.get("percent")
-        if mode == "off":
-            use, note = "Off", "station plays its own rotation"
-        elif not has_model:
-            use, note = "Off", "no model configured"
-        elif mode == "artist":
-            use, note = "Artists", "no audio analysis needed"
-        elif pct is not None and pct >= 90:
-            use, note = "Tracks", "analysis ready"
-        else:
-            use, note = "Artists", f"falls back while analysis is {pct or 0}%"
-        dj.append({"station": st, "use": use, "note": note, "analysis": a})
     return {
         "coverage": coverage,
-        "analysis_enabled": analysis_on,
-        "providers": config.provider_settings(),
-        "dj": dj,
-        "dj_mode": mode,
-        "mode_label": config.DJ_MODE_LABELS.get(mode, mode),
-        "has_model": has_model,
+        "coverage_floor": int(config.ANALYSIS_COVERAGE_FLOOR * 100),
+        "analysis_enabled": config.ANALYSIS,
         "jobs": jobs.recent(conn, 10),
         "index_tracks": track_queries.library_size(conn),
         "library_tracks": library_tracks,
@@ -117,19 +91,33 @@ async def admin_library(request: Request):
 @router.post("/admin/rebuild", response_class=HTMLResponse)
 async def admin_rebuild(request: Request):
 
-    def _run() -> tuple[int, dict]:
+    def _run() -> tuple[navidrome.IndexResult, dict, int]:
         conn = store.conn()
-        n = navidrome.rebuild_index(conn, log=lambda *_: None)
+        indexed = navidrome.rebuild_index(conn, log=lambda *_: None)
         store.forget_tracks()
-        counts = pool.write_pools(conn, store.reload_stations())
-        return n, counts
+        safe = indexed.changed and not indexed.failed
+        pruned = features.prune_library(conn, log=lambda *_: None) if safe else 0
+        counts = pool.write_pools(conn, store.reload_stations()) if safe else {}
+        return indexed, counts, pruned
 
-    n, counts = await asyncio.to_thread(_run)
+    indexed, counts, pruned = await asyncio.to_thread(_run)
+    message = f"Index: {indexed.tracks} tracks."
+    if counts:
+        message += " Station rotations: " + ", ".join(
+            f"{k} {v}" for k, v in counts.items()) + "."
+    if indexed.failed:
+        message += f" {indexed.failed} album(s) failed — analysis and rotation kept."
+    elif not indexed.changed:
+        message += " No library changes — analysis and rotation kept."
+    elif not counts:
+        message += " Rotation kept."
+    if pruned:
+        message += f" Pruned {pruned} analysis row(s)."
     return templates.TemplateResponse(
         request,
         "_saved.html",
         {
-            "message": f"Index: {n} tracks. Station rotations: " + ", ".join(f"{k} {v}" for k, v in counts.items()),
+            "message": message,
             "station_id": "",
         },
     )

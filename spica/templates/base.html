@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#bf5c35">
-  <title>{% block title %}Spica{% endblock %}</title>
+  <title>Spica | {% block title %}Radio{% endblock %}</title>
   <link rel="icon" href="/static/favicon-48.png" type="image/png">
   <link rel="apple-touch-icon" href="/static/logo-128.png">
   <link rel="stylesheet" href="/static/style.css">
@@ -26,8 +26,7 @@
     {% block nav %}
     {% if here.startswith("/admin") and not here.endswith("/login") %}
       {% set admin_links = [("/admin/stations", "stations"), ("/admin/queue", "queue"),
-                            ("/admin/library", "library"), ("/admin/genres", "genres"),
-                            ("/admin/prompt", "DJ Persona"), ("/admin/settings", "settings")] %}
+                            ("/admin/library", "library"), ("/admin/genres", "genres")] %}
       {% for href, label in admin_links %}
         <a href="{{ href }}"{% if here == href or (href != "/admin" and here.startswith(href)) %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
       {% endfor %}
@@ -37,7 +36,6 @@
   </nav>
 
   <audio id="stream" preload="none" playsinline></audio>
-  <audio id="static" src="/static/tuning.mp3" loop preload="auto"></audio>
 
   <main class="shell {% block main_class %}{% endblock %}">
     {% block body %}{% endblock %}

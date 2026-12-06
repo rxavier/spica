@@ -24,14 +24,16 @@ openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
 openssl rand -hex 16   # SPICA_ADMIN_PASSWORD
 ```
 
-Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`, and `TZ`.
+Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`. `TZ` only affects
+container log timestamps; the console shows each browser's own clock.
 
 `.env` is not quite the only place a credential lives: the radio's Subsonic token is
 derived from a salt kept in `state/` and never expires, so `state/` is worth as much as
 `.env` — see the credentials list in the main README.
 
-`SPICA_HOSTNAME` matters if you will listen from another machine: it is the host
-Icecast puts in its stream URLs.
+`SPICA_PUBLIC_URL` matters if you will listen from another machine: it is the address
+Icecast puts in its stream URLs, and the first-run `icecast.xml` hostname is derived
+from it.
 
 ## 3. Start it
 
@@ -64,74 +66,64 @@ In the admin:
 
 1. **Library** → *Recheck the library now*. It pages your Navidrome library into a
    local index; a few seconds per thousand tracks.
-2. **Genres** → wait for a *Genres from Last.fm* or *MusicBrainz genres* job, then
-   merge and rename labels until the list makes sense to you.
+2. **Genres** → wait for a *MusicBrainz genres* job, then merge and rename labels
+   until the list makes sense to you.
 3. **Stations** → edit **Everything** or add another, tick the genres it should
    play, and add artists that walk outside them.
-4. **Library** → a *Similar artists (scored)* job fills the neighbour graph the DJ's
-   shelf uses to keep an artist off the next set when something close to it just played.
-   It needs `LASTFM_KEY`; without one the shelf simply does not exclude neighbours.
-5. **Settings** → an OpenAI-compatible endpoint, if you want the DJ. Without one
-   the stations still play, in order, with no picks and no reasons.
+4. **Library** → *Fetch years*, then *Analyze*. The years job resolves each
+   album's first release (a name search when the tags have no MusicBrainz id); the
+   analysis job downloads the ranker weights into `state/models/`, uses the
+   extractor built into the worker image, then backfills. Progress and both coverage
+   numbers are on the same page.
 
-## Audio analysis and loudness
+## Audio analysis
 
-The picker image is the picker's half: numpy, to read vectors, and nothing else. It is
-built on Alpine (~200 MB) for amd64 and arm64. The worker runs a second image, the same
-Alpine base plus ffmpeg (~330 MB), because measuring ReplayGain-less tracks is what
-needs a decoder; it is tagged `-worker`. The analyser image must be Debian (glibc),
-because onnxruntime and essentia publish manylinux wheels only, and it is amd64-only
-because essentia has no Linux arm64 wheel. It also carries ffmpeg, for the loudness job.
-On an arm64 host, add `platform: linux/amd64` under the worker in
-`compose.analysis.yaml` and enable amd64 emulation; analysis will be slower. With
-analysis off, the worker and picker run natively. Analysis runs from the `-analysis`
-image:
+Analysis is on by default. The picker image is the picker's half: numpy, the web stack
+and nothing else, on Alpine (~200 MB) for amd64 and arm64. The worker runs a second
+image, the same base plus the `spica_analyzer` package (AGPL, see
+`spica_analyzer/NOTICE`); it carries no ffmpeg and no ONNX runtime.
 
-```sh
-# .env
-SPICA_TAG=0.15.7
-SPICA_ANALYSIS=1
+The analyzer runs `streaming_extractor_music` v2.1_beta2. The worker image builds it
+from the pinned Essentia commit (`e3940c0`) and the same libav/fftw/taglib versions
+AcousticBrainz used, with Spica's decode-once patch; the recipe, patch and SHA-256
+pins are in `deploy/extractor/`. It is a static x86_64 binary, so the build stage
+needs no glibc at runtime and is cached by Docker. The first `docker compose build`
+therefore takes a few minutes longer and needs network access.
 
-docker compose -f compose.yaml -f compose.analysis.yaml up -d
-```
+The extractor is x86_64 only. On other architectures the build stage is skipped and
+the worker falls back to the published binary, which AcousticBrainz never built for
+arm64; those hosts run and pick randomly with the guards. A source checkout without
+the worker image can still fetch the published binary at runtime.
 
-`compose.analysis.yaml` only swaps the worker's image to
-`ghcr.io/rxavier/spica:<tag>-analysis`. The picker, init, Icecast and Liquidsoap keep
-the lean image. On first use the worker downloads the model weights into
-`state/models/` (~40 MB, CC BY-NC, not redistributable in an image) and starts the
-backfill; `/coverage` shows progress per station.
+The MIT ranker weights (~7 MB) and the Spotify-style tagger weights (~1.3 MB,
+research licence) are fetched into `state/models/` on first use. The released ranker
+uses the low-level descriptors and the year only; the old high-level classifier
+models are not fetched or run. The tagger supplies the station's instrumental filter and
+energy/valence transition penalty. Set
+`SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
 
-If you build locally, build three:
+If you build locally, build two:
 
 ```sh
 docker build -t ghcr.io/rxavier/spica:dev .
 docker build --target worker -t ghcr.io/rxavier/spica:dev-worker .
-docker build --platform linux/amd64 --build-arg BASE=python:3.14-slim \
-  --build-arg SPICA_EXTRAS=analysis --build-arg SPICA_RUNTIME_DEPS="libatomic1 ffmpeg" \
-  -t ghcr.io/rxavier/spica:dev-analysis .
 ```
 
-With a local clone, set `SPICA_TAG=dev` so compose picks `dev-worker` (and
-`dev-analysis` under the overlay).
+Then set `SPICA_TAG=dev` so compose picks `dev` for the picker/init and `dev-worker`
+for the worker.
 
 ## Building the image yourself
 
-`compose.yaml` runs `ghcr.io/rxavier/spica:0.15.7` for the picker and init, and
-`ghcr.io/rxavier/spica:0.15.7-worker` for the worker. To build from source instead,
+`compose.yaml` runs `ghcr.io/rxavier/spica:0.16.0` for the picker and init, and
+`ghcr.io/rxavier/spica:0.16.0-worker` for the worker. To build from source instead,
 replace the `image:` lines in `init`, `picker` and `worker` with:
 
 ```yaml
-    build: https://github.com/rxavier/spica.git#v0.15.7
+    build: https://github.com/rxavier/spica.git#v0.16.0
 ```
 
-and give the worker a `build.target: worker` (or use the local build commands in
-[Audio analysis and loudness](#audio-analysis-and-loudness) above).
-
-With a local clone, use the three `dev` builds from
-[Audio analysis and loudness](#audio-analysis-and-loudness) above, then set
-`SPICA_TAG=dev` so compose picks `dev`, `dev-worker` and (under the overlay)
-`dev-analysis`. Leave the worker on the overlay's image rather than adding a `build:`
-stanza. The other services keep the lean image.
+and give the worker a `build.target: worker`. With a local clone, use the two `dev`
+builds from [Audio analysis](#audio-analysis) above and set `SPICA_TAG=dev`.
 
 ## Behind a reverse proxy
 
@@ -150,8 +142,8 @@ Audio at `:8000` is what players use; the web UI only needs `:8030`.
 
 | path | what it holds |
 |---|---|
-| `config/` | stations, Icecast, the generated Liquidsoap script, the DJ's persona |
-| `state/` | the library index, pools, play history, queue, cached cover art |
+| `config/` | stations, Icecast, the generated Liquidsoap script, provider keys |
+| `state/` | the index, `analysis.db`, `models/`, pools, play history, queue, cover art |
 
 Both are bind mounts, so a backup is `tar` of those two directories. `state/` also
 holds `index.db`, which is rebuilt from Navidrome at any time with *Recheck the

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from spica import db, navidrome
-from spica.queries import enrichment, jobs, labels, tracks
+from spica.queries import enrichment, index as index_queries, jobs, labels, tracks
 from tests.factories import insert_track
 
 
@@ -95,14 +95,35 @@ def test_enrichment_caches_roundtrip(tmp_path):
     conn = navidrome.connect(tmp_path / "index.db")
     with conn:
         enrichment.remember_mbid(conn, "Band", "mbid-1", "navidrome", 1)
-        enrichment.remember_scores(conn, "Band", [("Other", 0.5)], "lastfm", 2)
         enrichment.replace_popularity(
-            conn, [("a", 10, 1, "lastfm", 3)]
+            conn, [("a", 10, 1, "listenbrainz", 3)]
         )
 
     assert enrichment.cached_mbid(conn, "Band") == "mbid-1"
-    assert enrichment.cached_scores(conn, "Band") == [("Other", 0.5)]
     assert enrichment.popularity(conn)[0]["playcount"] == 10
+
+
+def test_coverage_counts_only_listenbrainz_popularity(tmp_path):
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_track(
+            conn, id="a", uri="http://navidrome/a.flac", title="A",
+            artist="Guest", album_artist="Band",
+        )
+        insert_track(
+            conn, id="b", uri="http://navidrome/b.flac", title="B", artist="Band",
+        )
+        insert_track(
+            conn, id="c", uri="", title="C", artist="Unplayable",
+        )
+        enrichment.replace_popularity(
+            conn, [("a", 10, 1, "listenbrainz", 3), ("b", 20, 2, "other", 3),
+                   ("c", 30, 3, "listenbrainz", 3)]
+        )
+
+    counts = jobs.coverage_counts(conn)
+    assert counts["total"] == 2
+    assert counts["popularity_known"] == 1, "only ListenBrainz is a popularity source"
 
 
 def test_jobs_coverage_is_counted_once_per_few_seconds(tmp_path, monkeypatch):
@@ -152,3 +173,51 @@ def test_open_store_migrates_each_file_once_per_process(tmp_path):
     conn = db_mod.open_store(path, create=True, ensure=lambda c: calls.append(1))
     conn.close()
     assert calls == [1, 1], "a new file is a new store and gets its schema"
+
+
+def test_a_rebuild_replaces_file_labels_and_keeps_provider_labels(tmp_path):
+    from spica.queries import index as index_queries
+
+    conn = navidrome.connect(tmp_path / "index.db")
+    insert_track(conn, id="a", uri="http://navidrome/a.flac", title="A",
+                 artist="Band", album_artist="Band")
+    with conn:
+        conn.executemany(
+            "INSERT INTO track_genres (track_id, label, source) VALUES (?,?,?)",
+            [("a", "Old Tag", "tag"), ("a", "Rock", "musicbrainz"),
+             ("a", "Latin Rock", "release-group"), ("a", "Inferred", "inferred"),
+             ("a", "By hand", "manual")],
+        )
+
+    with conn:
+        index_queries.replace_file_labels(conn, [("a", "New Tag", "tag")])
+
+    rows = {(row["label"], row["source"]) for row in conn.execute(
+        "SELECT label, source FROM track_genres WHERE track_id = 'a'")}
+    assert ("New Tag", "tag") in rows and ("Old Tag", "tag") not in rows
+    assert {("Rock", "musicbrainz"), ("Latin Rock", "release-group"),
+            ("Inferred", "inferred"), ("By hand", "manual")} <= rows
+
+
+def test_index_meta_roundtrip(tmp_path):
+    conn = navidrome.connect(tmp_path / "index.db")
+    index_queries.set_meta(conn, "digest", "abc")
+    conn.commit()
+
+    assert index_queries.meta(conn, "digest") == "abc"
+    assert index_queries.meta(conn, "missing", "fallback") == "fallback"
+
+
+def test_the_library_digest_ignores_the_rebuild_clock():
+    row = ("id", "uri", "title", "artist", "album", "album_id", 1, 1999, "Rock",
+           200, 111, "mbz-album", "mbz-track", "artist-id", "album artist",
+           "album-artist-id", "album artist", -6.0, 0.9, "flac")
+    later = row[:10] + (222,) + row[11:]
+    labels = [("id", "Rock", "tag")]
+
+    assert navidrome._library_digest([row], labels) == \
+        navidrome._library_digest([later], labels)
+
+    changed = row[:2] + ("another title",) + row[3:]
+    assert navidrome._library_digest([row], labels) != \
+        navidrome._library_digest([changed], labels)

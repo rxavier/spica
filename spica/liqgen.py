@@ -36,12 +36,12 @@ def encoder(codec: str) -> str:
 def quoted(value: str) -> str:
     """A Liquidsoap string literal for text nobody validated.
 
-    A station's name and description are typed into the admin form, so they can hold
-    a quote, a backslash or `#{`, and each of those ends or hijacks the literal it
-    lands in: the first two are escaped, and `#{` — which opens interpolation and
-    cannot be backslash-escaped in 2.4 — is broken out of the literal by
-    concatenation instead. The description of one station carrying a quoted phrase
-    was enough to make the whole script unparseable, which takes every station down.
+    A station's name is typed into the admin form, so it can hold a quote, a
+    backslash or `#{`, and each of those ends or hijacks the literal it lands in:
+    the first two are escaped, and `#{` — which opens interpolation and cannot be
+    backslash-escaped in 2.4 — is broken out of the literal by concatenation
+    instead. One quoted phrase was enough to make the whole script unparseable,
+    which takes every station down.
     """
     escaped = (
         value.replace("\\", "\\\\").replace('"', '\\"').replace("\r", "").replace("\n", "\\n")
@@ -56,7 +56,7 @@ def outputs_for(st: config.Station, password: str) -> list[str]:
     """One Icecast output per stream: one encoder each, one mount each."""
     lines: list[str] = []
     for codec in st.stream_set:
-        description_line = f"{st.description or st.name} · {config.CODEC_LABEL[codec]}"
+        description_line = f"{st.name} · {config.CODEC_LABEL[codec]}"
         lines += [
             f"output.icecast({encoder(codec)},",
             f'  id="out_{st.id}_{codec}", start=false,',

@@ -1,49 +1,49 @@
-"""What the queue is doing, and what the picker saw when it filled it.
+"""What is on air and what the picker chose.
 
-The panes elsewhere answer "is the library healthy" and "what is on air". This one
-answers the question that comes up at midnight: why *this* track, right after *that*
-one — with the prompt context the picker read, the tools it called and the reply it gave, beside
-what the station actually did with it.
+The pane answers the midnight question: why *this* track, right after *that* one.
+Each row carries the picker's strategy, the reason it chose the track and any
+variety penalties it applied.
 
-Read-only and deliberately plain: the pick log is the record, this page is a window
-onto it. When something new needs watching (a request's turn, the pool's position,
-whatever comes next), it goes here.
+Read-only and deliberately plain: the pick log is the record, this page is a
+window onto it.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime
-
 from fastapi import APIRouter, Request, Depends
 from fastapi.responses import HTMLResponse
 
 from .. import auth
-from .. import config, ledger
+from .. import ledger
 from .. import icecast
 from .. import mixer
-from .. import plan
 from .. import presence
-from .. import queue
-from .. import store
-from .. import requests as requests_mod
-from .shared import LOCAL_TZ, now_playing, templates
+from .. import store, subsonic
+from ..queries import tracks as track_queries
+from .shared import now_playing, templates, utc_display
 
 log = logging.getLogger("radio")
 
 router = APIRouter(dependencies=[Depends(auth.require_admin_page)])
 
-# How many picks the pane shows. The log keeps more; this is what fits a screen
-# without turning "read the last few" into a scroll.
+# How many picks the pane shows. The log keeps more; this is what fits a screen.
 ROWS = 100
 
 
-def _local(iso: str) -> str:
-    """An ISO stamp in the station's own clock, or the raw string if it will not parse."""
-    moment = ledger.parse_stamp(iso)
-    if moment is None:
-        return iso or ""
-    return datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%Y-%m-%d %H:%M:%S")
+def _next_track(station) -> dict:
+    """The first waiting request, resolved back to a library row."""
+    uris = mixer.pending_uris(station) or []
+    track_id = subsonic.song_id(uris[0]) if uris else ""
+    if not track_id:
+        return {}
+    rows = track_queries.tracks_by_ids(
+        store.conn(), [track_id], "id, artist, title, album")
+    if not rows:
+        return {}
+    row = rows[0]
+    return {"artist": row["artist"] or "", "title": row["title"] or "",
+            "album": row["album"] or ""}
 
 
 def _stations_view() -> list[dict]:
@@ -56,37 +56,24 @@ def _stations_view() -> list[dict]:
         for entry in reversed(ledger.recent_picks(st, ROWS)):
             picks.append(
                 {
-                    "at": _local(entry.get("t", "")),
+                    "at": utc_display(entry.get("t", "")),
+                    "t": entry.get("t", ""),
+                    "id": entry.get("id", ""),
                     "title": entry.get("title", ""),
                     "artist": entry.get("artist", ""),
                     "why": entry.get("reason", ""),
-                    "presence": entry.get("presence", ""),
-                    "prompt_context": entry.get("prompt_context", ""),
-                    "reply": entry.get("reply", ""),
-                    "tools": entry.get("tools") or [],
-                    "path": entry.get("strategy", ""),
-                    "path_label": {
-                        "tracks": "Tracks",
-                        "tracks-partial": "Tracks (partial)",
-                        "artists": "Artists",
-                    }.get(entry.get("strategy", ""), ""),
-                    "coverage": entry.get("coverage"),
-                    "candidate_artists": entry.get("candidate_artists") or [],
+                    "strategy": entry.get("strategy", ""),
+                    "penalties": entry.get("penalties") or [],
+                    "top": entry.get("top") or [],
                 }
             )
-        held = plan.load(st) or {}
         out.append(
             {
                 "station": st,
                 "now": now_playing(st),
+                "next": _next_track(st),
                 "listeners": n,
-                "listening": presence.listening(st.id, n),
                 "present_reason": presence.reason(st.id, n),
-                "slot": queue.queued(st),
-                "ahead": mixer.pending(st),
-                "requests": requests_mod.active(st),
-                "set_rationale": str(held.get("set_rationale") or ""),
-                "set_remaining": len(held.get("ids") or []),
                 "picks": picks,
             }
         )
@@ -98,14 +85,8 @@ def admin_queue(request: Request):
     views = _stations_view()
     wanted = (request.query_params.get("station") or "").strip()
     selected = next((v for v in views if v["station"].id == wanted), views[0] if views else None)
-    mode = config.dj_mode()
     return templates.TemplateResponse(
         request,
         "admin_queue.html",
-        {
-            "views": views,
-            "view": selected,
-            "rows": ROWS,
-            "mode_label": config.DJ_MODE_LABELS.get(mode, mode),
-        },
+        {"views": views, "view": selected, "rows": ROWS},
     )

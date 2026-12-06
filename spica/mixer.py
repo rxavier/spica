@@ -28,18 +28,6 @@ def command(line: str, timeout: float = 3.0) -> str:
     return buf.decode(errors="replace").replace("END\r\n", "").replace("\r", "").strip()
 
 
-def pending(station) -> int | None:
-    """How many requests the station's queue still holds, or None if unreachable.
-
-    An empty queue replies with nothing between the command and the END sentinel,
-    which is a real answer — 0 means the station is running on its own pool and the
-    picker is free to choose. None is reserved for a control server that is not there,
-    because the caller treats the two differently: one picks now, the other waits.
-    """
-    rids = _pending_rids(station)
-    return None if rids is None else len(rids)
-
-
 def _switches(station, codec, verb: str) -> bool:
     codecs = (codec,) if codec is not None else station.stream_set
     ok = True
@@ -77,6 +65,20 @@ def _pending_rids(station) -> list[str] | None:
     return [rid for rid in reply.split() if rid.isdigit()]
 
 
+def _initial_uri(metadata: str) -> str:
+    """The request's original URI, with Liquidsoap's escaping undone.
+
+    The gain annotation puts a quoted value inside the URI, and the metadata line
+    escapes it (`initial_uri="annotate:liq_amplify=\\"-10.9 dB\\":http://…"`).
+    Splitting on the first quote cuts the URI in half, which made every queued track
+    look like it had no library id.
+    """
+    match = re.search(r'initial_uri="((?:\\.|[^"\\])*)"', metadata)
+    if not match:
+        return ""
+    return re.sub(r"\\(.)", r"\1", match.group(1))
+
+
 def pending_uris(station) -> list[str] | None:
     """The URIs waiting in the station's queue, in the order they will play.
 
@@ -92,39 +94,15 @@ def pending_uris(station) -> list[str] | None:
             meta = command(f"request.metadata {rid}")
         except OSError:
             return None
-        match = re.search(r'initial_uri="([^"]+)"', meta)
-        if match:
-            out.append(match.group(1))
+        uri = _initial_uri(meta)
+        if uri:
+            out.append(uri)
     return out
 
 
 def queued_ids(station) -> list[str]:
     """Library ids of the requests waiting, in the order they will play."""
     return [song for song in (subsonic.song_id(uri) for uri in pending_uris(station) or []) if song]
-
-
-def set_queue(station, uris: list[str]) -> bool:
-    """Replace what is waiting with `uris`, in that order.
-
-    Liquidsoap's request.queue can only push onto the end and remove by id, so
-    changing the order means emptying it and refilling it. This is best-effort, not
-    atomic: an error can leave the queue partly refilled. False means the new queue
-    is not known to be in place, so the caller keeps its requests owed and retries;
-    it never marks them aired on a failed push.
-    """
-    rids = _pending_rids(station)
-    if rids is None:
-        return False
-    try:
-        for rid in rids:
-            if command(f"q_{station.id}.remove {rid}").startswith("ERROR"):
-                return False
-        for uri in uris:
-            if command(f"q_{station.id}.push {uri}").startswith("ERROR"):
-                return False
-    except OSError:
-        return False
-    return True
 
 
 _NOW_OFFSET: dict[str, int] = {}

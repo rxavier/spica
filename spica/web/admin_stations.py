@@ -9,6 +9,7 @@ from urllib.parse import quote
 from .. import config
 from .. import navidrome
 from .. import pool
+from .. import rules
 from .. import store
 from .. import auth
 from ..queries import labels as label_queries
@@ -40,7 +41,7 @@ STATION_ARTISTS_PER_PAGE = 30
 def _station_artist_page(conn, station, q: str = "", page: int = 1) -> dict:
     """One page of every artist the station's saved rules can play."""
     q = (q or "").strip()[:80]
-    rows = navidrome.rows_for_station(conn, station)
+    rows = rules.rows_for_station(conn, station)
     counts = Counter((row["album_artist"] or row["artist"] or "?") for row in rows)
     if q:
         folded = navidrome.name_key(q)
@@ -82,7 +83,8 @@ async def admin_station_artists(request: Request, station_id: str, q: str = "", 
 async def admin_stations(request: Request):
     items = await asyncio.to_thread(_raw_stations)
     return templates.TemplateResponse(
-        request, "admin_stations.html", {"items": items, "stations": store.stations()}
+        request, "admin_stations.html",
+        {"items": items, "stations": store.stations()},
     )
 
 
@@ -142,27 +144,86 @@ def _rename_station(raw: list[dict], station_id: str, new_id: str):
     return raw, wanted_id, note, ""
 
 
-def _apply_form(item: dict, station_id: str, *, name: str, description: str,
+def _pick_mode(value: str) -> str:
+    return value if value in ("topk", "argmax") else "topk"
+
+
+def _pick_k(value: str) -> int:
+    number = _int_or_none(value)
+    return number if number is not None and 1 <= number <= 500 else 32
+
+
+def _pick_temperature(value: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return 1.0
+    return min(5.0, max(0.05, number))
+
+
+def _flag(value: str) -> bool:
+    return str(value).strip().lower() not in ("", "0", "false", "no", "off")
+
+
+def _durations(minimum: str, maximum: str) -> tuple[int | None, int | None]:
+    low, high = _int_or_none(minimum), _int_or_none(maximum)
+    if low is not None and low < 0:
+        low = None
+    if high is not None and high < 0:
+        high = None
+    if low is not None and high is not None and low > high:
+        low, high = high, low
+    return low, high
+
+
+def _percentile_band(minimum: str, maximum: str) -> tuple[int | None, int | None]:
+    low, high = _int_or_none(minimum), _int_or_none(maximum)
+    low = None if low is None else min(100, max(0, low))
+    high = None if high is None else min(100, max(0, high))
+    if low is not None and high is not None and low > high:
+        low, high = high, low
+    return low, high
+
+
+def _apply_form(item: dict, station_id: str, *, name: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
-                popularity: str, year_from: str, year_to: str,
+                pick_mode: str, pick_k: str, pick_temperature: str,
+                penalize_genre: str, penalize_year: str, penalize_artist: str,
+                exclude_instrumental: str, penalize_transition: str,
+                year_from: str, year_to: str, min_duration: str, max_duration: str,
+                min_popularity: str, max_popularity: str,
                 stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when its stream set changed."""
     # Checkboxes: whatever arrived, in the canonical order, and never nothing.
     wanted_streams = config.parse_codecs(stream_codec) or config.DEFAULT_CODECS
     before = config.parse_codecs(item.get("streams"))
+    duration_min, duration_max = _durations(min_duration, max_duration)
+    popularity_min, popularity_max = _percentile_band(min_popularity, max_popularity)
+    item.pop("description", None)
+    item.pop("popularity", None)
     item.update(
         {
             "streams": list(wanted_streams),
             "name": name.strip() or station_id,
-            "description": description.strip(),
             "include_genres": known_labels(genres),
             "exclude_genres": known_labels(exclude_genres),
             "include_artists": [a.strip() for a in include_artists if a.strip()],
             "exclude_artists": [a.strip() for a in exclude_artists if a.strip()],
-            "popularity": popularity if popularity in ("deep", "balanced", "hits") else "balanced",
+            "pick_mode": _pick_mode(pick_mode),
+            "pick_k": _pick_k(pick_k),
+            "pick_temperature": _pick_temperature(pick_temperature),
+            "penalize_genre": _flag(penalize_genre),
+            "penalize_year": _flag(penalize_year),
+            "penalize_artist": _flag(penalize_artist),
+            "exclude_instrumental": _flag(exclude_instrumental),
+            "penalize_transition": _flag(penalize_transition),
             "year_from": _int_or_none(year_from),
             "year_to": _int_or_none(year_to),
+            "min_duration": duration_min,
+            "max_duration": duration_max,
+            "min_popularity": popularity_min,
+            "max_popularity": popularity_max,
         }
     )
     return before != wanted_streams
@@ -177,14 +238,24 @@ async def admin_station_save(
     request: Request,
     station_id: str,
     name: str = Form(...),
-    description: str = Form(""),
     genres: list[str] = Form(default=[]),
     exclude_genres: list[str] = Form(default=[]),
     include_artists: list[str] = Form(default=[]),
     exclude_artists: list[str] = Form(default=[]),
-    popularity: str = Form("balanced"),
+    pick_mode: str = Form("topk"),
+    pick_k: str = Form("32"),
+    pick_temperature: str = Form("1.0"),
+    penalize_genre: str = Form(""),
+    penalize_year: str = Form(""),
+    penalize_artist: str = Form(""),
+    exclude_instrumental: str = Form(""),
+    penalize_transition: str = Form(""),
     year_from: str = Form(""),
     year_to: str = Form(""),
+    min_duration: str = Form(""),
+    max_duration: str = Form(""),
+    min_popularity: str = Form(""),
+    max_popularity: str = Form(""),
     new_id: str = Form(""),
     stream_codec: list[str] = Form(default=[]),
 ):
@@ -199,10 +270,18 @@ async def admin_station_save(
         if item.get("id") == station_id:
             streams_changed = _apply_form(
                 item, station_id,
-                name=name, description=description, genres=genres,
+                name=name, genres=genres,
                 exclude_genres=exclude_genres, include_artists=include_artists,
-                exclude_artists=exclude_artists, popularity=popularity,
-                year_from=year_from, year_to=year_to, stream_codec=stream_codec,
+                exclude_artists=exclude_artists, pick_mode=pick_mode,
+                pick_k=pick_k, pick_temperature=pick_temperature,
+                penalize_genre=penalize_genre, penalize_year=penalize_year,
+                penalize_artist=penalize_artist,
+                exclude_instrumental=exclude_instrumental,
+                penalize_transition=penalize_transition,
+                year_from=year_from, year_to=year_to,
+                min_duration=min_duration, max_duration=max_duration,
+                min_popularity=min_popularity, max_popularity=max_popularity,
+                stream_codec=stream_codec,
             )
             break
     write_stations(raw)
@@ -228,7 +307,6 @@ async def admin_station_save(
 async def admin_station_create(
     request: Request,
     name: str = Form(...),
-    description: str = Form(""),
     new_id: str = Form(""),
 ):
     """Add a station. It needs a new spica.liq, so the mixer is restarted."""
@@ -249,14 +327,24 @@ async def admin_station_create(
         {
             "id": station_id,
             "name": name.strip() or station_id,
-            "description": description.strip(),
             "include_genres": [],
             "exclude_genres": [],
             "include_artists": [],
             "exclude_artists": [],
-            "popularity": "balanced",
+            "pick_mode": "topk",
+            "pick_k": 32,
+            "pick_temperature": 1.0,
+            "penalize_genre": False,
+            "penalize_year": False,
+            "penalize_artist": False,
+            "exclude_instrumental": False,
+            "penalize_transition": False,
             "year_from": None,
             "year_to": None,
+            "min_duration": None,
+            "max_duration": None,
+            "min_popularity": None,
+            "max_popularity": None,
         }
     )
     write_stations(raw)

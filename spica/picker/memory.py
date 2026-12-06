@@ -1,113 +1,100 @@
-"""Who may not be offered a set, for the artist and track candidates alike.
+"""The live exclusion set: what may not air again right now.
 
-The artist and track candidate builders share one gathering step, so they cannot
-disagree about what has just played. The one difference is ``include_picks``, which is
-explicit: the artists count the picker's recent choices, the tracks do not.
+Recomputed at every pick. The on-air track and everything queued are always out;
+on top of that the last 40 plays, the last 12 record artists and the album of the
+track that just finished are excluded. A pick lands in the queue immediately, so
+it is in the next pick's set before it has aired.
+
+The windows only ever relax when the guards leave nothing to play; the on-air and
+queued exclusions never do.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .. import ledger, mixer, navidrome, queue
+from .. import mixer, navidrome, queue
 
-# How many plays count as "off the air" when candidates are scoring absence.
-ABSENCE = 40
-
-
-def artist_absence(lib, station, look: int = ABSENCE * 6,
-                   entries: list[dict] | None = None) -> dict[str, int]:
-    """For each artist, how many songs ago it last aired (absent from the map = never)."""
-    plays = queue.recent(station, look) if entries is None else entries[-look:]
-    artists = lib.artists_by_ids(str(entry.get("id") or "") for entry in plays)
-    since: dict[str, int] = {}
-    for ago, entry in enumerate(reversed(plays)):
-        name = artists.get(str(entry.get("id") or "")) or str(entry.get("artist") or "")
-        key = navidrome.name_key(name)
-        if key and key not in since:
-            since[key] = ago
-    return since
-
-
-def recent_artists(lib, station, n: int, entries: list[dict] | None = None) -> list[str]:
-    """The artists behind the last n plays, oldest first."""
-    if entries is None:
-        entries = queue.recent(station, n)
-    else:
-        entries = entries[-n:]
-    names = lib.artists_by_ids(str(entry.get("id") or "") for entry in entries)
-    out: list[str] = []
-    for entry in entries:
-        name = names.get(str(entry.get("id") or "")) or str(entry.get("artist") or "")
-        if name:
-            out.append(name)
-    return out
-
-
-def queued_artists(lib, station, limit: int | None = None) -> list[str]:
-    """The artists of the tracks already waiting for the mixer."""
-    try:
-        waiting = mixer.queued_ids(station)
-    except Exception:  # liquidsoap down: the candidates are still worth building
-        return []
-    if limit is not None:
-        waiting = waiting[:limit]
-    names = lib.artists_by_ids(waiting)
-    return [names[track_id] for track_id in waiting if names.get(track_id)]
-
-
-def spread_decades(chosen, candidates, *, key, decade, decades=None,
-                   accept=None, replaceable=None):
-    """Put two eras in a candidate set when the candidates can pay for it.
-
-    Replaces one item from `chosen` with the first candidate from a different era,
-    returning `(index, previous, replacement)` or None. `accept` can veto a candidate
-    (the track candidates exclude ids and artists already used); `replaceable` can veto the slot
-    (the artist candidates keep the last record of a label). `decades` is the eras already on the
-    candidate set when it spans more than one list.
-    """
-    seen = set(decades) if decades is not None else {
-        decade(item) for item in chosen if decade(item)
-    }
-    if len(seen) >= 2:
-        return None
-    taken = {key(item) for item in chosen}
-    for candidate in candidates:
-        era = decade(candidate)
-        if not era or key(candidate) in taken or era in seen:
-            continue
-        if accept is not None and not accept(candidate):
-            continue
-        for i in range(len(chosen) - 1, -1, -1):
-            if replaceable is not None and not replaceable(i, chosen):
-                continue
-            previous = chosen[i]
-            chosen[i] = candidate
-            return i, previous, candidate
-    return None
+TRACK_WINDOW = 40
+ARTIST_WINDOW = 12
 
 
 @dataclass(frozen=True)
-class Blocklist:
-    keys: set[str]          # folded artist keys that may not be offered
-    played: list[str]       # the anchor names, oldest first
-    queued: list[str]       # the artists that play after this set
+class Recent:
+    """The play ledger slice and the queued picks, read once per pick."""
+
+    plays: tuple[dict, ...]
+    queued: tuple[str, ...]
+
+    @property
+    def ids(self) -> list[str]:
+        return [str(entry.get("id") or "") for entry in self.plays] + list(self.queued)
 
 
-def blocked_artists(lib, station, *, recent: int, queued_limit: int | None = None,
-                    include_picks: bool = False,
-                    entries: list[dict] | None = None) -> Blocklist:
-    """Artists that may not be offered: just played, queued, or in the last candidates.
+def read_recent(station, *, span: int | None = None, history=None,
+                queued=None) -> Recent:
+    span = span or max(TRACK_WINDOW, ARTIST_WINDOW, 1)
+    plays = tuple(history if history is not None else queue.recent(station, span))
+    ahead = tuple(live_queued(station) if queued is None else [str(q) for q in queued])
+    return Recent(plays, ahead)
 
-    ``include_picks`` adds the picker's own recent choices. The artist candidates set it
-    because a quiet station's ledger is mostly fallback airings, so without it an artist
-    chosen an hour ago could come straight back; the track candidates leave it off because their
-    familiar block is meant to be reachable.
+
+@dataclass(frozen=True)
+class Guards:
+    ids: frozenset[str]
+    artists: frozenset[str]
+    albums: frozenset[str]
+
+    def allows(self, row) -> bool:
+        if row["id"] in self.ids:
+            return False
+        key = navidrome.name_key(row["album_artist"] or row["artist"])
+        if key and key in self.artists:
+            return False
+        if self.albums and row["album_id"] and row["album_id"] in self.albums:
+            return False
+        return True
+
+
+def live_queued(station) -> list[str]:
+    try:
+        return list(mixer.queued_ids(station))
+    except Exception:  # noqa: BLE001 - Liquidsoap down: the rest still applies
+        return []
+
+
+def guards(lib, station, *, track_window: int = TRACK_WINDOW,
+           artist_window: int = ARTIST_WINDOW, albums: bool = True,
+           recent: Recent | None = None, history: list | None = None,
+           queued: list | None = None) -> Guards:
+    """Build the exclusion set from the live queue and the play ledger.
+
+    ``recent`` is the one ledger slice the picker already read; ``history`` and
+    ``queued`` override the live state for a simulation.
     """
-    played = recent_artists(lib, station, recent, entries=entries)
-    queued = queued_artists(lib, station, queued_limit)
-    names = list(played) + list(queued) + list(ledger.last_candidate_artists(station))
-    if include_picks:
-        names += ledger.recent_pick_artists(station, recent + 3)
-    keys = {navidrome.name_key(name) for name in names if name}
-    return Blocklist(keys=keys, played=played, queued=queued)
+    if recent is None:
+        recent = read_recent(station, span=max(track_window, artist_window, 1),
+                             history=history, queued=queued)
+    plays = list(recent.plays)
+    queued = list(recent.queued)
+    recent = plays[-track_window:] if track_window else []
+    blocked_ids = {str(entry.get("id")) for entry in recent if entry.get("id")}
+    # The on-air track is the last play, whether or not the window includes it.
+    if plays and plays[-1].get("id"):
+        blocked_ids.add(str(plays[-1]["id"]))
+    blocked_ids |= {str(track_id) for track_id in queued if track_id}
+
+    artist_ids = [str(entry.get("id") or "") for entry in plays[-artist_window:]]
+    artist_ids += [str(track_id) for track_id in queued]
+    names = lib.artists_by_ids(artist_ids) if artist_ids else {}
+    blocked_artists = {navidrome.name_key(name) for name in names.values() if name}
+
+    blocked_albums: set[str] = set()
+    if albums:
+        if plays:
+            blocked_albums.add(lib.album_of(str(plays[-1].get("id") or "")))
+        if queued:
+            blocked_albums.add(lib.album_of(queued[0]))
+        blocked_albums.discard("")
+    return Guards(frozenset(blocked_ids), frozenset(blocked_artists),
+                  frozenset(blocked_albums))

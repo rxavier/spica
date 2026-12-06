@@ -18,7 +18,6 @@ from . import (
     admin_genres,
     admin_home,
     admin_queue,
-    admin_settings,
     admin_stations,
     listen,
     login,
@@ -43,7 +42,6 @@ for part in (
     admin_queue,
     admin_stations,
     admin_genres,
-    admin_settings,
 ):
     router.include_router(part.router)
 

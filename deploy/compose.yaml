@@ -15,7 +15,7 @@ name: spica
 
 services:
   init:
-    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.15.7}
+    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.16.0}
     command: ["python", "-m", "spica.bootstrap"]
     user: "${PUID:-1000}:${PGID:-1000}"
     env_file: [.env]
@@ -65,7 +65,7 @@ services:
         condition: service_completed_successfully
 
   picker:
-    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.15.7}
+    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.16.0}
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     security_opt: ["no-new-privileges:true"]
@@ -75,8 +75,6 @@ services:
       - SPICA_STATE=/state
       - ICECAST_URL=http://icecast:8000
       - TZ=${TZ:-UTC}
-      - SPICA_TZ=${TZ:-UTC}
-      - PORT=8030
     ports:
       - "${SPICA_PORT:-8030}:8030"
     volumes:
@@ -89,10 +87,9 @@ services:
         condition: service_completed_successfully
 
   worker:
-    # The -worker image is the lean one plus ffmpeg, for the loudness measurement
-    # job. For SPICA_ANALYSIS=1 use compose.analysis.yaml: the worker then runs the
-    # -analysis image, which also carries onnxruntime and essentia (and ffmpeg).
-    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.15.7}-worker
+    # The -worker image carries the analyzer (AGPL, see spica_analyzer/NOTICE).
+    # The picker image stays MIT and does not include it.
+    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.16.0}-worker
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     security_opt: ["no-new-privileges:true"]
@@ -102,13 +99,12 @@ services:
       - SPICA_CONFIG=/config
       - SPICA_STATE=/state
       - TZ=${TZ:-UTC}
-      - SPICA_TZ=${TZ:-UTC}
     volumes:
       - ./config:/config:ro
       - ./state:/state
     depends_on:
       init:
         condition: service_completed_successfully
-    # Idle, the worker needs almost nothing. Audio analysis (SPICA_ANALYSIS=1) adds
-    # ~0.5-0.7 GB per analysis process, two by default.
+    # Idle, the worker needs almost nothing. One analysis process loads the ranker
+    # and tagger (~8 MB); two by default, plus one extractor subprocess at a time each.
     mem_limit: 2g

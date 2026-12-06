@@ -41,7 +41,7 @@ def _lines(station) -> list[dict]:
 @pytest.fixture
 def quiet_lookup(monkeypatch):
     monkeypatch.setattr(plays.store, "find_track", lambda artist, title: None)
-    monkeypatch.setattr(plays.ledger, "reason_for", lambda station, title: "")
+    monkeypatch.setattr(plays.ledger, "reason_for", lambda station, track_id='', title='': "")
 
 
 def test_each_mixer_line_is_one_airing_even_when_it_repeats(station, quiet_lookup):
@@ -70,7 +70,7 @@ def test_a_rotation_play_keeps_the_track_id(station, monkeypatch):
         plays.store, "find_track",
         lambda artist, title: {"id": "track-1", "title": "Getaway", "artist": "Roosevelt"},
     )
-    monkeypatch.setattr(plays.ledger, "reason_for", lambda station, title: "")
+    monkeypatch.setattr(plays.ledger, "reason_for", lambda station, track_id='', title='': "")
     plays.record(station, "Roosevelt - Getaway")
     entry = _lines(station)[0]
     assert entry["id"] == "track-1"
@@ -78,7 +78,7 @@ def test_a_rotation_play_keeps_the_track_id(station, monkeypatch):
 
 
 def test_a_dj_pick_keeps_its_line(station, quiet_lookup, monkeypatch):
-    monkeypatch.setattr(plays.ledger, "reason_for", lambda station, title: "Same line")
+    monkeypatch.setattr(plays.ledger, "reason_for", lambda station, track_id='', title='': "Same line")
     plays.record(station, "Roosevelt - Getaway")
     entry = _lines(station)[0]
     assert entry["source"] == "dj"

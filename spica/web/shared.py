@@ -5,20 +5,18 @@ from __future__ import annotations
 import json
 import os
 import re
-from datetime import datetime
+from datetime import timezone, datetime
 from pathlib import Path
 
-from .. import analysis, config, jobs, loudness
+from .. import config, features, jobs, rules
 from ..atomic import atomic_write
 from .. import genres as genre_lib
 from .. import liqgen
 from .. import icecast
 from .. import ledger
 from .. import mixer
-from .. import navidrome
 from .. import queue
 from .. import store
-from .. import requests as requests_mod
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
 from fastapi import HTTPException
@@ -34,7 +32,7 @@ static = StaticFiles(directory=PACKAGE / "static")
 COVER_SIZE = 600  # the hero shows it up to 320px on a phone; 600 survives retina
 
 
-THUMB_SIZE = 96  # the ledger and the request slips render at 38px; 96 survives retina
+THUMB_SIZE = 96  # the ledger renders it at 38px; 96 survives retina
 
 
 ALBUM_ID = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -87,9 +85,9 @@ def now_playing(st, states: dict | None = None) -> dict:
         # instant a track starts, which is the freshest answer for every codec —
         # the ledger below is the picker's view and lands on its own 20-second tick.
         raw = mixer.now_tail(st)
-    # A station's title should be "Artist - Title". A URI here means the mixer
-    # announced the request rather than the track, and printing it would put a wall
-    # of credentials under the cover.
+    # A station's title should be "Artist - Title". A URI here is a request line,
+    # not a track title, and printing it would put a wall of credentials under the
+    # cover.
     if "://" in raw:
         raw = ""
     artist, song = queue.split_title(raw)
@@ -161,24 +159,14 @@ def now_playing(st, states: dict | None = None) -> dict:
 
 
 SOURCE_LABELS = {
-    "dj": "DJ pick",
-    "llm": "DJ pick",              # entries written before the rename
+    "dj": "Pick",
     "fallback_rotation": "Rotation",
-    "standby": "Rotation",         # entries written before the rename
-    "pool": "Rotation",
-    "request": "Request",
-    "manual": "Manual",
 }
 
 
-def _local_tz():
-    """The clock the ledger speaks in when the browser cannot answer."""
-    from zoneinfo import ZoneInfo
-
-    return ZoneInfo(os.environ.get("SPICA_TZ", "America/Montevideo"))
-
-
-LOCAL_TZ = _local_tz()
+def utc_display(stamp: str) -> str:
+    """The server-side fallback for a time: the UTC stamp, formatted."""
+    return stamp[:16].replace("T", " ") if stamp else ""
 
 
 def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
@@ -186,14 +174,13 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
     live = store.norm(f"{now.get('artist', '')} {now.get('song', '')}") if now else ""
     rows = list(reversed(queue.recent(st, limit)))
     for row in rows:
-        # the ledger prints a time in the margin, and the browser corrects it to
-        # the listener's own clock; the server value is the fallback, in the
-        # station's timezone rather than UTC.
+        # The ledger stores UTC; the browser rewrites this fallback to the
+        # listener's own clock from the data-t stamp.
         stamp = row.get("t") or ""
         row["stamp"] = stamp
         moment = ledger.parse_stamp(stamp)
         row["clock"] = (
-            datetime.fromtimestamp(moment, tz=LOCAL_TZ).strftime("%H:%M")
+            datetime.fromtimestamp(moment, tz=timezone.utc).strftime("%H:%M")
             if moment is not None else ""
         )
         album_id = store.album_for(row.get("id", ""))
@@ -209,7 +196,6 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
         row["current"] = bool(live) and store.norm(f"{row.get('artist', '')} {row.get('title', '')}") == live
         raw_source = str(row.get("source") or "")
         row["source_raw"] = raw_source
-        row["is_dj"] = raw_source in ("dj", "llm") and bool(str(row.get("why") or "").strip())
         row["source"] = SOURCE_LABELS.get(raw_source, raw_source)
     tags = store.cover_tags(row.get("album_id", "") for row in rows)
     for row in rows:
@@ -217,63 +203,12 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
     return rows
 
 
-def history_blocks(rows: list[dict]) -> list[dict]:
-    """Group contiguous DJ airings that share a set line into one expandable block.
-
-    ``rows`` is newest first. A set is the run of DJ picks with the same reason;
-    a rotation airing, a request or a change of line ends it. A single pick stays a
-    plain row, because a one-track block is only extra chrome.
-    """
-    blocks: list[dict] = []
-    at = 0
-    while at < len(rows):
-        row = rows[at]
-        why = str(row.get("why") or "").strip()
-        if row.get("is_dj") and why:
-            end = at + 1
-            while (
-                end < len(rows)
-                and rows[end].get("is_dj")
-                and str(rows[end].get("why") or "").strip() == why
-            ):
-                end += 1
-            group = rows[at:end]
-            if len(group) >= 2:
-                blocks.append({
-                    "kind": "set",
-                    "why": why,
-                    "rows": group,
-                    "count": len(group),
-                    # The oldest stamp stays put while the set grows, so the open/closed
-                    # state survives the ledger's ten-second refresh.
-                    "key": str(group[-1].get("stamp") or group[-1].get("clock") or ""),
-                    "start": group[-1].get("clock") or "",
-                    "end": group[0].get("clock") or "",
-                    "current": any(entry.get("current") for entry in group),
-                })
-                at = end
-                continue
-        blocks.append({"kind": "track", "row": row})
-        at += 1
-    return blocks
-
-
-templates.env.globals["history_blocks"] = history_blocks
-
-
-def request_rows(st, limit: int = 5) -> list[dict]:
-    rows = list(reversed(requests_mod.active(st)))[:limit]
-    for row in rows:
-        track = row.get("track") or {}
-        row["album_id"] = store.album_for(track.get("id", ""))
-        row["cover_tag"] = store.cover_tag(row["album_id"])
-    return rows
 
 
 def pool_preview(st) -> dict:
     """What the station's rules actually select, so the admin can see the result."""
     conn = store.conn()
-    rows = navidrome.rows_for_station(conn, st)
+    rows = rules.rows_for_station(conn, st)
     artists = {(r["album_artist"] or r["artist"] or "?") for r in rows}
     albums = {
         (r["album_artist"] or r["artist"] or "?") + " — " + (r["album"] or "?")
@@ -297,7 +232,6 @@ def station_context(st) -> dict:
         "now": now,
         "labels": config.CODEC_LABEL,
         "history": history_of(st, 15, now),
-        "requests": request_rows(st),
         "pool": pool_size(st),
     }
 
@@ -324,14 +258,11 @@ def pool_size(st) -> int:
 
 
 def coverage_context(conn) -> dict:
-    """Genre, analysis and loudness coverage in one payload for both surfaces."""
+    """Genre, feature and embedding coverage in one payload for both surfaces."""
     out = jobs.coverage(conn)
-    extra = analysis.coverage_for(conn)
+    extra = features.coverage_for(conn)
     if extra is not None:
         out["analysis"] = extra
-    levels = loudness.coverage(conn)
-    if levels is not None:
-        out["loudness"] = levels
     return out
 
 
@@ -370,10 +301,6 @@ def _move_state(old: str, new: str) -> list[str]:
         if src.exists() and not dst.exists():
             src.rename(dst)
             moved.append(f"{folder}/{new}{suffix}")
-    reqs = config.STATE_DIR / "history" / "requests" / f"{old}.jsonl"
-    if reqs.exists():
-        reqs.rename(config.STATE_DIR / "history" / "requests" / f"{new}.jsonl")
-        moved.append(f"history/requests/{new}.jsonl")
     return moved
 
 

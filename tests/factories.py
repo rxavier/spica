@@ -50,7 +50,6 @@ def configure_console(monkeypatch, tmp_path, stations, *, pool_counts=None,
     monkeypatch.setattr(config, "CONFIG_DIR", cfg)
     monkeypatch.setattr(config, "STATE_DIR", state)
     monkeypatch.setattr(config, "SESSION_SECRET_FILE", state / ".session-secret")
-    monkeypatch.setattr(config, "DJ_PERSONA_FILE", cfg / "dj-persona.md")
     if password is not None:
         monkeypatch.setattr(config, "ADMIN_PASSWORD", password)
     monkeypatch.setattr(genres, "alias_path", lambda: state / "genre-aliases.json")
@@ -58,9 +57,7 @@ def configure_console(monkeypatch, tmp_path, stations, *, pool_counts=None,
 
     monkeypatch.setattr(mixer, "close", lambda: None)
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
-    monkeypatch.setattr(mixer, "pending", lambda st: 0)
     monkeypatch.setattr(mixer, "pending_uris", lambda st: [])
-    monkeypatch.setattr(mixer, "set_queue", lambda st, uris: True)
     monkeypatch.setattr(mixer, "now_lines", lambda st: [])
     monkeypatch.setattr(
         pool, "write_pools",

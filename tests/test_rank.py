@@ -1,0 +1,357 @@
+"""The pick pipeline: E minus X, the context, the fallback and the two choices."""
+
+from __future__ import annotations
+
+import json
+import random
+
+import numpy as np
+import pytest
+
+from spica import config, features, mixer, navidrome, tags as tag_store
+from spica.picker import memory, rank
+from spica.picker.library import Library
+from tests.factories import insert_track
+
+D = 8
+
+
+class FakeRanker:
+    """Scores candidates by their row order: 0, 1, 2, ..."""
+
+    config = {"lowlevel_columns": []}
+
+    def score(self, context, candidates, chunk=8192):
+        return np.arange(len(candidates), dtype=np.float32)
+
+
+def _embeddings(track_ids):
+    rows = {track_id: i for i, track_id in enumerate(track_ids)}
+    vectors = np.stack([np.full(D, i, np.float16) for i in range(len(track_ids))])
+    return features.Embeddings(ids=tuple(track_ids), rows=rows, vectors=vectors)
+
+
+def _index(tmp_path, count=45, **overrides):
+    conn = navidrome.connect(tmp_path / "index.db")
+    for i in range(count):
+        fields = dict(
+            id=f"t{i:02d}", uri=f"http://navidrome/{i}", title=f"Track {i}",
+            artist=f"A{i:02d}", album_artist=f"A{i:02d}", album=f"Album {i}",
+            album_id=f"al{i:02d}", track_no=1, year=2000, genre="Rock",
+            duration=200, fetched_at=1000 - i,
+        )
+        fields.update(overrides.get(i, {}))
+        insert_track(conn, **fields)
+    return conn
+
+
+def _history(station, track_ids):
+    path = station.history_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        {"t": f"2026-01-01T00:{i:02d}:00Z", "id": track_id,
+         "title": f"Played {i}", "artist": f"Played {i}", "source": "dj"}
+        for i, track_id in enumerate(track_ids)
+    ]
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+
+
+@pytest.fixture()
+def lib(tmp_path, monkeypatch, station):
+    monkeypatch.setattr(config, "ANALYSIS", True)
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    conn = _index(tmp_path)
+    return Library(conn)
+
+
+def test_candidates_drop_the_last_forty_plays_on_air_and_queued(
+        lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: ["t44"])
+    _history(station, [f"t{i:02d}" for i in range(40)])
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    assert got == {f"t{i:02d}" for i in range(40, 44)}
+
+
+def test_the_artist_window_blocks_another_track_by_a_recent_artist(
+        lib, station, monkeypatch):
+    # t39 is the on-air track and by "Same"; t40..t44 are also "Same".
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    conn = lib.conn
+    with conn:
+        for i in range(40, 44):
+            conn.execute("UPDATE tracks SET album_artist = 'Same', artist = 'Same'"
+                         " WHERE id = ?", (f"t{i:02d}",))
+        conn.execute("UPDATE tracks SET album_artist = 'Same', artist = 'Same'"
+                     " WHERE id = 't39'")
+    _history(station, [f"t{i:02d}" for i in range(40)])
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    assert got == {"t44"}, got
+
+
+def test_the_album_of_the_track_that_just_finished_is_out(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    conn = lib.conn
+    with conn:
+        conn.execute("UPDATE tracks SET album_id = 'shared' WHERE id IN"
+                     " ('t39', 't40', 't41', 't42')")
+    _history(station, [f"t{i:02d}" for i in range(40)])
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    assert not {"t40", "t41", "t42"} & got
+
+
+def test_top_k_keeps_one_track_per_artist_and_album():
+    scores = np.array([5.0, 4.9, 4.8, 4.7, 4.6], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "x"},
+        {"artist": "A", "album_artist": "A", "album_id": "x"},
+        {"artist": "A", "album_artist": "A", "album_id": "y"},
+        {"artist": "B", "album_artist": "B", "album_id": "z"},
+        {"artist": "C", "album_artist": "C", "album_id": "z"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=3)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows)]
+    # A's best and B, then the third seat comes from the best leftover score
+    # (A's next album) because every other candidate repeats an artist or album.
+    assert got == [0, 1, 3]
+
+
+def test_the_diverse_pool_fills_back_up_when_players_run_out():
+    scores = np.array([5.0, 4.0, 3.0, 2.0], dtype=np.float32)
+    rows = [{"artist": "A", "album_artist": "A", "album_id": "x"}] * 4
+    wide = config.Station(id="x", name="X", pick_k=3)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows)]
+    assert got == [0, 1, 2]
+
+
+def test_a_tiny_station_relaxes_rather_than_going_empty(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _history(station, [f"t{i:02d}" for i in range(40)])
+    # Only the three most recent tracks exist, so the ladder has to open up.
+    with lib.conn:
+        lib.conn.execute("DELETE FROM tracks WHERE id NOT IN ('t37','t38','t39')")
+    got = rank.candidates(lib, station)
+    assert got, "a pick must never be empty while the station has tracks"
+
+
+def test_no_embeddings_is_a_guarded_random_draw(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    lib.caches.embeddings = lambda: None
+    lib.caches.ranker = lambda: FakeRanker()
+    _history(station, ["t09"])
+    pick = rank.pick_next(lib, station, rng=random.Random(0))
+    assert pick is not None and pick.strategy == "random"
+    assert pick.coverage == 0.0
+
+
+def test_low_coverage_falls_back_to_random(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    lib.caches.embeddings = lambda: _embeddings(["t00", "t09"])
+    lib.caches.ranker = lambda: FakeRanker()
+    _history(station, ["t09"])
+    pick = rank.pick_next(lib, station, rng=random.Random(0))
+    assert pick.strategy == "random-partial"
+    assert 0 < pick.coverage < config.ANALYSIS_COVERAGE_FLOOR
+
+
+def _ten(lib):
+    keep = tuple(f"t{i:02d}" for i in range(10))
+    with lib.conn:
+        lib.conn.execute(
+            f"DELETE FROM tracks WHERE id NOT IN ({', '.join('?' * len(keep))})", keep)
+
+
+def test_an_empty_context_is_random_even_with_full_coverage(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    pick = rank.pick_next(lib, station, rng=random.Random(0))
+    assert pick.strategy == "random"
+
+
+def test_argmax_takes_the_highest_score(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    _history(station, ["t09"])
+    station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
+    pick = rank.pick_next(lib, station, rng=random.Random(0))
+    assert pick.track.id == "t08"
+    assert pick.strategy == "argmax"
+    assert pick.coverage == 1.0
+
+
+def test_top_k_only_samples_the_best_k(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    _history(station, ["t09"])
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="topk", pick_k=3, pick_temperature=0.05)
+    rng = random.Random(1)
+    for _ in range(20):
+        pick = rank.pick_next(lib, station, rng=rng)
+        assert pick.track.id in {"t06", "t07", "t08"}
+
+
+def test_an_empty_library_returns_none(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "ANALYSIS", True)
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    conn = navidrome.connect(tmp_path / "index.db")
+    lib = Library(conn)
+    station = config.Station(id="empty", name="Empty")
+    assert rank.pick_next(lib, station) is None
+
+
+class RecordingRanker(FakeRanker):
+    def __init__(self):
+        self.context_lengths = []
+
+    def score(self, context, candidates, chunk=8192):
+        self.context_lengths.append(len(context))
+        return super().score(context, candidates, chunk)
+
+
+def test_the_simulation_appends_each_pick_to_the_context(lib, station, monkeypatch):
+    from tools import simulate
+
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    ranker = RecordingRanker()
+    lib.caches.ranker = lambda: ranker
+    station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
+
+    result = simulate.simulate(station, 9, seed=0, start=["t09"], lib=lib)
+
+    assert result["steps"] == 9
+    assert result["distinct_tracks"] == 9
+    assert ranker.context_lengths[:6] == [1, 2, 3, 4, 5, 6]
+    assert ranker.context_lengths[6:] == [6, 6, 6]
+    assert result["artist_min_gap"] is None, "nine unique artists never repeat"
+
+
+def test_a_queued_pick_enters_the_context(lib, station, monkeypatch):
+    _ten(lib)
+    ids = [f"t{i:02d}" for i in range(10)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    ranker = RecordingRanker()
+    lib.caches.ranker = lambda: ranker
+
+    rank.pick_next(lib, station, history=[{"id": "t09"}], queued=["t00"],
+                   rng=random.Random(0))
+
+    assert ranker.context_lengths == [2], "the aired track then the queued pick"
+
+
+def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    with lib.conn:
+        lib.conn.execute(
+            "UPDATE tracks SET artist = 'Repeat', album_artist = 'Repeat'"
+            " WHERE id IN ('t00', 't01', 't02', 't44')")
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="argmax", penalize_artist=True)
+
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+
+    # t44 has the highest raw score, but its artist appeared 40 picks ago.
+    assert pick.track.id == "t43", pick.track.id
+    assert pick.penalties == ("artist",)
+    assert pick.detail()["top"] and len(pick.detail()["top"]) <= 8
+
+
+def _tags(energy=0.5, valence=0.5, instrumental=0.0):
+    values = np.zeros(len(tag_store.TARGETS), dtype=np.float32)
+    values[tag_store.TARGET["energy"]] = energy
+    values[tag_store.TARGET["valence"]] = valence
+    values[tag_store.TARGET["instrumentalness"]] = instrumental
+    return values
+
+
+def test_instrumental_filter_drops_tagged_candidates(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    lib.caches.tags = lambda: {"t43": _tags(instrumental=0.1),
+                               "t44": _tags(instrumental=0.9)}
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="argmax", exclude_instrumental=True)
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+    assert pick.track.id == "t43", pick.track.id
+
+
+def test_transition_penalty_moves_away_from_a_big_jump(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    lib.caches.tags = lambda: {
+        "t37": _tags(0.5, 0.5), "t38": _tags(0.5, 0.5),
+        "t39": _tags(0.5, 0.5),
+        "t43": _tags(0.5, 0.5), "t44": _tags(1.0, 1.0),
+    }
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="argmax", penalize_transition=True)
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+    assert pick.track.id == "t43", pick.track.id
+    assert "transition" in pick.penalties
+
+
+def test_station_duration_bounds_filter_candidates(lib, station):
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET duration = 100 WHERE id = 't00'")
+        lib.conn.execute("UPDATE tracks SET duration = 900 WHERE id = 't01'")
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    assert {"t00", "t01"} <= got
+    bounded = config.Station(id=station.id, name=station.name,
+                             min_duration=150, max_duration=600)
+    got = {row["id"] for row in rank.candidates(lib, bounded)}
+    assert "t00" not in got and "t01" not in got
+    assert "t02" in got
+
+
+def test_the_context_skips_fallback_rotation_but_keeps_what_is_on_air(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    embeddings = _embeddings(ids)
+    history = [
+        {"id": "t00", "source": "dj"},
+        {"id": "t01", "source": "fallback_rotation"},
+        {"id": "t02", "source": "dj"},
+        {"id": "t03", "source": "fallback_rotation"},
+        {"id": "t04", "source": "fallback_rotation"},  # the track on air
+    ]
+
+    context = rank._context(lib, station, embeddings, history=history, queued=[])
+
+    assert [int(vector[0]) for vector in context] == [0, 2, 4], (
+        "the picker's two picks, then the rotation track that is playing now"
+    )
+
+    with_queued = rank._context(lib, station, embeddings, history=history,
+                                queued=["t05"])
+    assert [int(vector[0]) for vector in with_queued] == [0, 2, 4, 5]
+
+
+def test_a_simulated_history_has_no_sources_and_all_counts(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    context = rank._context(
+        lib, station, _embeddings(ids),
+        history=[{"id": track_id} for track_id in ids[:3]], queued=[])
+    assert [int(vector[0]) for vector in context] == [0, 1, 2]

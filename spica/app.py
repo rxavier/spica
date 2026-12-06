@@ -1,7 +1,7 @@
 """HTTP surface + the loop that feeds listened-to stations.
 
-One process: uvicorn serves /status and /request while a background task asks
-the picker for a next track only on stations that have a listener.
+One process: uvicorn serves /status while a background task asks the picker for
+a next track only on stations that have a listener.
 """
 
 from __future__ import annotations
@@ -13,17 +13,14 @@ import time
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Request
-from pydantic import BaseModel
 
 from . import air
 from . import bootstrap
-from . import config, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, web
+from . import config, features, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, subsonic, web
 from . import enrich as enrich_mod
 from . import genres as genre_lib
 from . import jobs
-from . import ledger
 from . import liqgen
-from . import requests as requests_mod
 from .queries import tracks as track_queries
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -49,22 +46,20 @@ async def loop() -> None:
                 # that keeps working when the mount is closed and the station plays on.
                 fresh = await asyncio.to_thread(mixer.now_lines, st)
                 if st.now_file.exists():
+                    if not queue.recent(st, 1):
+                        # A fresh station has one track on air and no ledger yet.
+                        # Seed it so the picker has a real context and the page is
+                        # not showing "no plays" under a playing song.
+                        current = await asyncio.to_thread(mixer.now_tail, st)
+                        if current:
+                            plays.record(st, current)
+                            fresh = [line for line in fresh if line != current]
                     for line in fresh:
                         plays.record(st, line)
                 else:
                     plays.observe(st, states.get(st.mount).title if states.get(st.mount) else "")
                 _close_if_silent(st, states)
                 if queue.queued(st):
-                    continue
-                # A request that could not be promoted into the mixer's own queue
-                # (control server down when it arrived) airs here instead; the
-                # normal path promotes it immediately and never reaches this.
-                due = queue.take_request(st)
-                if due is not None:
-                    displaced = queue.replace(st, due["uri"], due.get("label", ""))
-                    if displaced:  # nothing should be waiting, but never drop one
-                        await asyncio.to_thread(pool.rewind_to, st, displaced, log=log.info)
-                    log.info("[%s] aired the request: %s", st.id, due.get("label", ""))
                     continue
                 # No live mount among the station's streams means nobody can hear it,
                 # whatever presence says. Note this also pauses picking for a poll or
@@ -80,30 +75,34 @@ async def loop() -> None:
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n,
                                    "why": presence_now["reason"]}
                     continue
-                # Keep exactly one track waiting: the queue holds what is on air
-                # too, so 1 means "playing, nothing after it". Picking further
-                # ahead makes the reason describe a track that played minutes ago.
-                ahead = await asyncio.to_thread(mixer.pending, st)
-                if ahead is None:
+                # One queue read gives both the wait count and the picker's
+                # exclusions; asking twice was a second telnet round-trip per pick.
+                waiting = await asyncio.to_thread(mixer.pending_uris, st)
+                queued: list[str] = []
+                if waiting is None:
                     # No control connection: fall back to a cooldown so a broken
-                    # telnet can never stack picks again.
+                    # telnet can never stack picks again. Picking still works — the
+                    # queue is a file — we just cannot see what is already waiting.
                     if time.time() - LAST.get(st.id, {}).get("pushed", 0.0) < config.PICK_COOLDOWN:
                         continue
-                elif ahead >= config.KEEP_AHEAD:
-                    # One waiting means one waiting: `>=` keeps the loop from
-                    # stocking a second pick while the first is still queued.
-                    continue
+                else:
+                    if len(waiting) >= config.KEEP_AHEAD:
+                        # One waiting means one waiting: `>=` keeps the loop from
+                        # stocking a second pick while the first is still queued.
+                        continue
+                    queued = [track_id for uri in waiting
+                              if (track_id := subsonic.song_id(uri))]
                 p = await asyncio.to_thread(
-                    picker.pick_next, store.library(), st, None, ledger.recent_ids(st)
+                    picker.pick_next, store.library(), st, queued=queued
                 )
                 if p is None:
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n, "why": "pick failed — playlist continues"}
                     continue
                 aired = await asyncio.to_thread(air.air_pick, st, p, log=log.info)
                 if not aired.ok:
-                    # Someone else filled the slot while the picker was thinking — a
-                    # listener request, usually. Their track airs; this pick is
-                    # dropped rather than replacing it, and is not logged as played.
+                    # Someone else filled the slot while the picker was thinking.
+                    # Their track airs; this pick is dropped rather than replacing
+                    # it, and is not logged as played.
                     LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n, "why": aired.why}
                     log.info("[%s] dropped a pick: %s is already waiting", st.id, queue.queued(st))
                     continue
@@ -134,14 +133,6 @@ def _close_if_silent(st: config.Station, states: dict) -> None:
             QUIET_SINCE.pop(key, None)
 
 
-class RequestBody(BaseModel):
-    text: str
-    station: str | None = None
-    # How many tracks the request is remembered for. A vibe change is a
-    # direction for a set, not for one song.
-    songs: int | None = None
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bootstrap.ensure()
@@ -152,9 +143,7 @@ async def lifespan(app: FastAPI):
     icecast.start_refresher()
     # Outputs start closed, so this cannot disturb anyone: the pool simply
     # begins where the station left off instead of rewinding to line one.
-    pool.resume_after_last_played(
-        store.stations(), lambda st: (queue.recent(st, 1) or [{}])[-1], log=log.info
-    )
+    pool.resume_after_now_playing(store.conn(), store.stations(), log=log.info)
     task = asyncio.create_task(loop())
     yield
     task.cancel()
@@ -184,8 +173,7 @@ async def no_stale_assets(request, call_next):
 async def health() -> dict:
     return {
         "ok": True,
-        "llm": bool(config.llm_settings()["key"] and config.llm_settings()["base"]),
-        "model": config.llm_settings()["model"] or None,
+        "analysis": config.ANALYSIS,
         "stations": [st.id for st in store.stations()],
     }
 
@@ -240,58 +228,15 @@ async def status(request: Request) -> dict:
     return {"stations": out, "icecast": config.ICECAST_URL}
 
 
-async def pick_for(st: config.Station, text: str | None = None) -> picker.Pick | None:
-    """Ask the picker for one track on this station and hand it to the mixer."""
-    if not (config.llm_settings()["key"] and config.llm_settings()["base"]):
-        return None
-    p, _aired = await asyncio.to_thread(
-        picker.pick_and_air, st, text, displace=True, log=log.info
-    )
-    return p
-
-
-@app.post("/request")
-async def request_track(body: RequestBody) -> dict:
-    """Free text -> one track, pushed to the named station (default: first)."""
-    st = web.station_or_404(body.station or store.stations()[0].id)
-    if not (config.llm_settings()["key"] and config.llm_settings()["base"]):
-        raise HTTPException(503, "LLM not configured — cannot interpret a request")
-    # Recorded BEFORE the pick, so this pick already sees it as "0 songs ago"
-    # and the next few picks keep seeing it, counting down.
-    req = await asyncio.to_thread(requests_mod.record, st, body.text, body.songs or requests_mod.DEFAULT_SONGS)
-    p = await pick_for(st, body.text)
-    if p is None:
-        raise HTTPException(422, "no track matched that request")
-    return {
-        "station": st.id,
-        "track": p.track.as_line(),
-        "why": p.reason,
-        "request": {"text": req["text"], "songs": req["songs"]},
-    }
-
-
-@app.get("/requests/{station_id}")
-async def list_requests(station_id: str) -> dict:
-    """Requests still remembered on a station, with age and remaining songs."""
-    st = web.station_or_404(station_id)
-    return {"station": st.id, "requests": await asyncio.to_thread(requests_mod.active, st)}
-
-
-@app.delete("/requests/{station_id}")
-async def clear_requests(station_id: str) -> dict:
-    st = web.station_or_404(station_id)
-    await asyncio.to_thread(requests_mod.clear, st)
-    return {"ok": True, "station": st.id, "requests": []}
-
-
 @app.post("/pick/{station_id}")
 async def force_pick(station_id: str) -> dict:
     st = web.station_or_404(station_id)
-    p, _aired = await asyncio.to_thread(
-        picker.pick_and_air, st, None, displace=True, log=log.info
-    )
+    p = await asyncio.to_thread(picker.pick_next, store.library(), st)
     if p is None:
-        raise HTTPException(422, "pick failed (LLM off or no match)")
+        raise HTTPException(422, "pick failed (nothing playable)")
+    aired = await asyncio.to_thread(air.air_pick, st, p, displace=True, log=log.info)
+    if not aired.ok:
+        raise HTTPException(409, aired.why)
     return {"station": st.id, "track": p.track.as_line(), "why": p.reason}
 
 
@@ -305,9 +250,12 @@ async def rebuild() -> dict:
 
     def _run() -> dict:
         conn = store.conn()
-        n = navidrome.rebuild_index(conn, log=log.info)
-        counts = pool.write_pools(conn, store.stations(), log=log.info)
-        return {"tracks": n, "pools": counts}
+        indexed = navidrome.rebuild_index(conn, log=log.info)
+        safe = indexed.changed and not indexed.failed
+        pruned = features.prune_library(conn, log=log.info) if safe else 0
+        counts = pool.write_pools(conn, store.stations(), log=log.info) if safe else {}
+        return {"tracks": indexed.tracks, "pools": counts, "pruned": pruned,
+                "changed": indexed.changed, "failed": indexed.failed}
 
     return await asyncio.to_thread(_run)
 
@@ -355,12 +303,6 @@ async def enrich_ids(limit: int = 0) -> dict:
     return await asyncio.to_thread(_run)
 
 
-@app.get("/similar")
-async def similar(artist: str, limit: int = 8) -> dict:
-    res = await asyncio.to_thread(store.library().similar, artist, limit)
-    return {"artist": artist, **res}
-
-
 @app.get("/genres")
 async def genres() -> dict:
     """Canonical vocabulary, the raw labels behind it, and what's still unmapped."""
@@ -385,7 +327,7 @@ async def coverage() -> dict:
 
 @app.post("/jobs")
 async def create_job(body: dict) -> dict:
-    """Queue background work: {"kind": "genre_tags"}."""
+    """Queue background work: {"kind": "refresh"}."""
     kind = str(body.get("kind") or "")
     try:
         job_id = await asyncio.to_thread(jobs.create, store.library().conn, kind)
@@ -407,8 +349,8 @@ def main() -> None:
     # loopback is unreachable through docker's port mapping.
     uvicorn.run(
         app,
-        host=os.environ.get("HOST", "0.0.0.0"),
-        port=int(os.environ.get("PORT", "8030")),
+        host="0.0.0.0",
+        port=8030,
         log_level="info",
     )
 

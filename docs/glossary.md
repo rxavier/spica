@@ -1,18 +1,30 @@
 # Glossary
 
-Product copy keeps the radio voice; code uses the plain names below.
+Product copy keeps the radio voice; code uses the plain names below. Nothing here is a
+model-facing concept any more.
 
 | Product word | Code | What it is |
 |---|---|---|
-| artist shelf | `picker/artists.py` (`build`), `Pick.candidate_artists` | The artists a set may draw from when analysis is off. |
-| table | `picker/tracks.py` (`build`), `Pick.candidate_ids` | Records grouped by transition, when analysis is on. |
-| offer | candidate set (`Pick.candidate_ids`) | The artist or track candidates shown to the picker. |
-| brief | `Pick.prompt_context` | The assembled prompt payload the picker reads. |
-| reason | `Pick.reason` | The line printed under the track. |
-| theme | `Pick.set_rationale` | The one line describing what the whole set is. |
-| deep cut / known / mid | `popularity_tier`: `low` / `mid` / `high` | Standings within an artist's catalogue; `unknown` when there is no count. |
-| path | `Pick.strategy`: `artists` / `tracks` / `tracks-partial` | Which candidate builder produced the set. |
-| standby | fallback rotation | Airings from the pool while the picker was offline. |
-| crate / flip | `sample_albums` / `redraw_albums` | A random handful of albums; the tool is `redraw`. |
-| roster | `catalog_summary` | Labels and artists a station holds. |
+| picker | `spica/picker/rank.py` | One pick: eligible tracks minus the live guards, context, score, choose. |
+| candidate | `rank.candidates` | A station's tracks after its rules and the live exclusions. |
+| guards | `spica/picker/memory.py` | On air, queued, last 40 plays, last 12 record artists, last album. |
+| context | `rank._context` | The last six picker picks with an embedding, plus the rotation track on air, oldest first. |
+| top-k | `rank._draw` | Sample from the k best scores, thinned to one track per artist and album, with a temperature. |
+| argmax | `rank._draw` | Take the single best score. |
+| fallback | `rank.pick_next` | A uniform draw when there is no context or too little coverage. |
+| coverage | `features.coverage` | Share of playable tracks with features, and with embeddings. |
+| feature store | `spica/features.py`, `state/analysis.db` | The 443 low-level scalars, the year and the 256-d embedding. |
+| embedding | `spica/ranker.py` | The context-free 256-d track vector. |
+| ranker | `spica/ranker.py` | The published `rxavier/spica-ranker`, in numpy. |
+| rotation / pool | `spica/pool.py` | The shuffled fallback playlist, with artist and album spacing. |
+| standby | fallback rotation | Airings from the pool while the picker had nothing queued. |
+| pick | `spica/picker/schemas.py` | One chosen track and the strategy that chose it. |
 | shelf (genres) | rollup | The operator's grouping of fine genre labels for station selection. |
+| popularity | `spica/popularity.py`, `track_popularity` | ListenBrainz listen counts, ranked as a percentile inside the artist; a station's min/max band reads it. |
+| era bucket | `picker/penalties.py` | An equal-population decile of the station's known years, not a calendar decade. |
+| repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a genre, year bucket or artist's share of the last 40 picks. |
+| year unit | `spica/years.py` | One release (or lone recording) looked up once; `year_lookups` remembers hits and misses. |
+| year wait | `spica/years.py` | Analysis holds back only the tracks whose year unit is still pending; there is no global coverage gate. |
+| tag | `spica/tags.py`, `track_tags` | Spotify-style valence/energy/danceability/instrumentalness/etc. predicted from the low-level vector. |
+| instrumental filter | `Station.exclude_instrumental` | Hard drop of tracks with tagger instrumentalness ≥ 0.8. |
+| transition penalty | `Station.penalize_transition` | Soft score penalty on candidates whose energy/valence is far from the last aired track. |

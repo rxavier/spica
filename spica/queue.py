@@ -4,9 +4,8 @@ The mixer reads queue/<id>.txt on a one-second timer, pushes it into a Liquidsoa
 request.queue and removes the file. One file is one slot: the first writer wins and a
 second push is refused rather than overwriting a track the mixer has not taken yet.
 
-A listener request has its own ordered list and is promoted into the mixer's queue
-ahead of the waiting pick. That pick and the rest of its set are cleared, and the loop
-chooses a new set with the request in the prompt context.
+Picks and the fallback rotation both write the same slot; a track is in exactly one
+place, and the file disappearing means the mixer has it.
 """
 
 from __future__ import annotations
@@ -15,7 +14,7 @@ import json
 import time
 from pathlib import Path
 
-from . import config, mixer, plan, subsonic
+from . import config, subsonic
 from .atomic import atomic_write
 from .ledger import parse_stamp, picks_path, read_tail, utc_stamp
 
@@ -40,98 +39,6 @@ def push(station: config.Station, uri: str, label: str = "") -> bool:
         return False
     _write(station, uri, label)
     return True
-
-
-def due_file(station: config.Station) -> Path:
-    return station.queue_file.with_suffix(".request")
-
-
-def _request_lines(station: config.Station) -> list[dict]:
-    try:
-        raw = due_file(station).read_text(encoding="utf-8").splitlines()
-    except FileNotFoundError:
-        return []
-    out = []
-    for line in raw:
-        if not line.strip():
-            continue
-        try:
-            out.append(json.loads(line))
-        except json.JSONDecodeError:
-            continue
-    return out
-
-
-def _write_request_lines(station: config.Station, lines: list[dict]) -> None:
-    path = due_file(station)
-    if not lines:
-        path.unlink(missing_ok=True)
-        return
-    atomic_write(path, "".join(json.dumps(line) + "\n" for line in lines))
-
-
-def append_request(station: config.Station, uri: str, label: str = "") -> int:
-    """Queue a listener request behind any already waiting. Returns its position."""
-    lines = _request_lines(station) + [{"uri": uri, "label": (label or "").strip()}]
-    _write_request_lines(station, lines)
-    return len(lines)
-
-
-def take_request(station: config.Station) -> dict | None:
-    """Claim the oldest waiting request, for the slot, when the mixer is unreachable."""
-    lines = _request_lines(station)
-    if not lines:
-        return None
-    _write_request_lines(station, lines[1:])
-    return lines[0]
-
-
-def promote_requests(station: config.Station) -> int:
-    """Put the waiting requests ahead of the picker's pick, in the order they were asked.
-
-    The station keeps one track waiting so a changeover never falls back to the
-    pool. A request supersedes that track rather than queueing behind it: "play
-    something heavier" is about the mood the listener has just changed, and the pick
-    waiting there was chosen for the mood they changed from. It is dropped and the
-    loop chooses again within a tick, and the request is still in the prompt context.
-
-    Liquidsoap's queue can only push onto the end and remove by id, so this is a
-    rewrite — take everything out, push the requests, in order, and nothing else.
-    Returns how many requests are now waiting.
-    """
-    pending = mixer.pending_uris(station)
-    if pending is None:  # no control server: the loop's slot hand-over still works
-        return 0
-    # Compare by track id: a request URI now carries a per-track gain annotation,
-    # and Liquidsoap's initial_uri may or may not echo the prefix.
-    pending_ids = [subsonic.song_id(uri) for uri in pending]
-    # A request that has left the queue has aired; one that was never pushed is
-    # still owed, and stays for the next attempt.
-    lines = [
-        l for l in _request_lines(station)
-        if not l.get("sent") or subsonic.song_id(l["uri"]) in pending_ids
-    ]
-    if not lines:
-        _write_request_lines(station, [])
-        return 0
-    if not any(not l.get("sent") for l in lines):
-        # Nothing new since the last promotion. Leave the queue alone: it has a
-        # fresh pick of its own behind the requests, and rewriting would drop it.
-        _write_request_lines(station, lines)
-        return 0
-    want = [l["uri"] for l in lines]
-    if pending_ids != [subsonic.song_id(uri) for uri in want] and not mixer.set_queue(station, want):
-        _write_request_lines(station, lines)
-        return 0
-    # The picker's set was chosen for the mood the listener has just changed, and the
-    # queue no longer holds the track it was going to play next. Its remaining
-    # tracks go with it; the loop asks for a new set with the request in the prompt context,
-    # which is the point of the request.
-    plan.clear(station)
-    for line in lines:
-        line["sent"] = True
-    _write_request_lines(station, lines)
-    return len(lines)
 
 
 def replace(station: config.Station, uri: str, label: str = "") -> str:
@@ -199,9 +106,8 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
     """What the picker chose. Kept apart from history, which only records plays.
 
     The presence reading is logged with it: "why was the picker running at 3 a.m.?" is
-    a question that comes back, and the answer has to be in the record. `detail` is
-    what the picker itself saw — the prompt context, the tools it called, its reply —
-    so the admin can answer "why *that* track?" without reproducing it.
+    a question that comes back. `detail` carries the picker's strategy and coverage,
+    so the admin can see whether the ranker or the fallback chose it.
     """
     station.history_file.parent.mkdir(parents=True, exist_ok=True)
     entry: dict[str, object] = {
@@ -209,24 +115,20 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
         "title": title, "artist": artist, "reason": reason, "presence": presence,
     }
     if detail:
-        if detail.get("prompt_context"):
-            # The prompt context carries the candidates and the timeline; keep the
-            # whole thing the model read rather than cutting it mid-list.
-            entry["prompt_context"] = str(detail["prompt_context"])[:12000]
-        if detail.get("tools"):
-            entry["tools"] = list(detail["tools"])[:8]
-        if detail.get("candidate_artists"):
-            entry["candidate_artists"] = list(detail["candidate_artists"])[:16]
-        if detail.get("candidate_ids"):
-            # Every candidate id, played or not: the next few sets read this to leave
-            # a record alone for a while even when nobody wanted it.
-            entry["candidate_ids"] = [str(track_id) for track_id in detail["candidate_ids"]][:64]
         if detail.get("strategy"):
             entry["strategy"] = str(detail["strategy"])[:24]
         if detail.get("coverage") is not None:
             entry["coverage"] = detail["coverage"]
-        if detail.get("reply"):
-            entry["reply"] = str(detail["reply"])[:2000]
+        if detail.get("score") is not None:
+            entry["score"] = detail["score"]
+        if detail.get("ceiling") is not None:
+            entry["ceiling"] = detail["ceiling"]
+        if detail.get("candidates") is not None:
+            entry["candidates"] = detail["candidates"]
+        if detail.get("penalties"):
+            entry["penalties"] = list(detail["penalties"])[:12]
+        if detail.get("top"):
+            entry["top"] = list(detail["top"])[:64]
     path = picks_path(station)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")

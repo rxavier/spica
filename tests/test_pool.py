@@ -8,6 +8,7 @@ list, and the first placement is seeded with the artists and album that just air
 from __future__ import annotations
 
 from spica import config, navidrome, pool, queue, subsonic
+from spica.queries import features as feature_queries
 from tests.factories import insert_track, insert_tracks
 
 
@@ -77,10 +78,9 @@ def test_a_tiny_station_keeps_a_rotation_even_when_everything_is_recent(
     assert station.pool_file.read_text(encoding="utf-8").strip()
 
 
-def test_the_global_tables_are_read_once_for_all_stations(tmp_path, monkeypatch, station):
-    """The popularity table and loudness store do not depend on the station."""
-    from spica import loudness
-    from spica.queries import enrichment as enrich_queries
+def test_the_feature_store_is_read_once_for_all_stations(tmp_path, monkeypatch, station):
+    """Replay gain is global, not per station: one read for the whole pool write."""
+    from spica import features
 
     monkeypatch.setattr(config, "STATE_DIR", tmp_path)
     conn = navidrome.connect(tmp_path / "index.db")
@@ -90,22 +90,98 @@ def test_the_global_tables_are_read_once_for_all_stations(tmp_path, monkeypatch,
             [_track("a1", "Band A", "First", "al1"), _track("b1", "Band B", "Other", "al2")],
             columns=("id", "uri", "title", "artist", "album", "album_id"),
         )
+    features.connect(tmp_path / "analysis.db", create=True).close()
     other = config.Station(id="other", name="Other")
 
-    popularity_calls: list[int] = []
-    measured_calls: list[int] = []
-    real_popularity = enrich_queries.popularity
-    real_measured = loudness.all_measured
-    monkeypatch.setattr(
-        enrich_queries, "popularity",
-        lambda c: popularity_calls.append(1) or real_popularity(c),
-    )
-    monkeypatch.setattr(
-        loudness, "all_measured",
-        lambda: measured_calls.append(1) or real_measured(),
-    )
+    calls: list[int] = []
+    real = feature_queries.replay_gains
+    monkeypatch.setattr(feature_queries, "replay_gains",
+                        lambda c: calls.append(1) or real(c))
 
     pool.write_pools(conn, [station, other], log=lambda *args, **kwargs: None)
 
-    assert len(popularity_calls) == 1
-    assert len(measured_calls) == 1
+    assert len(calls) == 1
+
+
+def test_a_fresh_pool_starts_after_the_track_on_air(tmp_path, monkeypatch, station):
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_tracks(
+            conn,
+            [_track("a1", "Band A", "First", "al1"),
+             _track("b1", "Band B", "Other", "al2"),
+             _track("c1", "Band C", "Third", "al3")],
+            columns=("id", "uri", "title", "artist", "album", "album_id"),
+        )
+    monkeypatch.setattr(pool.mixer, "now_tail", lambda st: "Band B - title b1")
+
+    pool.write_pools(conn, [station], log=lambda *a, **k: None)
+    ids = [subsonic.song_id(line) for line in
+           station.pool_file.read_text(encoding="utf-8").splitlines()]
+
+    assert ids[0] != "b1", "the track on air is not the head a reload starts from"
+
+
+def test_a_pool_rewrite_does_not_replay_the_track_on_air(tmp_path, monkeypatch, station):
+    """The on-air track is the newest play, so the avoid window removes it."""
+    monkeypatch.setattr(config, "STATE_DIR", tmp_path)
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_tracks(
+            conn,
+            [_track("a1", "Band A", "First", "al1"),
+             _track("b1", "Band B", "Other", "al2"),
+             _track("c1", "Band C", "Third", "al3")],
+            columns=("id", "uri", "title", "artist", "album", "album_id"),
+        )
+    queue.record(station, "b1", "title b1", "Band B", "picker")
+    monkeypatch.setattr(pool.mixer, "now_tail", lambda st: "Band B - title b1")
+
+    pool.write_pools(conn, [station], log=lambda *a, **k: None)
+    ids = [subsonic.song_id(line) for line in
+           station.pool_file.read_text(encoding="utf-8").splitlines()]
+
+    assert "b1" not in ids, "the track on air is not in the pool a reload reads"
+
+
+def _reference_order(station, rows, salt, seed_artists=None, seed_album=""):
+    """The original linear scan, kept here as the behavioural reference."""
+    scored = sorted(rows, key=lambda row: pool._score(station, row, salt))
+    out = []
+    recent_artists = list(seed_artists or [])[-pool.ARTIST_WINDOW:]
+    recent_albums = [seed_album] if seed_album else []
+    remaining = list(scored)
+    while remaining:
+        for i, row in enumerate(remaining):
+            if row["album_id"] in recent_albums[-1:]:
+                continue
+            who = row["album_artist"] or row["artist"]
+            if who in recent_artists[-pool.ARTIST_WINDOW:]:
+                continue
+            out.append(row)
+            recent_artists.append(who)
+            recent_albums.append(row["album_id"])
+            remaining.pop(i)
+            break
+        else:
+            row = remaining.pop(0)
+            out.append(row)
+            recent_artists.append(row["album_artist"] or row["artist"])
+            recent_albums.append(row["album_id"])
+    return [row["id"] for row in out]
+
+
+def test_the_heap_order_matches_the_linear_reference(station):
+    rows = [
+        {"id": f"t{i}", "artist": f"A{i // 2}", "album_artist": f"A{i // 2}",
+         "album_id": f"al{i // 2}"}
+        for i in range(30)
+    ]
+    for salt in range(5):
+        assert [row["id"] for row in pool.order(station, rows, salt=salt)] == \
+            _reference_order(station, rows, salt)
+
+    seeded = [row["id"] for row in pool.order(
+        station, rows, salt=1, seed_artists=["A3", "A4"], seed_album="al7")]
+    assert seeded == _reference_order(station, rows, 1, ["A3", "A4"], "al7")

@@ -1,4 +1,4 @@
-"""Optional enrichment: MusicBrainz ids and "similar artist" data.
+"""Optional enrichment: MusicBrainz ids, genres and popularity.
 
 Names are the baseline — every library has them. IDs are a cache: each provider
 fills what it can, and anything it cannot answer stays unresolved without
@@ -6,11 +6,10 @@ breaking a pick. Providers, cheapest first:
 
   1. Navidrome's own artist records — one call per artist, no search, no guessing
   2. MusicBrainz web service  — album MBID -> release -> artist MBID (1 req/s)
-  3. ListenBrainz             — artist MBID -> similar artists (keyless)
-  4. Last.fm                  — artist NAME -> similar artists / tags (needs a key)
+  3. ListenBrainz             — recording MBID -> listen counts (keyless)
 
-Nothing here is required: with no network and no key, the picker falls back to
-search/filter over names.
+Nothing here is required: with no network, the picker falls back to search/filter
+over names.
 """
 
 from __future__ import annotations
@@ -27,11 +26,9 @@ from .queries import enrichment as enrich_queries
 
 MB = "https://musicbrainz.org/ws/2"
 LB = "https://labs.api.listenbrainz.org"
-# The labs endpoint requires an explicit algorithm profile; this is the default
-# session-based one (7,500 days of listens, 300 per artist).
-LB_ALGORITHM = (
-    "session_based_days_7500_session_300_contribution_5_threshold_10_limit_100_filter_True_skip_30"
-)
+# A name search is a guess; below this score it is probably somebody else's record.
+# The artist resolution and the year searches share the threshold.
+NAME_MATCH_SCORE = 85
 LF = "https://ws.audioscrobbler.com/2.0"
 
 _last_call: dict[str, float] = {}
@@ -108,79 +105,135 @@ def mb_release_artist(mbz_album_id: str) -> tuple[str | None, str | None]:
     return None, None
 
 
-def lb_similar_artists(artist_mbid: str, limit: int = 25) -> list[str]:
-    """ListenBrainz artist similarity — keyless, keyed on the MBID."""
-    if not artist_mbid:
-        return []
-    try:
-        rows = _get_json(
-            f"{LB}/similar-artists/json?artist_mbids={artist_mbid}&algorithm={LB_ALGORITHM}",
-            timeout=30.0,
-        )
-    except Exception:
-        return []
-    out: list[str] = []
-    if isinstance(rows, list):
-        for row in rows[: limit * 2]:
-            name = row.get("name") or row.get("artist_name")
-            if name and name not in out:
-                out.append(name)
-    return out[:limit]
+def mb_recording_year(mbz_recording_id: str) -> int | None:
+    """Earliest official release year for a recording.
 
-
-def lfm_similar_scored(name: str, limit: int = 100) -> list[tuple[str, float]]:
-    """Last.fm neighbours with their match, best first.
-
-    The match is what tells "sounds a lot like this" from "somebody once tagged them
-    together": a list of a hundred names always ends in noise, and a caller that only
-    wants the three nearest has to be able to cut it.
+    0 means MusicBrainz has no release date for it; None means the request failed,
+    which must not be cached as a miss. One request per recording, throttled like
+    the rest of MusicBrainz.
     """
-    key = config.provider_settings()["lastfm_key"]
-    if not key or not name:
-        return []
-    _throttle("lfm", 0.2)
-    q = urllib.parse.urlencode(
-        {"method": "artist.getsimilar", "artist": name, "limit": limit,
-         "api_key": key, "format": "json"}
-    )
+    if not mbz_recording_id:
+        return 0
+    _throttle("mb", 1.1)
+    url = f"{MB}/recording/{mbz_recording_id}?inc=releases&fmt=json"
     try:
-        d = _get_json(f"{LF}/?{q}")
-        out: list[tuple[str, float]] = []
-        for a in d.get("similarartists", {}).get("artist", []):
-            label = str(a.get("name") or "").strip()
-            if not label:
-                continue
-            try:
-                match = float(a.get("match") or 0.0)
-            except (TypeError, ValueError):
-                match = 0.0
-            out.append((label, match))
-        return out[:limit]
-    except Exception:
-        return []
+        data = _mb_get(url)
+    except Exception:  # noqa: BLE001 - a miss is cached as 0 and retried later
+        return None
+    years: list[tuple[int, str]] = []
+    for release in data.get("releases") or []:
+        date = str(release.get("date") or "")
+        if len(date) >= 4 and date[:4].isdigit():
+            years.append((int(date[:4]), str(release.get("status") or "")))
+    if not years:
+        return 0
+    official = [year for year, status in years if status == "Official"]
+    return min(official or [year for year, _ in years])
 
 
-def lfm_similar(name: str, limit: int = 25) -> list[str]:
-    """Last.fm similarity by NAME — the ID-free path, needs an API key."""
-    return [n for n, _ in lfm_similar_scored(name, limit)]
+def _date_year(value: object) -> int:
+    text = str(value or "")
+    return int(text[:4]) if len(text) >= 4 and text[:4].isdigit() else 0
 
 
+def _phrase(text: str) -> str:
+    """One Lucene phrase, with the quoting the search parser expects."""
+    return str(text or "").replace("\\", "\\\\").replace('"', '\\"')
 
-def lfm_tags(name: str) -> list[str]:
-    key = config.provider_settings()["lastfm_key"]
-    if not key or not name:
-        return []
-    _throttle("lfm", 0.2)
-    q = urllib.parse.urlencode(
-        {"method": "artist.gettoptags", "artist": name, "autocorrect": 1,
-         "api_key": key, "format": "json"}
-    )
+
+def mb_release_year(release_mbid: str) -> tuple[str, int] | None:
+    """(release-group id, first-release year) for a release.
+
+    The release's own date is the edition we happen to own; a deluxe reissue says
+    2011 for a 1997 record. The release group's first-release-date is the album's
+    original year, which is the year the model's training data used. None is a
+    failed request, ("", 0) a working request with no date.
+    """
+    if not release_mbid:
+        return "", 0
+    _throttle("mb", 1.1)
     try:
-        d = _get_json(f"{LF}/?{q}")
-        tags = d.get("toptags", {}).get("tag", [])
-        return [t["name"] for t in tags if int(t.get("count", 0)) > 0][:15]
-    except Exception:
+        data = _mb_get(f"{MB}/release/{release_mbid}?inc=release-groups&fmt=json")
+    except Exception:  # noqa: BLE001 - a failure is retried, never cached
+        return None
+    group = data.get("release-group") or {}
+    year = _date_year(group.get("first-release-date") or data.get("date"))
+    return str(group.get("id") or ""), year
+
+
+def mb_release_genres(release_mbid: str) -> list[dict] | None:
+    """(name, votes) genre labels for a release's group, or None when unreachable.
+
+    Artists with no genres often still have them on the release group, so this is
+    the fallback the genre job runs after the artist pass. The group's own genres
+    are preferred; tags are used when nobody filed genres. Both are MusicBrainz's
+    vocabulary, which is what the console already merges.
+    """
+    if not release_mbid:
         return []
+    _throttle("mb", 1.1)
+    try:
+        data = _mb_get(
+            f"{MB}/release/{release_mbid}?inc=release-groups+genres+tags&fmt=json")
+    except Exception:  # noqa: BLE001 - a failure is retried, never cached
+        return None
+    group = data.get("release-group") or {}
+    found = group.get("genres") or group.get("tags") or []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in found:
+        name = str(item.get("name") or "").strip()
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        out.append({"name": name, "votes": int(item.get("count") or 0)})
+    return out
+
+
+def mb_search_release_year(artist: str, album: str) -> tuple[str, int] | None:
+    """Find a release by artist and album name, then take its group year.
+
+    The name search is a guess, so only a strong hit (the artist resolution uses the
+    same threshold) is allowed to become a year. A weak field is left alone rather
+    than confidently wrong.
+    """
+    if not artist or not album:
+        return "", 0
+    _throttle("mb", 1.1)
+    query = urllib.parse.urlencode({
+        "query": f'release:"{_phrase(album)}" AND artist:"{_phrase(artist)}"',
+        "fmt": "json", "limit": 5,
+    })
+    try:
+        hits = _mb_get(f"{MB}/release?{query}").get("releases") or []
+    except Exception:  # noqa: BLE001
+        return None
+    for hit in hits:
+        if int(hit.get("score") or 0) >= NAME_MATCH_SCORE:
+            return mb_release_year(str(hit.get("id") or ""))
+    return "", 0
+
+
+def mb_search_recording_year(artist: str, title: str) -> tuple[str, int] | None:
+    """Find a recording by artist and title, then take its earliest release year."""
+    if not artist or not title:
+        return "", 0
+    _throttle("mb", 1.1)
+    query = urllib.parse.urlencode({
+        "query": f'recording:"{_phrase(title)}" AND artist:"{_phrase(artist)}"',
+        "fmt": "json", "limit": 5,
+    })
+    try:
+        hits = _mb_get(f"{MB}/recording?{query}").get("recordings") or []
+    except Exception:  # noqa: BLE001
+        return None
+    for hit in hits:
+        if int(hit.get("score") or 0) >= NAME_MATCH_SCORE:
+            mbid = str(hit.get("id") or "")
+            year = mb_recording_year(mbid)
+            return None if year is None else (mbid, year)
+    return "", 0
 
 
 # ------------------------------------------------------------------- store
@@ -199,72 +252,6 @@ def remember_mbid(conn: sqlite3.Connection, name: str, mbid: str, source: str) -
         enrich_queries.remember_mbid(conn, name, mbid, source, int(time.time()))
 
 
-def cached_similar(conn: sqlite3.Connection, name: str) -> list[str]:
-    return enrich_queries.cached_similar(conn, name)
-
-
-def remember_similar(conn: sqlite3.Connection, name: str, names: list[str], source: str) -> None:
-    now = int(time.time())
-    with conn:
-        enrich_queries.remember_similar(conn, name, names, source, now)
-
-
-def similar_artists(conn: sqlite3.Connection, name: str, limit: int = 25) -> tuple[list[str], str]:
-    """Cache -> ListenBrainz (by MBID) -> Last.fm (by name). Returns (names, source).
-
-    The MBID comes from the cache, which `/enrich` fills from Navidrome's own
-    artist records and, failing those, from a MusicBrainz release lookup.
-    """
-    hit = cached_similar(conn, name)
-    if hit:
-        return hit[:limit], "cache"
-
-    mbid = cached_mbid(conn, name)
-    if mbid:
-        names = lb_similar_artists(mbid, limit)
-        if names:
-            remember_similar(conn, name, names, "listenbrainz")
-            return names, "listenbrainz"
-
-    names = lfm_similar(name, limit)
-    if names:
-        remember_similar(conn, name, names, "lastfm")
-        return names, "lastfm"
-
-    return [], "none"
-
-
-def similarity_for(conn: sqlite3.Connection, name: str, limit: int = 100,
-                   refresh: bool = False) -> list[tuple[str, float]]:
-    """One artist's neighbours with their match, cached.
-
-    Last.fm is the only provider here that scores, so an artist whose only cached
-    answer came from ListenBrainz is asked again: a list of names cannot be cut at
-    "close enough", and the shortlist needs the cut.
-    """
-    if not name:
-        return []
-    cached = cached_scores(conn, name)
-    if cached and not refresh:
-        return cached[:limit]
-    pairs = lfm_similar_scored(name, limit)
-    if pairs:
-        remember_scores(conn, name, pairs)
-        return pairs[:limit]
-    return cached[:limit]
-
-
-def remember_scores(conn: sqlite3.Connection, name: str, pairs: list[tuple[str, float]],
-                    source: str = "lastfm") -> None:
-    now = int(time.time())
-    with conn:
-        enrich_queries.remember_scores(conn, name, pairs, source, now)
-
-
-def cached_scores(conn: sqlite3.Connection, name: str) -> list[tuple[str, float]]:
-    return enrich_queries.cached_scores(conn, name)
-
-
 def navidrome_artist_mbid(artist_id: str) -> str:
     """The artist's MusicBrainz id straight out of Navidrome, or "".
 
@@ -279,30 +266,6 @@ def navidrome_artist_mbid(artist_id: str) -> str:
     except Exception:
         return ""
 
-
-
-def lfm_track(artist: str, title: str) -> dict | None:
-    """Last.fm play counts for one track."""
-    key = config.provider_settings()["lastfm_key"]
-    if not key or not artist or not title:
-        return None
-    _throttle("lfm", 0.2)
-    params = {
-        "method": "track.getInfo",
-        "api_key": key,
-        "artist": artist,
-        "track": title,
-        "format": "json",
-        "autocorrect": 1,
-    }
-    try:
-        data = _get_json(f"{LF}/?{urllib.parse.urlencode(params)}", timeout=15)
-    except Exception:
-        return None
-    track = (data or {}).get("track") or {}
-    if not track.get("playcount"):
-        return None
-    return {"playcount": int(track["playcount"]), "users": int(track.get("listeners") or 0), "source": "lastfm"}
 
 
 def lb_popularity(mbids: list[str]) -> dict[str, dict]:
@@ -336,7 +299,7 @@ def _mb_get(url: str, attempts: int = 3) -> dict:
     call is otherwise fine a few seconds later."""
     return _http_json(
         url,
-        headers={"User-Agent": config.provider_settings()["mb_user_agent"]},
+        headers={"User-Agent": config.MB_USER_AGENT},
         timeout=25,
         attempts=attempts,
     )
@@ -417,7 +380,7 @@ def mb_artist_genres(artist: str, albums: list[str] | None = None, pause=1.1,
             hits = _mb_get(f"https://musicbrainz.org/ws/2/artist?{query}").get("artists") or []
         except Exception:
             return None
-        hits = [h for h in hits if int(h.get("score") or 0) >= 85][:5]
+        hits = [h for h in hits if int(h.get("score") or 0) >= NAME_MATCH_SCORE][:5]
         if not hits:
             return {"mbid": "", "name": artist, "genres": []}
         chosen = hits[0]
@@ -449,50 +412,3 @@ def mb_artist_genres(artist: str, albums: list[str] | None = None, pause=1.1,
 
 
 _VOCAB_FILE = "mb-genres.json"
-
-
-def mb_genre_vocabulary(force: bool = False, pause: float = 1.0) -> set[str]:
-    """MusicBrainz's own genre list — 2,200 names it considers genres.
-
-    This is the difference between a tag and a genre: `psychedelic rock` and `stoner
-    rock` are in it, `france`, `genius` and `cuatro puertorriqueno` are not. Cached for
-    a month because it changes slowly and costs twenty-three throttled calls.
-    """
-    from . import config, genres
-
-    path = config.STATE_DIR / _VOCAB_FILE
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if not force and time.time() - float(data.get("fetched_at") or 0) < 30 * 86400:
-            return set(data.get("genres") or [])
-    except (OSError, ValueError):
-        pass
-
-    names: list[str] = []
-    offset = 0
-    # No blanket except here: an outage must not look like an empty vocabulary, or
-    # the caller imports every mood, nationality and file-manager artefact Last.fm
-    # has for the artist.
-    while True:
-        page = _mb_get(
-            f"https://musicbrainz.org/ws/2/genre/all?fmt=json&limit=100&offset={offset}"
-        )
-        batch = page.get("genres") or []
-        if not batch:
-            break
-        names.extend(g["name"] for g in batch)
-        offset += len(batch)
-        if offset >= int(page.get("genre-count") or 0):
-            break
-        time.sleep(pause)
-    if not names:
-        raise RuntimeError("MusicBrainz returned an empty genre list")
-
-    folded = sorted({genres.fold(n) for n in names if n})
-    try:
-        path.write_text(
-            json.dumps({"fetched_at": int(time.time()), "genres": folded}), encoding="utf-8"
-        )
-    except OSError:
-        pass
-    return set(folded)

@@ -1,23 +1,10 @@
-<ul class="ledger">
-  {% for block in history_blocks(history) %}
-    {% if block.kind == "set" %}
-      <li class="set{% if block.current %} is-current{% endif %}">
-        <details class="set-details" data-set="{{ block.key }}" open>
-          <summary class="set-summary">
-            <span class="set-label">DJ set · {{ block.count }} tracks</span>
-            <span class="set-span">{{ block.start }}{% if block.end and block.end != block.start %}–{{ block.end }}{% endif %}</span>
-            <span class="set-preview">{{ block.why }}</span>
-          </summary>
-          <p class="set-reason">{{ block.why }}</p>
-          <ol class="set-tracks">
-            {% for h in block.rows %}{% include "_history_row.html" %}{% endfor %}
-          </ol>
-        </details>
-      </li>
-    {% else %}
-      {% with h = block.row %}{% include "_history_row.html" %}{% endwith %}
-    {% endif %}
-  {% else %}
-    <li class="muted">nothing played yet</li>
-  {% endfor %}
-</ul>
+{% if history %}
+  <ul class="ledger">
+    {% for h in history %}{% include "_history_row.html" %}{% endfor %}
+  </ul>
+{% else %}
+  <div class="ledger-empty">
+    <p class="track empty">No plays yet</p>
+    <p class="sub">The first track appears here once the station goes on air.</p>
+  </div>
+{% endif %}

@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from spica import app as application
-from spica import auth, config, genres, icecast, ledger, mixer, pool, queue, store
+from spica import auth, config, genres, icecast, jobs, ledger, mixer, pool, queue, store
 from tests.factories import configure_console, insert_track, insert_tracks
 
 PASSWORD = "let-me-in"
@@ -24,10 +24,9 @@ STATIONS = {
         {
             "id": "alt",
             "name": "Alternative",
-            "description": "Guitars and synths.",
             "include_genres": ["Rock"],
         },
-        {"id": "all", "name": "All of it", "description": ""},
+        {"id": "all", "name": "All of it"},
     ]
 }
 
@@ -100,8 +99,6 @@ def test_logging_out_closes_the_door(console):
         "/admin/queue",
         "/admin/library",
         "/admin/genres",
-        "/admin/settings",
-        "/admin/prompt",
         "/admin/stations",
         "/admin/stations/alt",
     ],
@@ -118,19 +115,11 @@ def test_the_coverage_endpoint_answers(console):
     client, _, _ = console
     response = client.get("/coverage")
     assert response.status_code == 200
-    assert {"genres", "popularity", "similarity"} <= set(response.json())
+    assert {"genres", "years", "popularity"} <= set(response.json())
 
 
-def test_an_empty_requests_fragment_is_empty_on_purpose(console):
-    """A fragment with nothing to say answers 200 and no body; htmx leaves it alone."""
-    client, _, _ = console
-    login(client)
-    response = client.get("/s/alt/requests")
-    assert response.status_code == 200
-    assert response.text.strip() == "", "htmx swaps an empty fragment, not a placeholder"
 
-
-def test_the_ledger_groups_a_dj_set_and_labels_rotation(console):
+def test_the_ledger_is_one_row_per_airing(console):
     client, _, state = console
     history = state / "history" / "alt.jsonl"
     history.parent.mkdir(parents=True, exist_ok=True)
@@ -138,18 +127,15 @@ def test_the_ledger_groups_a_dj_set_and_labels_rotation(console):
         {"t": "2026-11-24T18:00:00Z", "id": "c", "title": "Rotation", "artist": "C",
          "source": "fallback_rotation", "why": ""},
         {"t": "2026-11-24T18:05:00Z", "id": "a", "title": "One", "artist": "A",
-         "source": "dj", "why": "One line"},
-        {"t": "2026-11-24T18:10:00Z", "id": "b", "title": "Two", "artist": "B",
-         "source": "dj", "why": "One line"},
+         "source": "dj", "why": "the ranker"},
     ]
     history.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
     page = client.get("/s/alt").text
-    assert "DJ set · 2 tracks" in page
-    assert "One line" in page
     assert "Rotation" in page
-    assert "DJ pick" in page
-    assert "on air · DJ pick" in page
+    assert "One" in page
+    assert "Pick" in page
+    assert "DJ set" not in page
 
 
 def test_an_unknown_station_is_404_not_a_traceback(console):
@@ -161,23 +147,6 @@ def test_an_unknown_station_is_404_not_a_traceback(console):
 # --- what the writes write -----------------------------------------------------
 
 
-def test_the_prompt_is_saved_to_the_config(console):
-    client, cfg, _ = console
-    login(client)
-    response = client.post("/admin/prompt", data={"text": "You are the night shift."})
-    assert response.status_code == 200
-    assert "night shift" in (cfg / "dj-persona.md").read_text(encoding="utf-8")
-    assert "night shift" in client.get("/admin/prompt").text
-
-
-def test_the_prompt_can_be_put_back(console):
-    client, cfg, _ = console
-    login(client)
-    client.post("/admin/prompt", data={"text": "You are the night shift."})
-    client.post("/admin/prompt/reset")
-    persona = cfg / "dj-persona.md"
-    # Resetting deletes the override, so the built-in persona is what plays.
-    assert not persona.exists() or "night shift" not in persona.read_text(encoding="utf-8")
 
 
 def test_a_new_station_lands_in_stations_json(console):
@@ -185,7 +154,7 @@ def test_a_new_station_lands_in_stations_json(console):
     login(client)
     response = client.post(
         "/admin/new-station",
-        data={"name": "Late Shift", "description": "Quiet things.", "new_id": "late"},
+        data={"name": "Late Shift", "new_id": "late"},
         follow_redirects=False,
     )
     assert response.status_code == 303
@@ -207,13 +176,33 @@ def test_a_new_station_needs_an_id_it_can_use(console):
 def test_editing_a_station_keeps_the_rest_of_the_rack(console):
     client, cfg, _ = console
     login(client)
+    client.post("/admin/stations/alt", data={"name": "Alternative"})
+    stations = {item["id"]: item for item in saved_stations(cfg)}
+    assert "description" not in stations["alt"]
+    assert "all" in stations, "saving one station must not drop another"
+
+
+def test_editing_a_station_saves_repeat_penalties_and_durations(console):
+    client, cfg, _ = console
+    login(client)
     client.post(
         "/admin/stations/alt",
-        data={"name": "Alternative", "description": "Only the newer description."},
+        data={"name": "Alternative",
+              "penalize_artist": "on", "exclude_instrumental": "on",
+              "penalize_transition": "on", "min_duration": "120",
+              "max_duration": "600", "min_popularity": "20",
+              "max_popularity": "90"},
     )
     stations = {item["id"]: item for item in saved_stations(cfg)}
-    assert stations["alt"]["description"] == "Only the newer description."
-    assert "all" in stations, "saving one station must not drop another"
+    alt = stations["alt"]
+    assert alt["penalize_artist"] is True
+    assert alt["penalize_genre"] is False
+    assert alt["exclude_instrumental"] is True
+    assert alt["penalize_transition"] is True
+    assert alt["min_duration"] == 120
+    assert alt["max_duration"] == 600
+    assert alt["min_popularity"] == 20
+    assert alt["max_popularity"] == 90
 
 
 def test_deleting_a_station_removes_it_and_only_it(console):
@@ -224,17 +213,6 @@ def test_deleting_a_station_removes_it_and_only_it(console):
     assert "alt" not in ids
     assert "all" in ids
 
-
-def test_a_listener_request_is_recorded(console):
-    client, _, state = console
-    response = client.post(
-        "/s/alt/request", data={"text": "something for the rain"}, follow_redirects=False
-    )
-    assert response.status_code == 200
-    assert "Pedido registrado" in response.text
-    requests_file = state / "history" / "requests" / "alt.jsonl"
-    assert requests_file.exists(), "the request has to land in the station's request log"
-    assert "something for the rain" in requests_file.read_text(encoding="utf-8")
 
 
 def _write_pick(state, station_id, **entry):
@@ -254,105 +232,35 @@ def test_admin_lands_on_stations(console):
     assert response.headers["location"] == "/admin/stations"
 
 
-def test_the_queue_has_station_tabs_a_date_and_the_whole_brief(console):
+def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     client, _, state = console
     login(client)
-    brief = "start-of-the-brief\n" + ("x" * 2500) + "\nend-of-the-brief"
-    _write_pick(state, "alt", prompt_context=brief, strategy="tracks", coverage=1.0,
-                candidate_artists=["A", "B"], tools=[])
+    _write_pick(state, "alt", strategy="topk", penalties=["genre", "transition"],
+                top=[{"id": "t1", "artist": "Artist", "title": "Title",
+                      "score": 1.5}])
     page = client.get("/admin/queue?station=alt").text
     assert "?station=all" in page and "?station=alt" in page
     assert "2026-11-17" in page
-    assert "end-of-the-brief" in page
-    assert "Tracks" in page
-
-
-def test_a_long_brief_survives_the_pick_log(station):
-    queue.record_pick(station, "t1", "T", "A", "why",
-                      detail={"prompt_context": "x" * 3000 + "-END"})
-    assert ledger.recent_picks(station, 1)[-1]["prompt_context"].endswith("-END")
+    assert "selection: topk" in page
+    assert "1.500" in page
+    assert "What's next" in page
+    assert "penalties: genre, transition" in page
+    assert "was embedded" not in page
+    assert "candidates" not in page
 
 
 def test_the_library_names_each_job_and_the_current_offer(console):
     client, _, _ = console
     login(client)
     page = client.get("/admin/library").text
-    for phrase in ("How the DJ is picking", "What the DJ knows", "Fetch popularity",
-                   "Cache similar artists", "MusicBrainz", "Last.fm tags",
-                   "Audio analysis", "Measure loudness"):
+    for phrase in ("How the picker works", "What the picker knows", "Fetch MB",
+                   "Years", "Fetch years", "top rank scores",
+                   "max rank score", "Audio analysis", "Analyze"):
         assert phrase in page, phrase
+    assert "Navidrome reports" not in page
+    assert "Rebuild the library index" not in page
+    assert "Similarity" not in page
 
-
-def test_the_persona_page_shows_the_assembled_prompt(console):
-    client, _, _ = console
-    login(client)
-    page = client.get("/admin/prompt").text
-    assert "DJ Persona" in page
-    assert "What the DJ is actually told" in page
-    assert "Choose a set, not a single record" in page
-
-
-def test_provider_settings_are_saved_and_cleared(console):
-    client, cfg, _ = console
-    login(client)
-    client.post("/admin/settings/providers",
-                data={"lastfm_key": "lfm-123", "mb_user_agent": "ops@example.com"})
-    settings = config.provider_settings()
-    assert settings["lastfm_key"] == "lfm-123"
-    assert settings["mb_user_agent"] == "ops@example.com"
-    saved = json.loads((cfg / "providers.json").read_text(encoding="utf-8"))
-    assert saved["lastfm_key"] == "lfm-123"
-    assert "a key is saved" in client.get("/admin/settings").text
-
-    client.post("/admin/settings/providers",
-                data={"lastfm_key": "", "mb_user_agent": "", "clear_lastfm": "1"})
-    settings = config.provider_settings()
-    assert settings["lastfm_key"] == ""
-    assert settings["mb_user_agent"] == config.MB_USER_AGENT
-
-
-def test_enrich_reads_the_saved_lastfm_key(tmp_path, monkeypatch):
-    from spica import enrich
-
-    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
-    config.save_provider_settings("saved-key", "")
-    seen = {}
-
-    def fake_get(url, headers=None, timeout=20.0):
-        seen["url"] = url
-        return {"similarartists": {"artist": []}}
-
-    monkeypatch.setattr(enrich, "_get_json", fake_get)
-    monkeypatch.setattr(enrich, "_throttle", lambda *args, **kwargs: None)
-    enrich.lfm_similar_scored("Artist")
-    assert "api_key=saved-key" in seen["url"]
-
-
-def test_the_dj_mode_is_saved_and_cleared_plans(console):
-    client, _, state = console
-    login(client)
-    response = client.post("/admin/settings/dj", data={"mode": "artist"})
-    assert response.status_code == 200
-    assert config.dj_mode() == "artist"
-    assert "Artist-led" in client.get("/admin/settings").text
-
-    response = client.post("/admin/settings/dj", data={"mode": "nonsense"})
-    assert response.status_code == 400
-
-
-def test_the_path_instructions_are_editable(console):
-    client, cfg, _ = console
-    login(client)
-    response = client.post("/admin/prompt/path",
-                           data={"kind": "artists", "text": "Custom artist instruction."})
-    assert response.status_code == 200
-    assert "Custom artist instruction." in (cfg / "dj-artists.md").read_text(encoding="utf-8")
-    page = client.get("/admin/prompt").text
-    assert "Custom artist instruction." in page
-
-    client.post("/admin/prompt/path",
-                data={"kind": "artists", "text": "ignored", "reset": "1"})
-    assert not (cfg / "dj-artists.md").exists()
 
 
 def _seed_artists(conn, count):
@@ -415,37 +323,25 @@ def test_the_station_artist_list_groups_by_album_artist(console):
     assert "Guest Credit" not in form
 
 
-def test_provider_settings_are_parsed_once(tmp_path, monkeypatch):
-    """Enrichment asks for the key constantly; the JSON is read once, not once per call."""
-    import json as json_mod
-
-    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
-    (tmp_path / "providers.json").write_text(
-        json_mod.dumps({"lastfm_key": "k", "mb_user_agent": "ops@example.com"}),
-        encoding="utf-8",
-    )
-    monkeypatch.setattr(config, "_provider_cache", None)
-    parses: list[int] = []
-    real = json_mod.loads
-    monkeypatch.setattr(json_mod, "loads", lambda text: parses.append(1) or real(text))
-
-    assert config.provider_settings()["lastfm_key"] == "k"
-    assert config.provider_settings()["lastfm_key"] == "k"
-    assert len(parses) == 1
-
-
 def test_an_unauthenticated_write_is_401_not_a_login_page(console):
     client, _, _ = console
     response = client.post("/admin/jobs", data={"kind": "refresh"}, follow_redirects=False)
     assert response.status_code == 401
 
 
-def test_the_llm_probe_says_what_is_missing():
-    import asyncio
 
-    from spica.web.admin_settings import _llm_probe
 
-    result = asyncio.run(_llm_probe({"base": "", "key": "x", "model": "", "headers": {}}))
+def test_the_library_shows_years_without_pausing_analysis(console, monkeypatch):
+    client, _, _ = console
+    insert_track(
+        store.conn(), id="a", uri="http://navidrome/a.flac", title="A",
+        artist="Band", album="Record", album_id="al", album_artist="Band",
+        mbz_album="rel-1", duration=200, year=0,
+    )
+    monkeypatch.setattr(jobs, "_coverage_cache", None)
+    login(client)
 
-    assert result["ok"] is False
-    assert "No endpoint or key" in result["detail"]
+    library = client.get("/admin/library").text
+    assert "Fetch years" in library
+    assert "Automatic audio analysis is paused" not in library
+    assert "Automatic audio analysis is paused" not in client.get("/admin/stations").text

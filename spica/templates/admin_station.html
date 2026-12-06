@@ -9,124 +9,219 @@
 {% if request.query_params.get('saved') %}
   <p class="flash">{{ request.query_params.get('saved') }}</p>
 {% endif %}
+
+<div class="notice">
+  <div class="track">{{ preview.tracks }} tracks</div>
+  <div class="sub">{{ preview.artists }} artists · {{ preview.albums }} albums{% if preview.years[0] %} · {{ preview.years[0] }}–{{ preview.years[1] }}{% endif %} under the saved rules</div>
+</div>
+
 <form hx-post="/admin/stations/{{ item.id }}" hx-target="#save-result" hx-swap="innerHTML">
-  <div class="form-actions top">
+  <div class="merge-bar">
     <button class="primary" type="submit">Save and rebuild rotation</button>
-    <span class="hint">saves the rules and rebuilds this station&rsquo;s rotation</span>
+    <span class="sub">Changes apply to the next pick; the rotation is rebuilt when the rules change.</span>
   </div>
-  <div class="grid2">
-    <div class="field">
-      <label for="name">name — what listeners see</label>
-      <input type="text" id="name" name="name" value="{{ item.name }}" required>
-    </div>
-    <div class="field">
-      <label for="new_id">id — the url and the file names</label>
-      <input type="text" id="new_id" name="new_id" value="{{ item.id }}"
-             pattern="[a-z0-9-]+" title="lowercase letters, digits and dashes">
-      <p class="hint">Changing this moves the station’s rotation, history and queue with it.</p>
-    </div>
-  </div>
-  <div class="field">
-    <label for="description">brief for the DJ — this is where taste lives</label>
-    <textarea id="description" name="description">{{ item.description or "" }}</textarea>
-  </div>
-  <p class="hint">A track plays if it matches <strong>either</strong> list — a genre it carries
-    <em>or</em> an artist it is by. They do not have to agree: name an artist who is not in the
-    genres above and that artist still plays. Leave both empty for the whole library; the
-    exclusions below always win.</p>
-  <div class="grid2">
-    <div class="field">
-      <label>play these genres — any one of them is enough</label>
-      <div class="ms" data-multiselect data-empty="everything">
-        <details>
-          <summary><span class="ms-count"></span></summary>
-          <div class="ms-panel">
-            <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
-            {% for label, n in all_labels %}
-              <label><input type="checkbox" name="genres" value="{{ label }}"
-                            {% if label in item.include_genres %}checked{% endif %}>
-                {{ label }} <span class="sub">· {{ n }}</span></label>
-            {% endfor %}
-            <button class="link ms-clear" type="button">Clear</button>
-          </div>
-        </details>
+
+  <section class="panel">
+    <h2>Basics</h2>
+    <div class="grid2">
+      <div class="field">
+        <label for="name">name — what listeners see</label>
+        <input type="text" id="name" name="name" value="{{ item.name }}" required>
+      </div>
+      <div class="field">
+        <label for="new_id">id — the url and the file names</label>
+        <input type="text" id="new_id" name="new_id" value="{{ item.id }}"
+               pattern="[a-z0-9-]+" title="lowercase letters, digits and dashes">
+        <p class="hint">Changing this moves the station’s rotation, history and queue with it.</p>
       </div>
     </div>
-    <div class="field">
-      <label>never play these genres</label>
-      <div class="ms" data-multiselect data-empty="nothing excluded">
-        <details>
-          <summary><span class="ms-count"></span></summary>
-          <div class="ms-panel">
-            <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
-            {% for label, n in all_labels %}
-              <label><input type="checkbox" name="exclude_genres" value="{{ label }}"
-                            {% if label in item.exclude_genres %}checked{% endif %}>
-                {{ label }} <span class="sub">· {{ n }}</span></label>
-            {% endfor %}
-            <button class="link ms-clear" type="button">Clear</button>
+  </section>
+
+  <section class="panel">
+    <h2>What plays</h2>
+    <p class="hint">A track plays if it matches <strong>either</strong> a chosen genre
+      <em>or</em> a chosen artist. They do not have to agree: name an artist outside
+      the genres and that artist still plays. Leave both lists empty for the whole
+      library; the “never play” rules always win.</p>
+    <div class="grid2">
+      <div>
+        <h3>Play</h3>
+        <div class="field">
+          <label>these genres — any one is enough</label>
+          <div class="ms" data-multiselect data-empty="everything">
+            <details>
+              <summary><span class="ms-count"></span></summary>
+              <div class="ms-panel">
+                <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
+                {% for label, n in all_labels %}
+                  <label><input type="checkbox" name="genres" value="{{ label }}"
+                                {% if label in item.include_genres %}checked{% endif %}>
+                    {{ label }} <span class="sub">· {{ n }}</span></label>
+                {% endfor %}
+                <button class="link ms-clear" type="button">Clear</button>
+              </div>
+            </details>
           </div>
-        </details>
+        </div>
+        <div class="field">
+          <label>plus these artists — they play outside the genres too</label>
+          <div class="ms" data-multiselect data-empty="anyone">
+            <details>
+              <summary><span class="ms-count"></span></summary>
+              <div class="ms-panel">
+                <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
+                {% for artist in all_artists %}
+                  <label><input type="checkbox" name="include_artists" value="{{ artist }}"
+                                {% if artist in item.include_artists %}checked{% endif %}>
+                    {{ artist }}</label>
+                {% endfor %}
+                <button class="link ms-clear" type="button">Clear</button>
+              </div>
+            </details>
+          </div>
+        </div>
+      </div>
+      <div>
+        <h3>Never play</h3>
+        <div class="field">
+          <label>these genres</label>
+          <div class="ms" data-multiselect data-empty="nothing excluded">
+            <details>
+              <summary><span class="ms-count"></span></summary>
+              <div class="ms-panel">
+                <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
+                {% for label, n in all_labels %}
+                  <label><input type="checkbox" name="exclude_genres" value="{{ label }}"
+                                {% if label in item.exclude_genres %}checked{% endif %}>
+                    {{ label }} <span class="sub">· {{ n }}</span></label>
+                {% endfor %}
+                <button class="link ms-clear" type="button">Clear</button>
+              </div>
+            </details>
+          </div>
+        </div>
+        <div class="field">
+          <label>these artists</label>
+          <div class="ms" data-multiselect data-empty="nobody excluded">
+            <details>
+              <summary><span class="ms-count"></span></summary>
+              <div class="ms-panel">
+                <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
+                {% for artist in all_artists %}
+                  <label><input type="checkbox" name="exclude_artists" value="{{ artist }}"
+                                {% if artist in item.exclude_artists %}checked{% endif %}>
+                    {{ artist }}</label>
+                {% endfor %}
+                <button class="link ms-clear" type="button">Clear</button>
+              </div>
+            </details>
+          </div>
+        </div>
       </div>
     </div>
-    <div class="field">
-      <label>plus these artists — they play even outside the genres</label>
-      <div class="ms" data-multiselect data-empty="anyone">
-        <details>
-          <summary><span class="ms-count"></span></summary>
-          <div class="ms-panel">
-            <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
-            {% for artist in all_artists %}
-              <label><input type="checkbox" name="include_artists" value="{{ artist }}"
-                            {% if artist in item.include_artists %}checked{% endif %}>
-                {{ artist }}</label>
-            {% endfor %}
-            <button class="link ms-clear" type="button">Clear</button>
-          </div>
-        </details>
+  </section>
+
+  <section class="panel">
+    <h2>Era and length</h2>
+    <div class="grid4">
+      <div class="field">
+        <label for="year_from">year from</label>
+        <input type="text" id="year_from" name="year_from" value="{{ item.year_from or '' }}">
+      </div>
+      <div class="field">
+        <label for="year_to">year to</label>
+        <input type="text" id="year_to" name="year_to" value="{{ item.year_to or '' }}">
+      </div>
+      <div class="field">
+        <label for="min_duration">min duration (seconds)</label>
+        <input type="number" id="min_duration" name="min_duration" min="0" step="1"
+               value="{{ '' if item.min_duration is none else item.min_duration }}">
+      </div>
+      <div class="field">
+        <label for="max_duration">max duration (seconds)</label>
+        <input type="number" id="max_duration" name="max_duration" min="0" step="1"
+               value="{{ '' if item.max_duration is none else item.max_duration }}">
       </div>
     </div>
-    <div class="field">
-      <label>never play these artists</label>
-      <div class="ms" data-multiselect data-empty="nobody excluded">
-        <details>
-          <summary><span class="ms-count"></span></summary>
-          <div class="ms-panel">
-            <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
-            {% for artist in all_artists %}
-              <label><input type="checkbox" name="exclude_artists" value="{{ artist }}"
-                            {% if artist in item.exclude_artists %}checked{% endif %}>
-                {{ artist }}</label>
-            {% endfor %}
-            <button class="link ms-clear" type="button">Clear</button>
-          </div>
-        </details>
+    <p class="hint">Empty year or duration fields mean no bound. Tracks with an unknown duration are left alone.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Popularity</h2>
+    <div class="grid2">
+      <div class="field">
+        <label for="min_popularity">min popularity (%)</label>
+        <input type="number" id="min_popularity" name="min_popularity" min="0" max="100" step="1"
+               value="{{ '' if item.min_popularity is none else item.min_popularity }}">
+      </div>
+      <div class="field">
+        <label for="max_popularity">max popularity (%)</label>
+        <input type="number" id="max_popularity" name="max_popularity" min="0" max="100" step="1"
+               value="{{ '' if item.max_popularity is none else item.max_popularity }}">
       </div>
     </div>
-    <div class="field">
-      <label for="popularity">selection</label>
-      <select id="popularity" name="popularity">
-        <option value="deep" {% if item.popularity == 'deep' %}selected{% endif %}>album tracks, less known</option>
-        <option value="balanced" {% if item.popularity in (none, '', 'balanced') %}selected{% endif %}>balanced</option>
-        <option value="hits" {% if item.popularity == 'hits' %}selected{% endif %}>the familiar ones</option>
-      </select>
+    <p class="hint">A track's percentile inside its artist's own tracks: 0 is their least played,
+      100 their most. Empty means no bound. Artists with too few figures, a low ceiling or mostly
+      zero plays are left alone.</p>
+  </section>
+
+  <section class="panel">
+    <h2>How it picks</h2>
+    <div class="grid3">
+      <div class="field">
+        <label for="pick_mode">pick</label>
+        <select id="pick_mode" name="pick_mode">
+          <option value="topk" {% if item.pick_mode in (none, '', 'topk') %}selected{% endif %}>sample the top k</option>
+          <option value="argmax" {% if item.pick_mode == 'argmax' %}selected{% endif %}>always the best</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="pick_k">top k</label>
+        <input type="number" id="pick_k" name="pick_k" min="1" max="500" value="{{ item.pick_k or 32 }}">
+      </div>
+      <div class="field">
+        <label for="pick_temperature">sampling temperature</label>
+        <input type="number" id="pick_temperature" name="pick_temperature" min="0.05" max="5" step="0.05" value="{{ item.pick_temperature or 1.0 }}">
+      </div>
     </div>
-    <div class="field">
-      <label for="year_from">year from</label>
-      <input type="text" id="year_from" name="year_from" value="{{ item.year_from or '' }}">
+
+    <div class="grid2">
+      <div>
+        <h3>Repeat penalties</h3>
+        <div class="toggles">
+          <label class="toggle"><input type="checkbox" name="penalize_genre" value="on"
+                 {% if item.penalize_genre %}checked{% endif %}>
+            <span>genre</span><em>last 40</em></label>
+          <label class="toggle"><input type="checkbox" name="penalize_year" value="on"
+                 {% if item.penalize_year %}checked{% endif %}>
+            <span>year</span><em>last 40</em></label>
+          <label class="toggle"><input type="checkbox" name="penalize_artist" value="on"
+                 {% if item.penalize_artist %}checked{% endif %}>
+            <span>artist</span><em>last 40</em></label>
+        </div>
+        <p class="hint">Lowers the score of a candidate whose genre, year bucket or artist is common in the last 40 picks. Nothing is removed.</p>
+      </div>
+      <div>
+        <h3>Vibe</h3>
+        <div class="toggles">
+          <label class="toggle"><input type="checkbox" name="exclude_instrumental" value="on"
+                 {% if item.exclude_instrumental %}checked{% endif %}>
+            <span>no instrumentals</span><em>tag ≥ 0.8</em></label>
+          <label class="toggle"><input type="checkbox" name="penalize_transition" value="on"
+                 {% if item.penalize_transition %}checked{% endif %}>
+            <span>smooth transitions</span><em>energy / valence</em></label>
+        </div>
+        <p class="hint">The instrumental filter is hard; the transition penalty softly lowers candidates whose energy or valence is far from the last track.</p>
+      </div>
     </div>
-    <div class="field">
-      <label for="year_to">year to</label>
-      <input type="text" id="year_to" name="year_to" value="{{ item.year_to or '' }}">
-    </div>
-  </div>
-  <div class="field">
-    <label>streams — what this station publishes</label>
-    <p class="hint">Each one is its own encoder and its own mount, and costs a
-      core-percent or so <em>only while somebody is listening to that stream</em>.
-      The default is the first of these three that is on — MP3 whenever it is ticked —
-      so <code>/listen/{{ item.id }}</code> and the play button use that one. At least
-      one stays on.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Streams</h2>
+    <p class="hint">Each stream is its own encoder and mount, and costs a core-percent
+      or so <em>only while somebody is listening to it</em>. The first ticked stream
+      is the default for <code>/listen/{{ item.id }}</code> and the play button. At
+      least one stays on.</p>
     <div id="streams" class="toggles">
       {% for codec in codecs %}
         <label class="toggle">
@@ -138,12 +233,36 @@
       {% endfor %}
     </div>
     <p class="hint" id="streams-note" hidden>At least one stream has to stay on.</p>
-  </div>
+  </section>
 
   <div class="form-actions">
     <button class="primary" type="submit">Save and rebuild rotation</button>
   </div>
+  <div id="save-result"></div>
 </form>
+
+<form method="post" action="/admin/stations/{{ item.id }}/delete" class="deletebar"
+      onsubmit="return confirm('Delete the station “{{ item.name }}”? Its history stays on disk.')">
+  <span class="sub">Removing a station stops its stream and restarts the audio engine.</span>
+  <button class="danger" type="submit">Delete this station</button>
+</form>
+
+<h2>Artists in this station</h2>
+<div class="station-artists">
+  <input type="search" class="artist-search" name="q" placeholder="search artists in this station"
+         autocomplete="off" hx-get="/admin/stations/{{ item.id }}/artists"
+         hx-trigger="input changed delay:250ms, search"
+         hx-target="#station-artist-results" hx-swap="innerHTML">
+  <div class="artist-results station-artist-results results" id="station-artist-results">
+    {% with items=station_artists_page['items'], page=station_artists_page['page'], pages=station_artists_page['pages'], q='', station_id=item.id %}
+      {% include "_station_artists.html" %}
+    {% endwith %}
+  </div>
+</div>
+
+<p class="sub">The counts above describe the saved rules, not unsaved edits. The artist
+  list is every artist those rules can play.</p>
+
 <script>
 (function () {
   // The last ticked stream cannot be unticked: a station with no stream has
@@ -162,34 +281,6 @@
   });
 })();
 </script>
-
-<form method="post" action="/admin/stations/{{ item.id }}/delete" class="deletebar"
-      onsubmit="return confirm('Delete the station “{{ item.name }}”? Its history stays on disk.')">
-  <span class="sub">Removing a station stops its stream and restarts the audio engine.</span>
-  <button class="danger" type="submit">Delete this station</button>
-</form>
-<div id="save-result"></div>
-
-<h2>What this station plays now</h2>
-<div class="notice">
-  <div class="track">{{ preview.tracks }} tracks</div>
-  <div class="sub">{{ preview.artists }} artists · {{ preview.albums }} albums{% if preview.years[0] %} · {{ preview.years[0] }}–{{ preview.years[1] }}{% endif %}</div>
-</div>
-
-<h2>Artists</h2>
-<div class="station-artists">
-  <input type="search" class="artist-search" name="q" placeholder="search artists in this station"
-         autocomplete="off" hx-get="/admin/stations/{{ item.id }}/artists"
-         hx-trigger="input changed delay:250ms, search"
-         hx-target="#station-artist-results" hx-swap="innerHTML">
-  <div class="artist-results station-artist-results results" id="station-artist-results">
-    {% with items=station_artists_page['items'], page=station_artists_page['page'], pages=station_artists_page['pages'], q='', station_id=item.id %}
-      {% include "_station_artists.html" %}
-    {% endwith %}
-  </div>
-</div>
-
-<p class="sub">Counts describe the rules as saved, not unsaved edits. The artist list is every artist the saved rules can play.</p>
 
 <script src="/static/multiselect.js"></script>
 <script src="/static/station-artists.js"></script>

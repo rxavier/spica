@@ -1,6 +1,6 @@
 [project]
 name = "spica"
-version = "0.15.7"
+version = "0.16.0"
 description = "Spica: multi-station internet radio from a local library"
 requires-python = ">=3.14"
 dependencies = [
@@ -13,15 +13,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# The picker's half: it reads vectors and features, nothing else.
+# The picker scores embeddings; the analyzer runs the same numpy forward pass and the
+# tagger. numpy is the only optional dependency either half has.
 vectors = ["numpy>=1.26"]
-# The analyser's half (SPICA_ANALYSIS=1): the DSP and the ONNX sessions. dev1438 is
-# the build with a 3.14 wheel; its DSP output matches dev1389 on the library.
-analysis = [
-    "numpy>=1.26",
-    "onnxruntime>=1.20",
-    "essentia==2.1b6.dev1438",
-]
 
 [dependency-groups]
 # Tests only: no test may reach the network, a model, or a real station. numpy is

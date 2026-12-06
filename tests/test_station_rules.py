@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import pytest
 
-from spica import config, navidrome
+from spica import config, navidrome, rules
 from tests.factories import insert_tracks
 
 
@@ -61,7 +61,7 @@ def db(station, tmp_path):
 
 
 def ids(conn, station) -> set[str]:
-    return {row["id"] for row in navidrome.rows_for_station(conn, station)}
+    return {row["id"] for row in rules.rows_for_station(conn, station)}
 
 
 def test_a_named_artist_beats_the_genre_veto(db):

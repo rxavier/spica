@@ -1,1 +1,1 @@
-"""Radio: lean multi-station streaming with an LLM music director."""
+"""Radio: lean multi-station streaming with a local ranker."""

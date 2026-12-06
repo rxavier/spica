@@ -23,6 +23,5 @@
       {%- if now.queued %} · next up {{ now.queued }}{% endif %}
       {%- if not (now.song or now.title) %} · press play to tune in{% endif %}
     </div>
-    {% if now.why %}<p class="why">“{{ now.why }}”</p>{% endif %}
   </div>
 </section>

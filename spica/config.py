@@ -27,131 +27,89 @@ ICECAST_OUTPUT_PORT = int(os.environ.get("ICECAST_OUTPUT_PORT", "8000"))
 # without it the streams simply can't advertise a homepage in their icy-url header.
 PUBLIC_URL = os.environ.get("SPICA_PUBLIC_URL", "").rstrip("/")
 
-# Optional enrichment providers (see radio/enrich.py). Both are optional: with
-# neither, the picker works from names, genre and year alone.
 # MusicBrainz asks callers to identify themselves; the project's own name and URL are
 # an honest default, and an operator can point it at their address instead.
 MB_USER_AGENT = os.environ.get(
     "MB_USER_AGENT", "Spica/1.0 ( https://github.com/rxavier/spica )"
 )
-LASTFM_KEY = os.environ.get("LASTFM_KEY", "")
 
-# --- optional audio analysis ----------------------------------------------
-# Off by default. Turning it on needs the `analysis` extra in the image and this
-# flag set for the worker; nothing else changes for an installation that leaves it
-# alone — no models downloaded, no jobs queued, no fields added to tool rows.
-ANALYSIS = os.environ.get("SPICA_ANALYSIS", "").strip().lower() in ("1", "true", "yes", "on")
-ANALYSIS_MODELS_DIR = STATE_DIR / "models"
-# "degara" is the fast tempo tracker; "multifeature" is more accurate and ~3x the
-# CPU. Either is stored with its confidence — tempo is a hint, never a rule.
-ANALYSIS_TEMPO = os.environ.get("SPICA_ANALYSIS_TEMPO", "degara")
-# Tracks per job slice: enough to make progress, few enough that popularity and
-# MusicBrainz jobs are not starved behind a multi-hour backfill.
-ANALYSIS_SLICE = int(os.environ.get("SPICA_ANALYSIS_SLICE", "200"))
-# Processes for one analysis job. Each carries its own ONNX sessions (~500 MB at the
-# default batch); raise the worker's mem_limit to match, or leave it at two.
+# --- audio analysis -------------------------------------------------------
+# On by default. Without it the picker is a guarded random draw; with it, the
+# worker extracts AcousticBrainz features and the picker scores them. The models
+# are fetched into state/models on first use, never baked into the image.
+ANALYSIS = os.environ.get("SPICA_ANALYSIS", "1").strip().lower() not in ("0", "false", "no", "off")
+MODELS_DIR = STATE_DIR / "models"
+EXTRACTOR_DIR = MODELS_DIR / "extractor"
+# A worker image built from this tree carries a source-built extractor here
+# (x86_64 only). If it is absent, or SPICA_EXTRACTOR points elsewhere, the
+# worker falls back to fetching AcousticBrainz's published binary.
+BUNDLED_EXTRACTOR = Path("/opt/spica-extractor/streaming_extractor_music")
+EXTRACTOR_BINARY = os.environ.get("SPICA_EXTRACTOR", "").strip()
+RANKER_DIR = MODELS_DIR / "ranker"
+TAGGER_DIR = MODELS_DIR / "tagger"
+# One backfill slice size for every kind: enough to make progress, few enough
+# that the other jobs are not starved behind a multi-hour pass. The three sizes
+# are tuned together, so this is a constant, not three knobs.
+BACKFILL_SLICE = 200
+ANALYSIS_SLICE = YEARS_SLICE = MB_SLICE = BACKFILL_SLICE
+# Processes for one analysis job. Each loads the ranker (~7 MB); the extractor
+# itself is one short-lived process per track.
 ANALYSIS_WORKERS = int(os.environ.get("SPICA_ANALYSIS_WORKERS", "0")) or min(2, os.cpu_count() or 1)
-# Patches per ONNX forward pass. One patch is 128 mel frames (~2 s of audio at a ~1 s
-# stride), so 32 means a few dozen at a time; 256 (a whole track) is the same speed
-# and peaks at ~1.7 GB instead of ~0.5 GB, because the activation tensors scale with it.
-ANALYSIS_BATCH = int(os.environ.get("SPICA_ANALYSIS_BATCH", "32"))
-# ONNX threads per analysis process. The network is the only part that scales with
-# threads; tempo and key are single-threaded, so two is the useful default.
-ANALYSIS_THREADS = int(os.environ.get("SPICA_ANALYSIS_THREADS", "2"))
-# Analyse at most this many seconds of each track. The models average 2 s patches
-# over the track, and four minutes is representative; 0 analyses the whole file.
-ANALYSIS_MAX_SECONDS = int(os.environ.get("SPICA_ANALYSIS_MAX_SECONDS", "240"))
-# Extra DSP that nothing in the picker reads (EBU R128 loudness, classic
-# danceability, dynamic complexity). Together they cost a quarter of the pass, so
-# they are opt-in; the models' own energy/mood heads are what the picker uses.
-ANALYSIS_DEEP = os.environ.get("SPICA_ANALYSIS_DEEP", "").strip().lower() in ("1", "true", "yes", "on")
-# Read the original file by default. On a host where Navidrome runs next to the
-# analyser, transcoding to 96k MP3 moves the work onto Navidrome's ffmpeg and starves
-# the analysis: same cores, a serialised download, and a 10x slower backfill. A
-# transcode is there for links where bandwidth matters more than CPU.
-ANALYSIS_TRANSCODE = os.environ.get("SPICA_ANALYSIS_TRANSCODE", "").strip().lower() in ("1", "true", "yes", "on")
-ANALYSIS_BITRATE = int(os.environ.get("SPICA_ANALYSIS_BITRATE", "96"))
+# How much of a station must have an embedding before the ranker is trusted with
+# it. Below this the station draws uniformly from its guards, so a half-analysed
+# library is honestly random instead of half-model. A product decision, not a knob.
+ANALYSIS_COVERAGE_FLOOR = 0.5
+# Candidates scored per batch; bounds the intermediate arrays at any library size.
+RANKER_CHUNK = 8192
 
-# --- per-track loudness ---------------------------------------------------
-# A library is a pile of masters at different levels, and a radio that plays them
-# as they are jumps from quiet to loud every third record. Each track's ReplayGain
-# tag (read from Navidrome) becomes one static gain, applied before the crossfade.
-# This is normalisation, not the loudness-as-intensity measure the README rejects;
-# nothing here is read by the picker. On by default, and a no-op on a library whose
-# files carry no ReplayGain tags.
+# --- gain -----------------------------------------------------------------
+# One static gain per track, taken from the extractor's replay gain. There is no
+# measurement job and no store: the analysis pass already computed it, and
+# nothing reads loudness as an intensity measure.
 LOUDNESS = os.environ.get("SPICA_LOUDNESS", "1").strip().lower() not in ("0", "false", "no", "off")
-# Where every record should sit. -14 LUFS is the streaming convention; the
-# ReplayGain reference itself is -18, so a tagged track is lifted 4 dB from its tag.
 LOUDNESS_TARGET_LUFS = float(os.environ.get("SPICA_LOUDNESS_TARGET", "-14"))
-# Gain is cut as far as the target asks (up to this), but lifted no further than
-# this, and never above the peak ceiling. A boost with no known peak is held at 0.
-LOUDNESS_MAX_BOOST_DB = float(os.environ.get("SPICA_LOUDNESS_MAX_BOOST", "6"))
-LOUDNESS_MAX_CUT_DB = float(os.environ.get("SPICA_LOUDNESS_MAX_CUT", "12"))
-LOUDNESS_PEAK_CEILING_DBFS = float(os.environ.get("SPICA_LOUDNESS_PEAK_CEILING", "-1"))
-# Where a file has no tag, measure it once with the worker's ffmpeg. One-time and
-# incremental, and a no-op once the store is full; can be switched off without
-# disabling the tagged gain.
-LOUDNESS_MEASURE = os.environ.get("SPICA_LOUDNESS_MEASURE", "1").strip().lower() not in ("0", "false", "no", "off")
-# Tracks measured per job slice, so popularity and the rest interleave with the
-# backfill. One ffmpeg per worker, one thread each.
-LOUDNESS_SLICE = int(os.environ.get("SPICA_LOUDNESS_SLICE", "200"))
-LOUDNESS_WORKERS = int(os.environ.get("SPICA_LOUDNESS_WORKERS", "0")) or min(2, os.cpu_count() or 1)
-LOUDNESS_TIMEOUT = int(os.environ.get("SPICA_LOUDNESS_TIMEOUT", "300"))
+# The extractor reports a gain, not a peak, so a lift is capped conservatively.
+# These are safety margins, not a taste: leave them alone.
+LOUDNESS_MAX_BOOST_DB = 6.0
+LOUDNESS_MAX_CUT_DB = 12.0
+
 
 # --- web UI ---------------------------------------------------------------
 # Admin side is one password; listener side is public by design.
 ADMIN_PASSWORD = os.environ.get("SPICA_ADMIN_PASSWORD", "")
+# Times are stored and rendered as UTC; the browser localises the `data-t` stamps.
 SESSION_SECRET_FILE = STATE_DIR / ".session-secret"
-# Global persona rules, editable from the admin UI, injected into every pick.
-DJ_PERSONA_FILE = CONFIG_DIR / "dj-persona.md"
-# The two path instructions are editable too; the JSON contract and the legality
-# checks stay in the code.
-DJ_MODES = ("off", "artist", "track")
-DJ_MODE_LABELS = {"off": "Off", "artist": "Artist-led", "track": "Track-led"}
-DJ_MODE_DEFAULT = "track"
+SESSION_HOURS = 12
 # Liquidsoap's control server, for restarting the mixer after a station change.
 LIQ_TELNET = os.environ.get("LIQ_TELNET", "mixer:1234")
-SESSION_HOURS = 12
-
-LLM_BASE = os.environ.get("LLM_BASE", "").rstrip("/")
-LLM_KEY = os.environ.get("LLM_KEY", "")
-LLM_MODEL = os.environ.get("LLM_MODEL", "")
-LLM_HEADERS = {}
-for _pair in filter(None, (p.strip() for p in os.environ.get("LLM_HEADERS", "").split(","))):
-    if "=" in _pair:
-        _k, _v = _pair.split("=", 1)
-        LLM_HEADERS[_k.strip()] = _v.strip()
-
-# How far ahead the picker keeps each listened-to station.
-# Poll interval for the loop, seconds.
-POLL_S = int(os.environ.get("POLL_S", "20"))
+# Loop timings. These are tuned together with the picker's queue math; changing one
+# without the others is how a station stacks picks or runs hours ahead. Constants.
+POLL_S = 20
 # Only used when Liquidsoap's control server is unreachable: without it the loop
 # would pick a track every POLL_S and the picker would run hours ahead.
-PICK_COOLDOWN = int(os.environ.get("PICK_COOLDOWN", "240"))
-# Requests left waiting while one plays. Liquidsoap lists only what is waiting, so
-# 1 means "always have the next track ready": the request then has a whole track to
-# be fetched and decoded before it is needed, instead of arriving at the last
-# second and losing the boundary to the pool.
-KEEP_AHEAD = int(os.environ.get("KEEP_AHEAD", "1"))
+PICK_COOLDOWN = 240
+# Tracks kept waiting in the mixer. Liquidsoap lists only what is waiting, so 1
+# means "always have the next track ready": it then has a whole track to be fetched
+# and decoded before it is needed, instead of arriving at the last second and losing
+# the boundary to the pool.
+KEEP_AHEAD = 1
 # Nothing encodes until someone tunes in; a station that goes quiet is closed
 # after this many seconds, so tuning back in within the window costs no wait.
-IDLE_STOP_S = int(os.environ.get("IDLE_STOP_S", "90"))
-# How often the worker compares the index with Navidrome's own count.
-REFRESH_CHECK_S = int(os.environ.get("REFRESH_CHECK_S", "900"))
+IDLE_STOP_S = 90
+# How often the worker compares the index with Navidrome's own scan mark.
+REFRESH_CHECK_S = 900
 # How often the Icecast status page is read into the snapshot everything shares.
 # One read costs ~200 ms of wall clock, so this is the only place it happens; the
 # page poll, /status and the picker all read the snapshot instead.
-ICECAST_POLL_S = float(os.environ.get("ICECAST_POLL_S", "2"))
-# Shortest track a station will play. An album's silent gaps, a four-second interlude
-# and a hidden "silence" file are all tracks to the index, and the rotation aired one
-# of them fifty-two times: they are not music, so they are not eligible anywhere —
-# pool, candidates, tools. Zero turns the rule off.
-MIN_TRACK_S = int(os.environ.get("SPICA_MIN_TRACK", "30"))
-# How long a MusicBrainz genre miss stands before the artist is asked about again. A miss
-# is cached as an empty answer, because leaving no trace is what made the follow-up queue
-# a forty-artist job on every refresh indefinitely. Long enough to stop the loop, short
-# enough that an artist edited upstream comes back.
-MB_GENRES_TTL_S = int(float(os.environ.get("SPICA_MB_GENRES_DAYS", "30")) * 86400)
+ICECAST_POLL_S = 2.0
+# Shortest track a station will play. Silent gaps and interludes are tracks to the
+# index but not music, so they are not eligible anywhere. Stations can add their own
+# `min_duration`; this is the global floor.
+MIN_TRACK_S = 30
+# How long a MusicBrainz answer (including a miss) stands before it is asked again.
+# One TTL for genres and years: both are upstream facts that change on the same scale.
+MB_CACHE_TTL_S = 30 * 86400
+MB_GENRES_TTL_S = MB_YEARS_TTL_S = MB_CACHE_TTL_S
 
 
 # Three streams, one per codec, each at a bitrate that suits it. No knobs: the
@@ -178,17 +136,58 @@ class Station:
     exclude_artists: tuple[str, ...] = ()
     year_from: int | None = None
     year_to: int | None = None
-    # How the rotation leans: "deep" for album tracks, "hits" for what people know,
-    # "balanced" for neither. It only weights the seeded order.
-    popularity: str = "balanced"
-    description: str = ""
-    # Which streams the station publishes, as codec names. Empty means mp3 only,
-    # which is what every station did before this was configurable.
+    # Station-level duration bounds, in seconds. None means no bound; an unknown
+    # duration (0) is left alone, like the other no-data rules.
+    min_duration: int | None = None
+    max_duration: int | None = None
+    # Relative popularity band, as percentiles inside the artist's own tracks
+    # (0 = least played, 100 = most). None means no bound. Artists with too little
+    # data are ignored by the filter rather than starved.
+    min_popularity: int | None = None
+    max_popularity: int | None = None
+    # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
+    # How the ranker turns scores into a pick: "topk" samples from the k best,
+    # "argmax" takes the single best (deterministic). Temperature is the softmax
+    # temperature before sampling.
+    pick_mode: str = "topk"
+    pick_k: int = 32
+    pick_temperature: float = 1.0
+    # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
+    # whose genre, year bucket or artist is common in the last REPEAT_WINDOW
+    # picks. They never remove a candidate.
+    penalize_genre: bool = False
+    penalize_year: bool = False
+    penalize_artist: bool = False
+    # Hard filter: drop candidates whose tagger instrumentalness clears 0.8.
+    exclude_instrumental: bool = False
+    # Soft penalty: prefer a candidate whose energy/valence is near the last aired track.
+    penalize_transition: bool = False
 
-    @property
-    def deep_bias(self) -> float:
-        return {"deep": 1.0, "balanced": 0.0, "hits": -1.0}.get(self.popularity, 0.0)
+    def __post_init__(self) -> None:
+        if self.pick_mode not in ("topk", "argmax"):
+            raise ValueError(f"unknown pick mode {self.pick_mode!r}")
+        if not 1 <= self.pick_k <= 500:
+            raise ValueError(f"pick_k must be 1..500, got {self.pick_k}")
+        if not 0.05 <= self.pick_temperature <= 5.0:
+            raise ValueError(
+                f"pick_temperature must be 0.05..5, got {self.pick_temperature}")
+        for name, value in (("min_duration", self.min_duration),
+                            ("max_duration", self.max_duration)):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be >= 0, got {value}")
+        if (self.min_duration is not None and self.max_duration is not None
+                and self.min_duration > self.max_duration):
+            raise ValueError(
+                f"min_duration {self.min_duration} > max_duration {self.max_duration}")
+        for name, value in (("min_popularity", self.min_popularity),
+                            ("max_popularity", self.max_popularity)):
+            if value is not None and not 0 <= value <= 100:
+                raise ValueError(f"{name} must be 0..100, got {value}")
+        if (self.min_popularity is not None and self.max_popularity is not None
+                and self.min_popularity > self.max_popularity):
+            raise ValueError(
+                f"min_popularity {self.min_popularity} > max_popularity {self.max_popularity}")
 
     @property
     def stream_set(self) -> tuple[str, ...]:
@@ -226,12 +225,6 @@ class Station:
         """Where the mixer writes the track it has just started playing."""
         return STATE_DIR / "now" / f"{self.id}.txt"
 
-    @property
-    def plan_file(self) -> Path:
-        """The set the picker is playing through: ids in order, under one line."""
-        return STATE_DIR / "plans" / f"{self.id}.json"
-
-
 def parse_codecs(raw) -> tuple[str, ...]:
     """Read a station's stream list: codec names, in the order they were given.
 
@@ -266,159 +259,26 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 exclude_artists=tuple(item.get("exclude_artists", ()) or ()),
                 year_from=item.get("year_from"),
                 year_to=item.get("year_to"),
-                popularity=str(item.get("popularity") or "balanced").lower(),
-                description=item.get("description", ""),
+                min_duration=item.get("min_duration"),
+                max_duration=item.get("max_duration"),
+                min_popularity=item.get("min_popularity"),
+                max_popularity=item.get("max_popularity"),
                 streams=parse_codecs(item.get("streams")),
+                pick_mode=str(item.get("pick_mode") or "topk").lower(),
+                pick_k=int(item.get("pick_k") or 32),
+                pick_temperature=float(item.get("pick_temperature") or 1.0),
+                penalize_genre=bool(item.get("penalize_genre", False)),
+                penalize_year=bool(item.get("penalize_year", False)),
+                penalize_artist=bool(item.get("penalize_artist", False)),
+                exclude_instrumental=bool(item.get("exclude_instrumental", False)),
+                penalize_transition=bool(item.get("penalize_transition", False)),
             )
         )
     return out
 
 
 def ensure_dirs() -> None:
-    for sub in ("pools", "queue", "history", "logs", "now", "plans"):
+    for sub in ("pools", "queue", "history", "logs", "now"):
         (STATE_DIR / sub).mkdir(parents=True, exist_ok=True)
 
 
-# ---------------------------------------------------------------- llm settings
-#
-# The environment is the default; the admin writes llm.json and that wins, so an
-# operator can point the station at any OpenAI-compatible endpoint without editing a
-# container's environment and restarting it.
-LLM_FILE = CONFIG_DIR / "llm.json"
-
-
-def llm_settings() -> dict:
-    out = {"base": LLM_BASE, "key": LLM_KEY, "model": LLM_MODEL, "headers": dict(LLM_HEADERS)}
-    try:
-        raw = json.loads(Path(LLM_FILE).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return out
-    for key in ("base", "key", "model"):
-        value = str(raw.get(key) or "").strip()
-        if value:
-            out[key] = value.rstrip("/") if key == "base" else value
-    headers = raw.get("headers")
-    if isinstance(headers, dict):
-        out["headers"] = {**out["headers"], **{str(k): str(v) for k, v in headers.items() if k}}
-    return out
-
-
-def save_llm_settings(base: str, key: str, model: str, headers: dict | None = None) -> None:
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "base": str(base or "").strip().rstrip("/"),
-        "key": str(key or "").strip(),
-        "model": str(model or "").strip(),
-    }
-    if headers:
-        payload["headers"] = {str(k): str(v) for k, v in headers.items() if str(k).strip()}
-    Path(LLM_FILE).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    try:
-        Path(LLM_FILE).chmod(0o600)
-    except OSError:
-        pass
-
-
-# ------------------------------------------------------------- metadata providers
-#
-# Last.fm and MusicBrainz have their own keys/contacts, and an operator should not
-# have to edit a container's environment to add one. The environment is the
-# default; config/providers.json wins, including an empty Last.fm key (a deliberate
-# "off" that an env default must not undo).
-def _providers_file() -> Path:
-    return CONFIG_DIR / "providers.json"
-
-
-_provider_cache: tuple[Path, int | None, dict] | None = None
-
-
-def provider_settings() -> dict:
-    """The Last.fm key and MusicBrainz contact, cached until the file changes.
-
-    Every enrichment request asks for these, and re-reading the JSON each time was
-    pure overhead. The cache is keyed by the file path and mtime so a test fixture
-    that moves CONFIG_DIR, or a hand edit, is still seen.
-    """
-    global _provider_cache
-    path = _providers_file()
-    try:
-        stamp = path.stat().st_mtime_ns
-    except OSError:
-        stamp = None
-    if _provider_cache is not None:
-        cached_path, cached_stamp, cached = _provider_cache
-        if cached_path == path and cached_stamp == stamp:
-            return cached
-
-    out = {"lastfm_key": LASTFM_KEY, "mb_user_agent": MB_USER_AGENT}
-    try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        _provider_cache = (path, stamp, out)
-        return out
-    if not isinstance(raw, dict):
-        _provider_cache = (path, stamp, out)
-        return out
-    if "lastfm_key" in raw:
-        out["lastfm_key"] = str(raw.get("lastfm_key") or "").strip()
-    agent = str(raw.get("mb_user_agent") or "").strip()
-    if agent:
-        out["mb_user_agent"] = agent
-    _provider_cache = (path, stamp, out)
-    return out
-
-
-def save_provider_settings(lastfm_key: str, mb_user_agent: str) -> None:
-    global _provider_cache
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "lastfm_key": str(lastfm_key or "").strip(),
-        "mb_user_agent": str(mb_user_agent or "").strip(),
-    }
-    Path(_providers_file()).write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    try:
-        Path(_providers_file()).chmod(0o600)
-    except OSError:
-        pass
-    _provider_cache = None
-
-
-# ------------------------------------------------------------------ DJ mode
-
-def _dj_file() -> Path:
-    return CONFIG_DIR / "dj.json"
-
-
-def dj_mode() -> str:
-    """off, artist or track. The file wins; the environment is the default."""
-    mode = os.environ.get("SPICA_DJ_MODE", DJ_MODE_DEFAULT).strip().lower()
-    try:
-        raw = json.loads(_dj_file().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        raw = {}
-    if isinstance(raw, dict):
-        value = str(raw.get("mode") or "").strip().lower()
-        if value in DJ_MODES:
-            mode = value
-    return mode if mode in DJ_MODES else DJ_MODE_DEFAULT
-
-
-def save_dj_mode(mode: str) -> str:
-    mode = str(mode or "").strip().lower()
-    if mode not in DJ_MODES:
-        raise ValueError(f"unknown DJ mode {mode!r}; expected one of {DJ_MODES}")
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    Path(_dj_file()).write_text(json.dumps({"mode": mode}, indent=2) + "\n", encoding="utf-8")
-    try:
-        Path(_dj_file()).chmod(0o600)
-    except OSError:
-        pass
-    return mode
-
-
-def dj_artists_file() -> Path:
-    return CONFIG_DIR / "dj-artists.md"
-
-
-def dj_tracks_file() -> Path:
-    return CONFIG_DIR / "dj-tracks.md"

@@ -106,7 +106,6 @@ def requeue_running(conn: sqlite3.Connection) -> int:
 def coverage_counts(conn: sqlite3.Connection) -> dict:
     """The raw counts behind the library page's coverage bars."""
     total = track_queries.library_size(conn, playable=True)
-    artist = db.artist_expr()
     genre_known = conn.execute(
         "SELECT COUNT(DISTINCT g.track_id) c FROM track_genres g"
         f" JOIN tracks t ON t.id = g.track_id WHERE t.{db.PLAYABLE}"
@@ -116,21 +115,10 @@ def coverage_counts(conn: sqlite3.Connection) -> dict:
     popularity_known = conn.execute(
         "SELECT COUNT(DISTINCT p.track_id) c FROM track_popularity p"
         f" JOIN tracks t ON t.id = p.track_id WHERE t.{db.PLAYABLE}"
-    ).fetchone()["c"]
-    artists_total = conn.execute(
-        f"SELECT COUNT(DISTINCT {artist}) c FROM tracks"
-        f" WHERE {db.PLAYABLE} AND {artist} != ''"
-    ).fetchone()["c"]
-    similarity_known = conn.execute(
-        "SELECT COUNT(*) c FROM ("
-        "  SELECT DISTINCT s.name FROM artist_similarity s"
-        f"  WHERE EXISTS (SELECT 1 FROM tracks t WHERE t.{db.PLAYABLE} AND {artist} = s.name)"
-        ")"
+        " AND p.source = 'listenbrainz'"
     ).fetchone()["c"]
     return {
         "total": total,
         "genre_known": genre_known,
         "popularity_known": popularity_known,
-        "artists_total": artists_total,
-        "similarity_known": similarity_known,
     }

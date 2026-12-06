@@ -15,27 +15,26 @@ import json
 import math
 import sqlite3
 import time
-
 from . import ledger
+from . import years as year_store
 from .queries import jobs as job_queries
 
 # The one list of job kinds: database/log/URL name -> what the operator calls it.
 # `worker.HANDLERS` is validated against this at import, and the admin page's
 # buttons are checked against it by the tests, so a new kind cannot half-exist.
 KIND_LABELS: dict[str, str] = {
-    "genre_tags": "Genres from Last.fm",
     "refresh": "Library refresh",
     "popularity": "Popularity",
     "musicbrainz": "MusicBrainz genres",
-    "similarity": "Similar artists (scored)",
+    "years": "MusicBrainz years",
     "analysis": "Audio analysis",
-    "loudness": "Loudness",
+    "reembed": "Re-embed changed years",
 }
 KINDS = tuple(KIND_LABELS)
 
 # Kinds that can run out of a slice with work left: the worker requeues them for
 # the rest rather than treating the slice as the whole backlog.
-SLICED = frozenset({"analysis", "loudness"})
+SLICED = frozenset({"analysis", "years", "musicbrainz"})
 if not SLICED <= set(KINDS):
     raise RuntimeError(f"sliced kinds are not job kinds: {sorted(SLICED - set(KINDS))}")
 
@@ -106,7 +105,11 @@ def _took(row: dict) -> str:
     return f"{hours}h {rest:02d}m"
 
 
-_WORDS = {"found": "with genres", "artists": "artists", "tracks": "tracks", "albums": "albums"}
+_WORDS = {"found": "with genres", "artists": "artists", "tracks": "tracks",
+          "albums": "albums", "releases": "releases",
+          "release_found": "releases found"}
+_ZERO_SILENT = {"pruned", "failed", "artists", "found", "releases",
+                "release_found", "tracks_from_release", "inferred"}
 
 
 def _note(row: dict) -> str:
@@ -120,10 +123,17 @@ def _note(row: dict) -> str:
         if isinstance(data, dict) and data:
             parts = []
             for key, value in data.items():
-                if key == "pools" and isinstance(value, dict):
-                    parts.append(", ".join(f"{k} {v:,}" for k, v in value.items()) + " in pools")
+                if key == "pools":
+                    if isinstance(value, dict) and value:
+                        parts.append(", ".join(f"{k} {v:,}" for k, v in value.items())
+                                     + " in pools")
+                elif isinstance(value, bool):
+                    if value:
+                        parts.append(_WORDS.get(key, key.replace("_", " ")))
                 elif isinstance(value, int):
-                    parts.append(f"{value:,} {_WORDS.get(key, key.replace('_', ' '))}")
+                    # Zero in these fields is the quiet/usual case; do not spell it out.
+                    if value or key not in _ZERO_SILENT:
+                        parts.append(f"{value:,} {_WORDS.get(key, key.replace('_', ' '))}")
                 else:
                     parts.append(f"{key.replace('_', ' ')} {value}")
             return " · ".join(parts)
@@ -143,7 +153,8 @@ def recent(conn: sqlite3.Connection, limit: int = 10) -> list[dict]:
     for row in rows:
         item = dict(row)
         item["started_iso"] = _iso(item.get("started_at"))
-        item["finished_iso"] = _iso(item.get("finished_at")) or _iso(item.get("created_at"))
+        finished = item.get("finished_at") or item.get("created_at")
+        item["finished_iso"] = _iso(finished)
         item["took"] = _took(item)
         item["note"] = _note(item)
         item["label"] = KIND_LABELS.get(item.get("kind", ""), item.get("kind", ""))
@@ -170,8 +181,6 @@ def coverage(conn: sqlite3.Connection) -> dict:
     total = counts["total"]
     genre_known = counts["genre_known"]
     popularity_known = counts["popularity_known"]
-    artists_total = counts["artists_total"]
-    similarity_known = counts["similarity_known"]
 
     def pack(known: int, of: int = 0) -> dict:
         of = of or total
@@ -184,8 +193,8 @@ def coverage(conn: sqlite3.Connection) -> dict:
 
     out = {
         "genres": pack(genre_known),
+        "years": year_store.status(conn),
         "popularity": pack(popularity_known),
-        "similarity": pack(similarity_known, artists_total),
     }
     _coverage_cache = (conn, now, out)
     return dict(out)

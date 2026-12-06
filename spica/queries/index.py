@@ -16,7 +16,7 @@ _READY: set[str] = set()
 TRACK_COLUMNS = (
     "id,uri,title,artist,album,album_id,track_no,year,genre,duration,fetched_at,"
     "mbz_album,mbz_recording,artist_id,album_artist,album_artist_id,"
-    "album_artist_key,replaygain_gain,replaygain_peak"
+    "album_artist_key,replaygain_gain,replaygain_peak,suffix"
 )
 
 
@@ -49,12 +49,14 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
             fetched_at INTEGER,
             mbz_album TEXT DEFAULT '',
             mbz_recording TEXT DEFAULT '',
+            mbz_year INTEGER DEFAULT 0,
             artist_id TEXT DEFAULT '',
             album_artist TEXT DEFAULT '',
             album_artist_id TEXT DEFAULT '',
             album_artist_key TEXT DEFAULT '',
             replaygain_gain REAL,
-            replaygain_peak REAL
+            replaygain_peak REAL,
+            suffix TEXT DEFAULT ''
         )
         """
     )
@@ -79,6 +81,14 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
         conn.execute("ALTER TABLE tracks ADD COLUMN replaygain_gain REAL")
     if "replaygain_peak" not in columns:
         conn.execute("ALTER TABLE tracks ADD COLUMN replaygain_peak REAL")
+    # Earliest official MusicBrainz release year for the recording; the model's
+    # year input. 0 means "not looked up yet"; a rebuild keeps what was fetched.
+    if "mbz_year" not in columns:
+        conn.execute("ALTER TABLE tracks ADD COLUMN mbz_year INTEGER DEFAULT 0")
+    # The file's format, for the analyzer's temp file: the Extractor guesses the
+    # demuxer by extension, and the Subsonic stream URL carries no filename.
+    if "suffix" not in columns:
+        conn.execute("ALTER TABLE tracks ADD COLUMN suffix TEXT DEFAULT ''")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_genre ON tracks(genre)")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_year ON tracks(year)")
     conn.execute("CREATE INDEX IF NOT EXISTS tracks_artist ON tracks(artist)")
@@ -114,8 +124,8 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
                PRIMARY KEY (track_id, raw)
            )"""
     )
-    # How well known a track is. Two providers, batched where possible; the source
-    # is stored because ranks only compare inside one of them.
+    # How well known a track is, from ListenBrainz; the source is stored so a
+    # different provider cannot silently mix its scale into the ranks.
     conn.execute(
         """CREATE TABLE IF NOT EXISTS track_popularity (
                track_id   TEXT PRIMARY KEY,
@@ -151,17 +161,31 @@ def ensure_schema(conn: sqlite3.Connection, db_path: str | Path | None = None) -
                cover_id TEXT NOT NULL
            )"""
     )
+    # What the last rebuild saw: the Navidrome scan mark and a content digest, so
+    # the worker can tell a new scan from a scan that changed nothing.
+    conn.execute(
+        """CREATE TABLE IF NOT EXISTS index_meta (
+               key   TEXT PRIMARY KEY,
+               value TEXT NOT NULL
+           )"""
+    )
     conn.commit()
     if key is not None:
         _READY.add(key)
 
 
 def replace_tracks(conn: sqlite3.Connection, rows) -> None:
+    # The MusicBrainz year is knowledge about the recording, fetched a request at
+    # a time; a projection of the library must not throw it away.
+    years = [(row["mbz_year"], row["id"]) for row in conn.execute(
+        "SELECT id, mbz_year FROM tracks WHERE mbz_year != 0")]
     conn.execute("DELETE FROM tracks")
     conn.executemany(
-        f"INSERT INTO tracks ({TRACK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        f"INSERT INTO tracks ({TRACK_COLUMNS}) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         rows,
     )
+    if years:
+        conn.executemany("UPDATE tracks SET mbz_year = ? WHERE id = ?", years)
 
 
 def replace_file_labels(conn: sqlite3.Connection, labels) -> None:
@@ -170,7 +194,8 @@ def replace_file_labels(conn: sqlite3.Connection, labels) -> None:
     Labels fetched from a provider are knowledge about the artist, not a projection
     of the library, so a rebuild must not throw them away.
     """
-    conn.execute("DELETE FROM track_genres WHERE source != 'external'")
+    conn.execute(
+        "DELETE FROM track_genres WHERE source IN ('tag', 'artist', 'album')")
     conn.executemany(
         "INSERT OR IGNORE INTO track_genres (track_id, label, source) VALUES (?,?,?)",
         labels,
@@ -188,4 +213,18 @@ def replace_raw_genres(conn: sqlite3.Connection, rows) -> None:
     conn.execute("DELETE FROM track_raw_genres")
     conn.executemany(
         "INSERT OR IGNORE INTO track_raw_genres (track_id, raw) VALUES (?,?)", rows
+    )
+
+
+def meta(conn: sqlite3.Connection, key: str, default: str = "") -> str:
+    row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchone()
+    return str(row["value"]) if row else default
+
+
+def set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
+    """Write one rebuild fact; the caller owns the transaction."""
+    conn.execute(
+        "INSERT INTO index_meta (key, value) VALUES (?, ?)"
+        " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        (key, value),
     )

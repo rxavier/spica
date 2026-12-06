@@ -48,25 +48,9 @@
     </div>
   </div>
 
-  <nav class="tabs" data-tabs>
-    <button class="tab is-on" type="button" data-pane="history">Ledger</button>
-    <button class="tab" type="button" data-pane="requests">Requests</button>
-  </nav>
-
-  <div class="panes">
-    <section class="pane" id="pane-history" data-src="/s/{{ station.id }}/history" data-target="hist">
-      <div id="hist" hx-get="/s/{{ station.id }}/history"
-           hx-trigger="every 10s [document.visibilityState === 'visible'], refresh"
-           data-refresh-visible hx-swap="innerHTML">
-        {% include "_history.html" %}
-      </div>
-    </section>
-
-    {# The form lives outside #reqs on purpose: #reqs is replaced whenever the list
-       is refreshed, and anything being typed inside it would go with it. #}
-    <section class="pane" id="pane-requests" data-src="/s/{{ station.id }}/requests" data-target="reqs" hidden>
-      {% include "_request_form.html" %}
-      <div id="reqs">{% include "_request_list.html" %}</div>
-    </section>
+  <div id="hist" hx-get="/s/{{ station.id }}/history"
+       hx-trigger="every 60s [document.visibilityState === 'visible'], refresh"
+       data-refresh-visible hx-swap="innerHTML">
+    {% include "_history.html" %}
   </div>
 </div>

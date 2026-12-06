@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}stations{% endblock %}
+{% block title %}Stations{% endblock %}
 {% block main_class %}studio{% endblock %}
 {% block body %}
 <h1>Stations</h1>
@@ -17,14 +17,13 @@
     <input type="text" name="new_id" placeholder="id (optional)" pattern="[a-z0-9-]+">
     <button class="primary" type="submit">Add a station</button>
   </form>
-  <span class="sub">A new station starts empty — set its genres on the next screen.</span>
 </div>
+<p class="hint">A new station starts empty; set its genres on the next screen.</p>
 <div class="station-list">
   {% for item in items %}
     <div class="station-card">
       <div class="station-main">
         <div class="station-title">{{ item.name }} <span class="station-slug">{{ item.id }}</span></div>
-        <p class="station-brief">{{ item.description or "No brief yet." }}</p>
       </div>
       <a class="btn station-edit" href="/admin/stations/{{ item.id }}">Edit</a>
     </div>
@@ -32,5 +31,5 @@
     <p class="sub">No stations yet.</p>
   {% endfor %}
 </div>
-<p class="sub">Adding, renaming or deleting a station restarts the audio engine for you — a few seconds of silence on every station. The same actions by hand are under <a href="/admin/library">Library → Maintenance</a>.</p>
+<p class="sub">Adding, renaming or deleting a station restarts the audio engine for you, which causes a few seconds of silence on every station. The same actions by hand are under <a href="/admin/library">Library → Maintenance</a>.</p>
 {% endblock %}

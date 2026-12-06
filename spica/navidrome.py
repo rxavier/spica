@@ -11,19 +11,24 @@ so a schema or API change breaks a rebuild, not the data.
 
 from __future__ import annotations
 
+import hashlib
 import sqlite3
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import config, db
+from . import db
 from .names import name_key
 from . import genres as genre_lib
 from . import subsonic
 from .queries import enrichment as enrich_queries
 from .queries import index as index_queries
 from .queries import labels as label_queries
+
+# A rebuild that lost albums is retried after this long instead of on the next
+# check, so one transient failure does not rebuild the library every 15 minutes.
+INDEX_RETRY_S = 3600
 
 
 @dataclass
@@ -107,11 +112,9 @@ def _inherited_labels(
                 continue
             if total / totals[key] < GENRE_FILL_MIN_COVERAGE:
                 continue  # too thinly tagged at this level to characterise it
-            picks = [
-                label
-                for label, hits in freq[key].most_common(GENRE_FILL_MAX)
-                if hits / total >= GENRE_FILL_MIN_SHARE
-            ]
+            picks = genre_lib.dominant_labels(
+                freq[key], total, min_share=GENRE_FILL_MIN_SHARE,
+                limit=GENRE_FILL_MAX)
             if picks:
                 out.extend((tid, label, source) for label in picks)
                 break
@@ -125,9 +128,45 @@ def _tag_number(value) -> float | None:
     return float(value)
 
 
-def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) -> int:
+@dataclass(frozen=True)
+class IndexResult:
+    """What one API paging pass produced: tracks, albums, failures and whether
+    the library content actually moved."""
+
+    tracks: int
+    albums: int
+    failed: int
+    changed: bool
+
+
+def _library_digest(rows, labels) -> str:
+    """A stable hash of what the API returned.
+
+    ``fetched_at`` is the row index the rebuild stamps with its own clock, so it is
+    skipped. Rows and labels are sorted so a changed page order is not a change.
+    """
+    digest = hashlib.sha256()
+    for row in sorted(rows, key=lambda values: values[0]):
+        content = row[:10] + row[11:]
+        digest.update("\x1f".join(
+            "" if value is None else str(value) for value in content).encode())
+        digest.update(b"\x1e")
+    for label in sorted(labels):
+        digest.update("\x1f".join(map(str, label)).encode())
+        digest.update(b"\x1e")
+    return digest.hexdigest()
+
+
+def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) -> IndexResult:
     """Page the whole library out of the API and rebuild the projection."""
     now = int(time.time())
+    previous = index_queries.meta(conn, "digest")
+    try:
+        # The mark is taken before paging: a scan that finishes mid-rebuild has a
+        # newer one, so the next check runs again instead of missing its changes.
+        scan_mark = str(subsonic.scan_status().get("lastScan") or "")
+    except Exception:
+        scan_mark = ""
     rows: list[tuple] = []
     labels: list[tuple[str, str, str]] = []
     raws: list[tuple[str, str]] = []
@@ -206,6 +245,7 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
                     name_key(album_artist),
                     tag_gain,
                     _tag_number(rg.get("trackPeak")),
+                    str(song.get("suffix") or ""),
                 )
             )
             native[track_id] = canon
@@ -228,6 +268,17 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         if merged:
             log(f"genres: {merged} spelling variant(s) merged")
         index_queries.replace_raw_genres(conn, raws)
+        digest = _library_digest(rows, labels)
+        index_queries.set_meta(conn, "digest", digest)
+        if scan_mark:
+            # Advance the mark even when an album failed: the partial projection is
+            # not pruned and a retry is scheduled below, so one unreadable album does
+            # not rebuild the library on every check.
+            index_queries.set_meta(conn, "last_scan", scan_mark)
+        index_queries.set_meta(conn, "scan_failed", "1" if failed else "")
+        index_queries.set_meta(
+            conn, "scan_retry_after",
+            str(int(time.time()) + INDEX_RETRY_S) if failed else "")
 
     by_source = Counter(row[2] for row in labels)
     log(
@@ -237,7 +288,8 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         f"({', '.join(f'{k} {v}' for k, v in sorted(by_source.items()))})"
         f" · {replaygain} with ReplayGain"
     )
-    return len(rows)
+    return IndexResult(tracks=len(rows), albums=albums, failed=failed,
+                       changed=digest != previous)
 
 
 def labels_by_track(conn: sqlite3.Connection) -> dict[str, list[str]]:
@@ -284,8 +336,8 @@ def apply_genre_precedence(conn: sqlite3.Connection, log=print) -> dict:
     """One source per track, in the order the operator asked for.
 
     A file tag is the operator's own assertion and wins outright. Where there is no
-    tag, MusicBrainz speaks next, and Last.fm only fills what is left. Keeping every
-    layer would rebuild the exact noise this is meant to remove.
+    tag, MusicBrainz speaks next. Keeping every layer would rebuild the exact noise
+    this is meant to remove.
 
     Runs inside the caller's transaction and never commits: it is one step of a
     rebuild, and stepping out of that transaction halfway left a partial index.
@@ -319,7 +371,7 @@ def apply_genre_precedence(conn: sqlite3.Connection, log=print) -> dict:
     for row in rows:
         names = mb.get(genre_lib.fold(row["artist"]))
         if not names:
-            # No MusicBrainz answer: whatever Last.fm said stands.
+            # No MusicBrainz answer: the file tag (or nothing) stands.
             continue
         # MusicBrainz is consulted for every artist it knows, file tag or not.
         informed_ids.append(row["id"])
@@ -357,118 +409,6 @@ def apply_genre_precedence(conn: sqlite3.Connection, log=print) -> dict:
     return {"musicbrainz": informed, "with_file_tag": tagged}
 
 
-def station_matcher(conn: sqlite3.Connection, st: config.Station, by_track=None):
-    """One predicate that decides whether a track may play on this station.
-
-    Used by the pool builder AND by the picker's tools, so a station's rules are a
-    constraint on what the model can return, not a suggestion in its prompt.
-
-    ``by_track`` lets a caller that already holds the label map pass it in; the
-    picker caches that map, so rebuilding it here would undo the cache.
-    """
-    by_track = by_track if by_track is not None else labels_by_track(conn)
-    # A station picks labels from the vocabulary, so this is set membership: no
-    # substring guessing about what a genre name might have meant.
-    #
-    # The operator's aliases are a station-selection rollup, and they act HERE, at
-    # match time: a track stored under its fine label ("Nu Disco") also answers the
-    # rollup the operator filed it under ("Electronic"). Only the *track* side is rolled
-    # up — the station's own words keep their spelling (builtin spelling fixes aside),
-    # so a station that ticks "Nu Disco" is asking for nu disco and not for the whole
-    # Electronic rollup.
-    canon: dict[str, str] = {}
-    for track_labels in by_track.values():
-        for label in track_labels:
-            if label not in canon:
-                canon[label] = genre_lib.fold(genre_lib.canonical(label))
-
-    def forms(labels) -> set[str]:
-        out = set()
-        for label in labels:
-            out.add(genre_lib.fold(label))
-            out.add(canon.get(label) or genre_lib.fold(genre_lib.canonical(label)))
-        return out
-
-    include = {genre_lib.fold(genre_lib.canonical(g, operator=False)) for g in st.genres if genre_lib.fold(g)}
-    exclude = {genre_lib.fold(genre_lib.canonical(g, operator=False)) for g in st.exclude_genres if genre_lib.fold(g)}
-    wanted = {a.strip().casefold() for a in st.artists if a.strip()}
-    unwanted = {a.strip().casefold() for a in st.exclude_artists if a.strip()}
-
-    def ok(row: sqlite3.Row) -> bool:
-        if not row["uri"]:
-            return False
-        keys = row.keys()
-        # A four-second gap between songs is a track to the index, not a track to a
-        # station: it airs as dead air, and the fallback rotation played one fifty-two
-        # times. Unknown duration is left alone — no data is not a veto.
-        if "duration" in keys:
-            duration = int(row["duration"] or 0)
-            if config.MIN_TRACK_S and duration and duration < config.MIN_TRACK_S:
-                return False
-        year = row["year"] or 0
-        if st.year_from and year and year < st.year_from:
-            return False
-        if st.year_to and year and year > st.year_to:
-            return False
-        # Both names count as "this artist": a station that includes the act should
-        # catch its tracks with guests, and one that excludes it should not let them
-        # in through the credit.
-        record_artist = (row["album_artist"] if "album_artist" in keys else "") or ""
-        names = {(row["artist"] or "").casefold(), record_artist.casefold()} - {""}
-        # An excluded artist is the most specific rule there is, so it wins outright.
-        if unwanted and names & unwanted:
-            return False
-        # Genres and artists are both ways *in*: a track plays if it matches a
-        # ticked genre OR belongs to a named artist. An artist list therefore
-        # reaches outside the genres rather than narrowing them.
-        by_artist = bool(wanted) and bool(names & wanted)
-        labels = forms(by_track.get(row["id"], ())) if (include or wanted or exclude) else set()
-        if include or wanted:
-            by_genre = bool(include) and bool(labels & include)
-            if not (by_genre or by_artist):
-                return False
-        # And a named artist is an exception the other way too: naming it is the
-        # deliberate act, so it plays even when its genre is vetoed. A station that
-        # excludes Progressive Rock and lists Giraffe wants Giraffe.
-        if exclude and not by_artist:
-            if labels & exclude:
-                return False
-        return True
-
-    return ok
-
-
-def station_match(conn: sqlite3.Connection, st: config.Station,
-                  matcher=None) -> tuple[list[sqlite3.Row], bool]:
-    """The station's playable rows, and whether its rules matched nothing.
-
-    `True` means the rows are the whole library because the rules were empty or a
-    typo: callers that ask "may this track play?" have to allow anything, the same
-    way the pool and the tools do.
-    """
-    from .queries import tracks as track_queries
-
-    rows = track_queries.playable_tracks(conn)
-    ok = matcher if matcher is not None else station_matcher(conn, st)
-    picked = [r for r in rows if ok(r)]
-    if picked:
-        return picked, False
-
-    # A station whose rules match nothing must never go on air empty: say so
-    # loudly and fall back to the whole library. This is what a typo, or a
-    # library with no genre tags at all, looks like.
-    print(
-        f"WARNING station {st.id}: rules (genres {list(st.genres)}) match no tracks "
-        f"({len(rows)} candidates) — falling back to the whole library",
-        flush=True,
-    )
-    return rows, True
-
-
-def rows_for_station(conn: sqlite3.Connection, st: config.Station, matcher=None) -> list[sqlite3.Row]:
-    return station_match(conn, st, matcher)[0]
-
-
 def genre_report(conn: sqlite3.Connection) -> dict:
     """The operator's vocabulary plus the raw labels behind it — the console's data.
 
@@ -504,11 +444,12 @@ def genre_report(conn: sqlite3.Connection) -> dict:
 
 _SOURCE_WORDS = {
     "tag": "file",
+    "artist": "artist tag",
+    "album": "album tag",
     "manual": "by hand",
     "musicbrainz": "musicbrainz",
-    "external": "last.fm",
-    "artist": "last.fm",
-    "album": "last.fm",
+    "release-group": "release group",
+    "inferred": "inferred",
 }
 
 

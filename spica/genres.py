@@ -11,7 +11,7 @@ normalise them, cheapest first:
                   ``math rock`` is not folded into Post-Rock, and
                   ``progressive metal`` is left alone, because a human has to
                   decide those.
-  3. operator     ``state/genre-aliases.json``, the same shape SUB/WAVE writes
+  3. operator     ``state/genre-aliases.json``, a simple JSON map
                   (``{"aliases": [{"from": <folded key>, "to": <label>}]}``).
                   It WINS over BUILTIN, so an operator can always overrule a
                   builtin guess. Empty or missing is normal.
@@ -24,8 +24,8 @@ asked for, never broader.
     station "Pop Punk"  ← track "Pop"              ✗ broader than asked
     station "Rap"       ← track "Trap"             ✗ not a word boundary
 
-Two registers use these layers. The INDEX and the picker's tools use layers 1-2 only
-(the fine vocabulary the library, MusicBrainz and Last.fm actually carry). STATION
+Two registers use these layers. The INDEX and the picker use layers 1-2 only
+(the fine vocabulary the library and MusicBrainz actually carry). STATION
 MATCHING and the admin console use all three: an operator alias like
 "nu disco -> Electronic" is how the operator ticks one rollup instead of twelve, and
 it is applied when a station is matched — never when a label is stored. Applying it
@@ -102,9 +102,9 @@ BUILTIN: dict[str, str] = {
 }
 
 
-# Last.fm artist tags are mostly real genres but carry a few that are not genres
-# at all — a country, a decade, a listening habit. Only used for labels the picker
-# IMPORT from a provider; a tag the library itself carries is left alone.
+# Provider genre lists carry a few names that are not genres at all — a country, a
+# decade, a listening habit. Only used for labels the picker imports from a provider;
+# a tag the library itself carries is left alone.
 NON_GENRE = {
     "seen live", "favorites", "favourites", "favorite", "favourite", "love",
     "awesome", "good", "best", "all", "misc", "unknown", "albums i own", "want to see live",
@@ -256,14 +256,11 @@ def targets(station_genres) -> list[list[str]]:
     return [_words(canonical(g)) for g in (station_genres or ()) if fold(g)]
 
 
-def targets_fine(genres) -> list[list[str]]:
-    """Picker-tool genre words -> canonical word lists, WITHOUT the operator rollup.
-
-    `filter` must answer what the model actually asked: "Nu Disco" matches the
-    nu-disco labels, not the "Electronic" rollup the operator files them under for
-    stations. Builtin spelling fixes ("synthpop" -> "Synth Pop") still apply.
-    """
-    return [_words(canonical(g, operator=False)) for g in (genres or ()) if fold(g)]
+def dominant_labels(counts, total: int, *, min_count: int = 1,
+                    min_share: float = 0.0, limit: int = 3) -> list[str]:
+    """The labels worth copying: frequent enough by count and by share."""
+    return [label for label, count in counts.most_common(limit)
+            if count >= min_count and (not total or count >= total * min_share)]
 
 
 def covers(label: object, target_words: list[str]) -> bool:
@@ -380,7 +377,7 @@ def merge(conn, labels, into, *, relabel: bool = False) -> int:
     The rule is what makes this stick: station matching canonicalises both sides, so
     a "Nu Disco" track answers a station that ticks "Electronic" without the stored
     label being rewritten. Rewriting rows would destroy the fine vocabulary the
-    picker's tools match on, so `relabel` does that only when the operator asks for
+    picker matches on, so `relabel` does that only when the operator asks for
     one label instead of two.
 
     Returns how many stored labels the rule now covers.

@@ -7,16 +7,13 @@ import logging
 
 import httpx
 
-from .. import air
 from .. import config
 from .. import icecast
 from .. import mixer
-from .. import picker
 from .. import presence
 from .. import queue
 from .. import store
-from .. import requests as requests_mod
-from fastapi import APIRouter, Form, HTTPException, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import (
     HTMLResponse,
     JSONResponse,
@@ -30,7 +27,6 @@ from .shared import (
     station_or_404,
     now_playing,
     history_of,
-    request_rows,
     station_context,
     stream_states,
 )
@@ -194,45 +190,4 @@ async def station_history(request: Request, station_id: str):
         request,
         "_history.html",
         {"station": st, "history": history},
-    )
-
-
-@router.get("/s/{station_id}/requests", response_class=HTMLResponse)
-async def station_requests(request: Request, station_id: str):
-    """The list of requests still remembered. The form beside it is never replaced."""
-    st = station_or_404(station_id)
-    rows = await asyncio.to_thread(request_rows, st)
-    return templates.TemplateResponse(request, "_request_list.html", {"requests": rows})
-
-
-@router.post("/s/{station_id}/request", response_class=HTMLResponse)
-async def station_request(request: Request, station_id: str, text: str = Form(...)):
-    st = station_or_404(station_id)
-    entry = await asyncio.to_thread(
-        requests_mod.record, st, text, requests_mod.DEFAULT_SONGS
-    )
-    try:
-        pick, aired = await asyncio.to_thread(
-            picker.pick_and_air, st, text, as_request=True, log=log.info
-        )
-    except Exception as exc:
-        # The request is recorded either way, and the station's next pick reads the
-        # request log. A picker that cannot answer this second must not turn "pedido
-        # registrado" into a 500 in the listener's face.
-        log.warning("[%s] request recorded but the picker could not answer: %s", st.id, exc)
-        pick = None
-    message = "Pedido registrado. La próxima elección lo va a tener en cuenta."
-    if pick is not None:
-        # A request is a person in the room: it airs next, ahead of the picker's pick.
-        # The pick is not lost — it moves behind the request, in the queue it is
-        # already in, so it airs straight after instead of after a whole rotation.
-        await asyncio.to_thread(requests_mod.attach_track, st, entry, pick.track)
-        message = f"{pick.track.as_line()} — {pick.reason}"
-        if aired.position > 1:
-            message += f" Toca después de {aired.position - 1} pedido(s) más."
-    rows = await asyncio.to_thread(request_rows, st)
-    return templates.TemplateResponse(
-        request,
-        "_request_result.html",
-        {"station": st, "message": message, "requests": rows},
     )
