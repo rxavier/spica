@@ -4,7 +4,9 @@
     X  on-air + queued + the last 40 plays + the last 12 artists + the last album
     C  E minus X, recomputed at every pick
 
-The context is the last six *aired* tracks, oldest first. The ranker scores every
+The context is the last six tracks the picker chose, oldest first — plus the track on
+air now when the fallback rotation is playing it, because that is what the next pick
+has to follow. The ranker scores every
 candidate embedding in chunks and the choice is either the argmax or a sample from
 the top k. Before sampling, the top k is thinned to one track per artist and album
 so a single record cannot fill the pool, then topped back up from the best
@@ -60,17 +62,34 @@ def candidates(lib, station, *, log=None, history=None, queued=None):
     return list(rows)
 
 
-def _context(lib, station, embeddings, history=None, queued=None):
-    """The last six played (or simulated) tracks, then anything queued, oldest first.
+def _is_pick(entry) -> bool:
+    """Whether a ledger line came from the picker.
 
+    `dj` is the source `plays` gives a track that is in the pick log; a missing
+    source is a simulation's synthetic history, where every entry is a pick.
+    """
+    return str(entry.get("source") or "") in ("", "dj")
+
+
+def _context(lib, station, embeddings, history=None, queued=None):
+    """The last six picker picks (and what is on air now), oldest first.
+
+    The pool rotation is not the model's context: a station that ran unheard for an
+    hour should not have the next pick scored against an hour of tracks the picker
+    never chose. The one exception is the track playing right now when it came from
+    the rotation — it is what the next pick has to follow, so it stays at the end.
     Including the queued picks is what keeps planning ahead autoregressive: with
     KEEP_AHEAD=1 there is nothing queued at pick time, but a deeper queue would
     otherwise be scored against a context that ignored the picks already made.
     """
     if embeddings is None:
         return []
-    plays = queue.recent(station, CONTEXT) if history is None else list(history)
-    ids = [str(entry.get("id") or "") for entry in plays]
+    plays = (queue.recent(station, memory.TRACK_WINDOW)
+             if history is None else list(history))
+    picked = [entry for entry in plays if _is_pick(entry)]
+    if plays and not _is_pick(plays[-1]):
+        picked.append(plays[-1])
+    ids = [str(entry.get("id") or "") for entry in picked]
     ids += [str(track_id) for track_id in (queued or [])]
     vectors = []
     for track_id in ids[-CONTEXT:]:

@@ -325,3 +325,33 @@ def test_station_duration_bounds_filter_candidates(lib, station):
     got = {row["id"] for row in rank.candidates(lib, bounded)}
     assert "t00" not in got and "t01" not in got
     assert "t02" in got
+
+
+def test_the_context_skips_fallback_rotation_but_keeps_what_is_on_air(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    embeddings = _embeddings(ids)
+    history = [
+        {"id": "t00", "source": "dj"},
+        {"id": "t01", "source": "fallback_rotation"},
+        {"id": "t02", "source": "dj"},
+        {"id": "t03", "source": "fallback_rotation"},
+        {"id": "t04", "source": "fallback_rotation"},  # the track on air
+    ]
+
+    context = rank._context(lib, station, embeddings, history=history, queued=[])
+
+    assert [int(vector[0]) for vector in context] == [0, 2, 4], (
+        "the picker's two picks, then the rotation track that is playing now"
+    )
+
+    with_queued = rank._context(lib, station, embeddings, history=history,
+                                queued=["t05"])
+    assert [int(vector[0]) for vector in with_queued] == [0, 2, 4, 5]
+
+
+def test_a_simulated_history_has_no_sources_and_all_counts(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    context = rank._context(
+        lib, station, _embeddings(ids),
+        history=[{"id": track_id} for track_id in ids[:3]], queued=[])
+    assert [int(vector[0]) for vector in context] == [0, 1, 2]
