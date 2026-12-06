@@ -108,6 +108,29 @@ def library_size(conn: sqlite3.Connection, *, playable: bool = True) -> int:
     return int(conn.execute(f"SELECT count(*) FROM tracks{where}").fetchone()[0])
 
 
+def untagged_tracks(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Playable tracks with no label, with the record artist and release MBID."""
+    artist = db.artist_expr("t")
+    return conn.execute(
+        f"""SELECT t.id, {artist} AS artist, t.mbz_album
+            FROM tracks t
+            WHERE t.{db.PLAYABLE}
+              AND NOT EXISTS (SELECT 1 FROM track_genres g WHERE g.track_id = t.id)
+            ORDER BY t.mbz_album = '', t.album, t.track_no, t.id"""
+    ).fetchall()
+
+
+def artist_labels(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """(record artist, label, track count) over the tagged library."""
+    artist = db.artist_expr("t")
+    return conn.execute(
+        f"""SELECT {artist} AS artist, g.label AS label, COUNT(*) AS c
+            FROM tracks t JOIN track_genres g ON g.track_id = t.id
+            WHERE t.{db.PLAYABLE}
+            GROUP BY artist, g.label"""
+    ).fetchall()
+
+
 def untagged_count(conn: sqlite3.Connection) -> int:
     return int(
         conn.execute(

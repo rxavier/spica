@@ -173,3 +173,27 @@ def test_open_store_migrates_each_file_once_per_process(tmp_path):
     conn = db_mod.open_store(path, create=True, ensure=lambda c: calls.append(1))
     conn.close()
     assert calls == [1, 1], "a new file is a new store and gets its schema"
+
+
+def test_a_rebuild_replaces_file_labels_and_keeps_provider_labels(tmp_path):
+    from spica.queries import index as index_queries
+
+    conn = navidrome.connect(tmp_path / "index.db")
+    insert_track(conn, id="a", uri="http://navidrome/a.flac", title="A",
+                 artist="Band", album_artist="Band")
+    with conn:
+        conn.executemany(
+            "INSERT INTO track_genres (track_id, label, source) VALUES (?,?,?)",
+            [("a", "Old Tag", "tag"), ("a", "Rock", "musicbrainz"),
+             ("a", "Latin Rock", "release-group"), ("a", "Inferred", "inferred"),
+             ("a", "By hand", "manual")],
+        )
+
+    with conn:
+        index_queries.replace_file_labels(conn, [("a", "New Tag", "tag")])
+
+    rows = {(row["label"], row["source"]) for row in conn.execute(
+        "SELECT label, source FROM track_genres WHERE track_id = 'a'")}
+    assert ("New Tag", "tag") in rows and ("Old Tag", "tag") not in rows
+    assert {("Rock", "musicbrainz"), ("Latin Rock", "release-group"),
+            ("Inferred", "inferred"), ("By hand", "manual")} <= rows

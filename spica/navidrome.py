@@ -514,11 +514,12 @@ def genre_report(conn: sqlite3.Connection) -> dict:
 
 _SOURCE_WORDS = {
     "tag": "file",
+    "artist": "artist tag",
+    "album": "album tag",
     "manual": "by hand",
     "musicbrainz": "musicbrainz",
-    "external": "last.fm",
-    "artist": "last.fm",
-    "album": "last.fm",
+    "release-group": "release group",
+    "inferred": "inferred",
 }
 
 

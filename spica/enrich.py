@@ -161,6 +161,36 @@ def mb_release_year(release_mbid: str) -> tuple[str, int] | None:
     return str(group.get("id") or ""), year
 
 
+def mb_release_genres(release_mbid: str) -> list[dict] | None:
+    """(name, votes) genre labels for a release's group, or None when unreachable.
+
+    Artists with no genres often still have them on the release group, so this is
+    the fallback the genre job runs after the artist pass. The group's own genres
+    are preferred; tags are used when nobody filed genres. Both are MusicBrainz's
+    vocabulary, which is what the console already merges.
+    """
+    if not release_mbid:
+        return []
+    _throttle("mb", 1.1)
+    try:
+        data = _mb_get(
+            f"{MB}/release/{release_mbid}?inc=release-groups+genres+tags&fmt=json")
+    except Exception:  # noqa: BLE001 - a failure is retried, never cached
+        return None
+    group = data.get("release-group") or {}
+    found = group.get("genres") or group.get("tags") or []
+    out: list[dict] = []
+    seen: set[str] = set()
+    for item in found:
+        name = str(item.get("name") or "").strip()
+        key = name.casefold()
+        if not name or key in seen:
+            continue
+        seen.add(key)
+        out.append({"name": name, "votes": int(item.get("count") or 0)})
+    return out
+
+
 def mb_search_release_year(artist: str, album: str) -> tuple[str, int] | None:
     """Find a release by artist and album name, then take its group year.
 

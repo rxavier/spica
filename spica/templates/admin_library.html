@@ -37,7 +37,7 @@
           <div class="sub">{{ coverage.genres.known }} of {{ coverage.genres.total }} tracks</div>
         </td>
         <td class="sub">Which tracks a station may play, and the vocabulary its rules are written in.</td>
-        <td class="sub">MusicBrainz genres per artist. File tags are already in the index and need no job.</td>
+        <td class="sub">MusicBrainz per artist, then per release group; the rest is inferred from the artist's own labels.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="musicbrainz">

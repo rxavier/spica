@@ -271,8 +271,9 @@ features.
 
 Genres live in `track_genres` (canonical, with source) and `track_raw_genres` (as the
 library spells it). The console merges and renames labels; a removed label is a veto a
-rebuild will not put back. Genres are the station rule; MusicBrainz and file tags
-fill the gaps.
+rebuild will not put back. Genres are the station rule; file tags, MusicBrainz artist
+genres and release-group genres fill the gaps, then the artist's own labels are copied
+onto the last untagged tracks. What none of those can answer stays unknown.
 
 The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
 index, which is a disposable projection. Every track keeps two names: `artist`, the

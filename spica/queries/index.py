@@ -186,7 +186,8 @@ def replace_file_labels(conn: sqlite3.Connection, labels) -> None:
     Labels fetched from a provider are knowledge about the artist, not a projection
     of the library, so a rebuild must not throw them away.
     """
-    conn.execute("DELETE FROM track_genres WHERE source != 'external'")
+    conn.execute(
+        "DELETE FROM track_genres WHERE source IN ('tag', 'artist', 'album')")
     conn.executemany(
         "INSERT OR IGNORE INTO track_genres (track_id, label, source) VALUES (?,?,?)",
         labels,
