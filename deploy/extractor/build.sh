@@ -33,6 +33,9 @@ src=/work/src
 deps=/work/3rdparty
 out=/out
 jobs="${JOBS:-$(nproc)}"
+# waf reads JOBS from the environment before it parses -j, so an empty Docker ARG
+# (`ARG JOBS=`) makes it crash on int(""). Pin the computed value for it.
+export JOBS="$jobs"
 
 mkdir -p "$src" "$deps" "$out"
 
