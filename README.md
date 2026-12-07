@@ -20,21 +20,23 @@ and a station never goes silent because somebody chose another one.
 The second is a **deliberately trimmed feature set**, to spend almost nothing on
 resources. There is no DJ voice, no shows, no jingles, and no always-on analysis stack:
 the picker is rules, the live guards, and a local ranker. A station nobody is listening
-to costs a decode, not an encode; with two stations on air the process sits at roughly
-190 MB and about 4% of one core.
+to costs a decode and a rank pass, not an encode; with two stations on air the process
+sits at roughly 190 MB and about 4% of one core.
 
 ## What it does
 
 - **Several streams per station.** MP3, Opus and FLAC are independent switches per
   station, each its own encoder and mount, all fed by the same source.
-- **Always on air, cheap when unheard.** The clock keeps decoding; the encoder only runs
-  while a mount is open.
-- **A trained picker, not a prompt.** Up to six recent airings are the context; every
+- **Always on air, cheap when unheard.** The clock keeps decoding and the picker keeps
+  programming; the encoder only runs while a mount is open.
+- **A trained picker, not a prompt.** Up to six recent picks are the context — the track
+  on air plus the picks behind it, stopping at the most recent rotation — and every
   eligible track is scored with `rxavier/spica-ranker`; the station samples from the top
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
-  On top of that, every pick removes what is on air, everything queued, the last 40
-  plays, the last 12 record artists and the album that just finished.
+  On top of that, every pick removes what is on air (pick or rotation), everything
+  queued, the last 40 picked tracks, the current artist plus the last 11 picked artists,
+  and the album that just finished.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
@@ -43,9 +45,9 @@ to costs a decode, not an encode; with two stations on air the process sits at r
   (genre, year, artist) lower the score of a candidate whose key is common in the last
   40 picks. They never remove a track; the ranker still picks the best of what is on
   offer, just with a nudge away from the recent lane.
-- **The rotation is the fallback.** A pool of the station's tracks keeps it on air when
-  nobody is listening or a pick cannot be made, with no album adjacency and no artist
-  within twelve placements.
+- **The rotation is the fallback.** The picker programs whenever the station is on air;
+  the pool of the station's tracks only fills the gaps (cold start, ranker failure, a
+  restart), with no album adjacency and no artist within twelve placements.
 - **Genres and popularity are station rules.** Genres decide what may play; popularity
   is an optional band inside each artist, so a niche act is not filtered out for being
   less played than a mainstream one.
@@ -139,8 +141,9 @@ its first appearance costs nothing, the second costs 2, the third 4. The year ax
 uses equal-population deciles of the station's own known years, not calendar
 decades.
 
-Nothing is removed and no seats are reserved. The hard guards (last 40 tracks, last 12
-artists, album adjacency) stay, and a candidate with a high enough score can still win.
+Nothing is removed and no seats are reserved. The hard guards (the current track plus the
+last 40 picks, the current artist plus the last 11 picked artists, album adjacency) stay,
+and a candidate with a high enough score can still win.
 The defaults are off; the simulator has `--penalize-genre`, `--penalize-year` and
 `--penalize-artist`, and reports the chosen score against the best raw score so the
 cost is measurable before a station turns one on.
@@ -152,7 +155,7 @@ candidates at or above **0.8** are removed from the picker and from the fallback
 rotation. It is the tagger's own instrumentalness, not a separate classifier.
 
 `penalize_transition` is a soft score penalty against hard energy/valence cuts. It
-takes the tags of the **last played/queued track** and subtracts
+takes the tags of the **track on air** (pick or rotation) and subtracts
 `8 × max(0, max(|energy−last|, |valence−last|) − 0.15)` from each candidate. Moves
 inside the deadband are free; a .4 flip pays about two logits. It uses the two most
 reliable tag axes and leaves the ranking otherwise untouched.
@@ -360,10 +363,11 @@ The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. Th
 image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;
 the state lives in `state/analysis.db` and `state/models/`.
 
-A station nobody listens to is cheap: the picker only picks for a station with a live
-mount and a listener, and the encoders close after 90 seconds without one. Idle, the picker is
-about 190 MB and about 4% of one core with two stations on air. One analysis process
-adds ~10 MB for the ranker plus the extractor's own short-lived process.
+A station nobody listens to is cheap: the mixers keep decoding, the encoders close after
+90 seconds without a listener, and the picker keeps programming (one rank pass every few
+minutes). Idle, the picker is about 190 MB and about 4% of one core with two stations on
+air. One analysis process adds ~10 MB for the ranker plus the extractor's own short-lived
+process.
 
 ## State
 

@@ -12,7 +12,8 @@ appeared once, and the first appearance should cost nothing. Genre and year use
 a share of the window, so a broad station is not flattened by its own breadth.
 
 Nothing is removed and no seats are reserved: the ranker still decides, and the
-hard guards (last 40 tracks, last 12 artists, album adjacency) are unchanged.
+hard guards (the current track plus the last 40 picks, the current artist plus the last
+11 picked artists, album adjacency) are unchanged.
 The year axis uses equal-population buckets of the station's own years, not
 calendar decades, so a small or narrow library still gets meaningful slices.
 """
@@ -100,7 +101,7 @@ def enabled(station) -> tuple[str, ...]:
 
 
 def recent_counts(lib, track_ids, buckets: EraBuckets) -> dict[str, Counter]:
-    """Count genre/year bucket/artist in the recent play ids."""
+    """Count genre/year bucket/artist in the recent picked ids."""
     ids = [str(track_id) for track_id in track_ids if track_id]
     rows = track_queries.tracks_by_ids(
         lib.conn, ids, "id, genre, year, mbz_year, artist")

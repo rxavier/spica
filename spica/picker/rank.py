@@ -1,10 +1,10 @@
 """The pick: score the station's live candidate set and choose one track.
 
 E is the station's rules, X the live guards and C = E - X. The ranker scores every
-candidate embedding against the last six picker picks (plus the track on air when it
-came from the rotation) and the choice is argmax or a sample from the top k, thinned
-to one track per artist and album. Without a context, or with too little of C
-embedded, the station draws uniformly from C.
+candidate embedding against the picks back to the most recent rotation, always
+including the track on air (even when the rotation is playing it), and the choice is
+argmax or a sample from the top k, thinned to one track per artist and album. Without
+a context, or with too little of C embedded, the station draws uniformly from C.
 """
 
 from __future__ import annotations
@@ -13,18 +13,21 @@ import random
 
 import numpy as np
 
-from .. import config, navidrome, queue
+from .. import config, navidrome
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
 from . import memory, penalties
 from .schemas import Pick
 
 CONTEXT = 6
+# Guard relaxation when the full set leaves nothing playable: drop the pick-history
+# track window, then the pick-history artist window, then album adjacency. The
+# current track and everything queued stay blocked in every rung.
 LADDER = (
-    (memory.TRACK_WINDOW, memory.ARTIST_WINDOW, True),
-    (1, memory.ARTIST_WINDOW, True),
-    (1, 1, True),
-    (1, 1, False),
+    (memory.TRACK_PICKS, memory.ARTIST_PICKS, True),
+    (0, memory.ARTIST_PICKS, True),
+    (0, 0, True),
+    (0, 0, False),
 )
 
 
@@ -32,9 +35,7 @@ def candidates(lib, station, *, log=None, recent=None, history=None,
                queued=None):
     """E minus X, relaxing the windows only when they leave nothing."""
     if recent is None:
-        recent = memory.read_recent(
-            station, span=max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT),
-            history=history, queued=queued)
+        recent = memory.read_recent(station, history=history, queued=queued)
     rows = lib.station_rows(station)
     if not rows:
         # A station whose rules match nothing is on air with the whole library,
@@ -43,9 +44,9 @@ def candidates(lib, station, *, log=None, recent=None, history=None,
         rows = track_queries.playable_tracks(lib.conn)
         if log:
             log(f"picker: {station.id} matched nothing; using the whole library")
-    for track_window, artist_window, albums in LADDER:
-        blocked = memory.guards(lib, station, track_window=track_window,
-                                artist_window=artist_window, albums=albums,
+    for track_picks, artist_picks, albums in LADDER:
+        blocked = memory.guards(lib, station, track_picks=track_picks,
+                                artist_picks=artist_picks, albums=albums,
                                 recent=recent)
         out = [row for row in rows if blocked.allows(row)]
         if out:
@@ -53,40 +54,31 @@ def candidates(lib, station, *, log=None, recent=None, history=None,
     return list(rows)
 
 
-def _is_pick(entry) -> bool:
-    """Whether a ledger line came from the picker.
-
-    `dj` is the source `plays` gives a track that is in the pick log; a missing
-    source is a simulation's synthetic history, where every entry is a pick.
-    """
-    return str(entry.get("source") or "") in ("", "dj")
-
-
 def _context(lib, station, embeddings, history=None, queued=None, recent=None):
-    """The last six picker picks (and what is on air now), oldest first.
+    """The context vectors, oldest first.
 
-    The pool rotation is not the model's context: a station that ran unheard for an
-    hour should not have the next pick scored against an hour of tracks the picker
-    never chose. The one exception is the track playing right now when it came from
-    the rotation — it is what the next pick has to follow, so it stays at the end.
-    Including the queued picks is what keeps planning ahead autoregressive: with
-    KEEP_AHEAD=1 there is nothing queued at pick time, but a deeper queue would
-    otherwise be scored against a context that ignored the picks already made.
+    Only picks are fed to the model. The track on air is always included (it may be
+    a rotation someone just joined mid-song), then the picks before it, stopping at
+    the most recent rotation: a rotation run is a gap, not a random sequence to score
+    against. Queued picks are not context yet — they have not been listened to.
     """
     if embeddings is None:
         return []
     if recent is None:
-        plays = (queue.recent(station, memory.TRACK_WINDOW)
-                 if history is None else list(history))
-        recent = memory.Recent(tuple(plays), tuple(queued or ()))
+        recent = memory.read_recent(station, history=history, queued=queued)
     plays = list(recent.plays)
-    picked = [entry for entry in plays if _is_pick(entry)]
-    if plays and not _is_pick(plays[-1]):
-        picked.append(plays[-1])
-    ids = [str(entry.get("id") or "") for entry in picked]
-    ids += list(recent.queued)
+    if not plays:
+        return []
+    ids = [str(plays[-1].get("id") or "")]
+    for entry in reversed(plays[:-1]):
+        if not memory.is_pick(entry):
+            break
+        ids.append(str(entry.get("id") or ""))
+        if len(ids) >= CONTEXT:
+            break
+    ids.reverse()
     vectors = []
-    for track_id in ids[-CONTEXT:]:
+    for track_id in ids:
         if track_id and track_id in embeddings:
             vectors.append(embeddings.vectors[embeddings.rows[track_id]])
     return vectors
@@ -161,8 +153,7 @@ def pick_next(lib, station: config.Station, *,
     calls leave them None and read the station's own state.
     """
     rng = rng or random.Random()
-    span = max(memory.TRACK_WINDOW, memory.ARTIST_WINDOW, CONTEXT)
-    recent = memory.read_recent(station, span=span, history=history, queued=queued)
+    recent = memory.read_recent(station, history=history, queued=queued)
     rows = candidates(lib, station, recent=recent)
     if not rows:
         return None
@@ -211,14 +202,18 @@ def pick_next(lib, station: config.Station, *,
 
     ceiling = float(np.max(raw))
     scores = raw.copy()
-    recent_ids = recent.ids
+    pick_ids = [str(entry.get("id") or "") for entry in recent.picks]
     if axes:
         buckets = lib.caches.era_buckets(station)
         counts = penalties.recent_counts(
-            lib, recent_ids[-penalties.REPEAT_WINDOW:], buckets)
+            lib, pick_ids[-penalties.REPEAT_WINDOW:], buckets)
         scores = scores - penalties.penalty_for_rows(analysed, counts, buckets, axes)
     if station.penalize_transition and tag_map:
-        scores -= penalties.transition_penalty(analysed, tag_map, recent_ids)
+        # The jump is measured from what is on air, not from the last pick: someone
+        # may have joined mid-song and the rotation may be what they hear.
+        current_ids = ([str(recent.plays[-1].get("id") or "")]
+                       if recent.plays else [])
+        scores -= penalties.transition_penalty(analysed, tag_map, current_ids)
 
     pool = top_candidates(scores, station, rows=analysed)
     index = _draw(scores, pool, station, rng)
