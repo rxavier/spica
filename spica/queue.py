@@ -77,11 +77,12 @@ def queued(station: config.Station) -> str:
 # the last few dozen picks, the pages need recent history, and nothing needs every
 # airing since install. A file is rewritten only when it outgrows the byte cap, so
 # the common path is one append. At the observed pace, 10k plays is about a month
-# and 2.5k picks is about a week.
+# and 2.5k picks is about a week. The pick cap must stay above the worst-case tail
+# (a pick line with 64 top entries runs to ~7.5 KB, so 2.5k lines is ~19 MB).
 PLAYS_KEPT = 10_000
 PLAYS_MAX_BYTES = 3_500_000
 PICKS_KEPT = 2_500
-PICKS_MAX_BYTES = 6_000_000
+PICKS_MAX_BYTES = 25_000_000
 
 
 def _trim(path: Path, keep: int, max_bytes: int) -> None:

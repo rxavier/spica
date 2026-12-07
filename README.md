@@ -21,7 +21,7 @@ The second is a **deliberately trimmed feature set**, to spend almost nothing on
 resources. There is no DJ voice, no shows, no jingles, and no always-on analysis stack:
 the picker is rules, the live guards, and a local ranker. A station nobody is listening
 to costs a decode and a rank pass, not an encode; with two stations on air the process
-sits at roughly 190 MB and about 4% of one core.
+sits at roughly 190 MB and a few percent of one core.
 
 ## What it does
 
@@ -29,14 +29,14 @@ sits at roughly 190 MB and about 4% of one core.
   station, each its own encoder and mount, all fed by the same source.
 - **Always on air, cheap when unheard.** The clock keeps decoding and, by default, the
   picker keeps programming; the encoder only runs while a mount is open.
-- **A trained picker, not a prompt.** Up to six recent picks are the context — the track
-  on air plus the picks behind it, stopping at the most recent rotation — and every
+- **A trained picker, not a prompt.** Up to six recent tracks are the context — the track
+  on air plus up to five picks behind it, stopping at the most recent rotation — and every
   eligible track is scored with `rxavier/spica-ranker`; the station samples from the top
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
   On top of that, every pick removes what is on air (pick or rotation), everything
   queued, the last 40 picked tracks, the current artist plus the last 11 picked artists,
-  and the album that just finished.
+  and the album on air.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
@@ -49,6 +49,9 @@ sits at roughly 190 MB and about 4% of one core.
   is on air; a station can set `always_pick: false` to pick only while somebody is
   listening. The pool of the station's tracks fills the gaps (cold start, ranker
   failure, a restart), with no album adjacency and no artist within twelve placements.
+  Picks are what the picker programmed, whether or not anyone heard them; rotation is
+  transport. With `always_pick: false`, an artist the rotation just played is not in the
+  guard until the picker itself plays it.
 - **Genres and popularity are station rules.** Genres decide what may play; popularity
   is an optional band inside each artist, so a niche act is not filtered out for being
   less played than a mainstream one.
@@ -347,8 +350,8 @@ The slice sizes, MusicBrainz TTL, poll cadence, gain margins, encoder idle windo
 the 30 s minimum track are constants in `spica/config.py`; they are tuned together
 rather than per install.
 
-The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`) live in
-`stations.json` and are edited in the console.
+The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`, `always_pick`)
+live in `stations.json` and are edited in the console.
 
 ## Operations
 
@@ -368,9 +371,9 @@ the state lives in `state/analysis.db` and `state/models/`.
 A station nobody listens to is cheap: the mixers keep decoding, the encoders close after
 90 seconds without a listener, and by default the picker keeps programming (one rank pass
 every few minutes). Set `always_pick: false` on a station to pick only while a listener is
-present. Idle, the picker is about 190 MB and about 4% of one core with two stations on
-air. One analysis process adds ~10 MB for the ranker plus the extractor's own short-lived
-process.
+present. Idle, the picker is about 190 MB and a few percent of one core with two stations
+on air. One analysis process adds ~10 MB for the ranker plus the extractor's own
+short-lived process.
 
 ## State
 
@@ -388,10 +391,11 @@ state/
   art/, logs/
 ```
 
-Both ledgers are append-only but bounded. The play log is rewritten to its newest
-10,000 airings once it passes 3.5 MB (about a month at a typical pace); the pick log
-keeps the newest 2,500 picks once it passes 6 MB. The picker only needs the last few
-dozen picks, so the tails are the whole working set.
+Both ledgers are append-only but bounded. The play log keeps its newest 10,000 airings
+(about a month at a typical pace) and is cut back once it passes 3.5 MB, so it holds up
+to roughly 20k airings; the pick log keeps its newest 2,500 picks (about a week) and is
+cut back once it passes 25 MB. The picker only needs the last few dozen picks, so the
+tails are the whole working set.
 
 The index is disposable; the feature store is hours of CPU, so a backup should include
 `state/analysis.db` (or accept a re-analysis) and `config/`. Deleting `analysis.db` is

@@ -7,7 +7,7 @@ model-facing concept any more.
 |---|---|---|
 | picker | `spica/picker/rank.py` | One pick: eligible tracks minus the live guards, context, score, choose. |
 | candidate | `rank.candidates` | A station's tracks after its rules and the live exclusions. |
-| guards | `spica/picker/memory.py` | On air, queued, the current track plus the last 40 picked tracks, the current artist plus the last 11 picked artists, last album. |
+| guards | `spica/picker/memory.py` | On air, queued, the current track plus the last 40 picked tracks, the current artist plus the last 11 picked artists, and the album on air. |
 | context | `rank._context` | The track on air plus the picks behind it, back to the most recent rotation (at most six); a rotation run is a gap, not context. |
 | top-k | `rank._draw` | Sample from the k best scores, thinned to one track per artist and album, with a temperature. |
 | argmax | `rank._draw` | Take the single best score. |

@@ -60,7 +60,7 @@ def _context(lib, station, embeddings, history=None, queued=None, recent=None):
     Only picks are fed to the model. The track on air is always included (it may be
     a rotation someone just joined mid-song), then the picks before it, stopping at
     the most recent rotation: a rotation run is a gap, not a random sequence to score
-    against. Queued picks are not context yet — they have not been listened to.
+    against. Queued picks are not context yet — they have not aired.
     """
     if embeddings is None:
         return []

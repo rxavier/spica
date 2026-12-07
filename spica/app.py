@@ -1,7 +1,8 @@
-"""HTTP surface + the loop that feeds listened-to stations.
+"""HTTP surface + the loop that feeds the stations.
 
-One process: uvicorn serves /status while a background task asks the picker for
-a next track only on stations that have a listener.
+One process: uvicorn serves /status while a background task asks the picker for the
+next track. By default it does that whether or not anybody is listening; a station with
+``always_pick`` off waits for a live mount and a listener.
 """
 
 from __future__ import annotations

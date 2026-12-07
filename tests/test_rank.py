@@ -75,7 +75,7 @@ def test_candidates_drop_the_last_forty_picks_on_air_and_queued(
 def test_the_artist_window_blocks_another_track_by_a_recent_artist(
         lib, station, monkeypatch):
     # t39 is the on-air track and by "Same"; t40..t44 are also "Same". The guard
-    # is the current artist plus the last 11 picked artists, not the last 12 plays.
+    # is the current artist plus the last 11 picked artists.
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     conn = lib.conn
     with conn:
@@ -89,7 +89,7 @@ def test_the_artist_window_blocks_another_track_by_a_recent_artist(
     assert got == {"t44"}, got
 
 
-def test_the_album_of_the_track_that_just_finished_is_out(lib, station, monkeypatch):
+def test_the_album_of_the_track_on_air_is_out(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     conn = lib.conn
     with conn:
@@ -405,6 +405,20 @@ def test_a_pick_before_a_long_rotation_run_is_still_in_the_guard(lib, station):
     assert navidrome.name_key("A00") in blocked.artists, (
         "the earlier pick's artist is still in the 12-artist guard"
     )
+
+
+def test_rotation_airings_are_not_in_the_guard_windows(lib, station):
+    history = [
+        {"id": "t00", "source": "dj"},
+        {"id": "t01", "source": "fallback_rotation"},
+        {"id": "t02", "source": "dj"},
+    ]
+    recent = memory.read_recent(station, history=history, queued=[])
+    blocked = memory.guards(lib, station, recent=recent)
+
+    assert {"t00", "t02"} <= blocked.ids
+    assert "t01" not in blocked.ids, "a rotation airing is not guard history"
+    assert navidrome.name_key("A01") not in blocked.artists
 
 
 def test_a_simulated_history_has_no_sources_and_all_counts(lib, station):

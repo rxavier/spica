@@ -1,15 +1,8 @@
 """The live exclusion set: what may not air again right now.
 
-Recomputed at every pick. Only *picks* are evidence that somebody listened; the
-fallback rotation is transport between picks, so it does not fill the repeat
-windows. The one exception is the track on air right now: it is playing whether the
-picker chose it or the rotation did, and someone may have just joined mid-song, so
-it always joins the guard.
-
-Windows are therefore counted in picks, not plays: the current track plus the last
-40 picked tracks, and the current artist plus the last 11 picked artists. The
-windows only ever relax when the guards leave nothing to play; the on-air and
-queued exclusions never do.
+Counts picks, the track on air, and everything queued; the fallback rotation is
+transport between picks, not guard history. The windows only relax when the guards
+leave nothing to play; the on-air and queued exclusions never do.
 """
 
 from __future__ import annotations
@@ -37,10 +30,6 @@ class Recent:
 
     plays: tuple[dict, ...]
     queued: tuple[str, ...]
-
-    @property
-    def ids(self) -> list[str]:
-        return [str(entry.get("id") or "") for entry in self.plays] + list(self.queued)
 
     @property
     def picks(self) -> tuple[dict, ...]:
@@ -114,7 +103,8 @@ def guards(lib, station, *, track_picks: int = TRACK_PICKS,
     only", never "nothing on air".
     """
     if recent is None:
-        recent = read_recent(station, history=history, queued=queued)
+        recent = read_recent(station, history=history, queued=queued,
+                             need=max(track_picks, artist_picks, 1))
     plays = list(recent.plays)
     queued = list(recent.queued)
     current = plays[-1] if plays else None
