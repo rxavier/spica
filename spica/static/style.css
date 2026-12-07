@@ -193,9 +193,9 @@ a { color: var(--brass-ink); }
 /* the red backing is the level meter; --level comes from player.js (0..1) */
 .grille::before {
   content: ""; position: absolute; inset: 0;
-  background: radial-gradient(120% 90% at 30% 62%, var(--red-lit), var(--red) 55%, var(--maroon) 100%);
-  opacity: calc(.7 + .3 * var(--level, 0));
-  transform: scaleY(calc(.72 + .28 * var(--level, 0)));
+  background: radial-gradient(120% 100% at 35% 70%, var(--red-lit), var(--red) 58%, #8e1410 100%);
+  opacity: calc(.35 + .65 * var(--level, 0));
+  transform: scaleY(calc(.25 + .75 * var(--level, 0)));
   transform-origin: 50% 100%;
 }
 /* brass ribs over the backing */
@@ -368,7 +368,7 @@ a { color: var(--brass-ink); }
 
 .chin {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   grid-template-areas:
     "play mark settings"
     "play pill settings"
@@ -380,6 +380,7 @@ a { color: var(--brass-ink); }
 
 .play {
   grid-area: play;
+  justify-self: start;
   align-self: center;
   width: 56px; height: 56px; flex: none;
   border: 0; padding: 0; border-radius: 50%;
@@ -441,6 +442,7 @@ a { color: var(--brass-ink); }
 
 .settings {
   grid-area: settings;
+  justify-self: end;
   display: flex; align-items: center; gap: 1.1rem; flex-wrap: wrap;
   justify-content: flex-end;
 }
@@ -830,8 +832,11 @@ fieldset.inline { display: flex; gap: .6rem; flex-wrap: wrap; align-items: cente
   box-shadow: 0 1px 2px rgba(75, 21, 10, .08);
 }
 .merge-bar .sub { margin: 0; white-space: normal; }
-.merge-bar form { margin: 0; }
+.merge-bar form { margin: 0; min-width: 0; }
 .merge-bar button { flex: none; }
+.merge-bar button, .merge-bar .link {
+  max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere;
+}
 .merge-bar .link { color: var(--brass-ink); }
 
 /* multiselect */
@@ -955,6 +960,13 @@ details summary { cursor: pointer; }
 .picklog .top-scores li.picked .score { color: var(--brass-ink); font-weight: 700; }
 .picklog .top-scores li.picked .candidate { font-weight: 600; }
 
+@media (max-width: 48rem) {
+  .picklog summary { grid-template-columns: 9.5rem minmax(0, 1fr); }
+  .picklog summary .who { min-width: 0; }
+  .picklog summary .said { grid-column: 2; }
+  .picklog .body { padding-left: .4rem; }
+}
+
 /* htmx */
 .htmx-indicator { display: none; font: .68rem/1.3 var(--mono); letter-spacing: .1em; color: var(--soft); }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }
@@ -979,17 +991,17 @@ input:disabled, textarea:disabled { opacity: .55; }
   .dial { justify-self: center; max-width: 20rem; }
 
   .chin {
-    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
     grid-template-areas:
-      "play mark"
-      "settings settings"
-      "pill pill"
-      "err err";
+      "play mark ."
+      "settings settings settings"
+      "pill pill pill"
+      "err err err";
     gap: .55rem 1rem;
     padding-top: .9rem;
   }
   .chin-mark { align-self: center; }
-  .settings { justify-content: center; }
+  .settings { justify-self: stretch; justify-content: center; }
   .pill { margin-top: .1rem; }
 
   .info .song { font-size: 1.55rem; }

@@ -1,7 +1,7 @@
 {% set ns = namespace(active=0) %}
 {% for s in stations %}{% if s.id == station.id %}{% set ns.active = loop.index0 %}{% endif %}{% endfor %}
 {% set last = stations|length - 1 if stations|length > 1 else 1 %}
-{% set needle = -55 + 110 * ns.active / last %}
+{% set needle = 0 if stations|length == 1 else -55 + 110 * ns.active / last %}
 {% set cover = ('/art/' ~ now.album_id ~ '?v=' ~ now.cover_tag) if now.album_id else '' %}
 <div id="station">
   <section class="cabinet" data-player
@@ -16,7 +16,7 @@
         <span class="ticks" aria-hidden="true"></span>
         {% for s in stations %}
           <span class="dn" aria-hidden="true" data-n="{{ loop.index }}"
-                style="--a: {{ '%.1f'|format(-55 + 110 * loop.index0 / last) }}deg"></span>
+                style="--a: {{ '%.1f'|format(0 if stations|length == 1 else -55 + 110 * loop.index0 / last) }}deg"></span>
         {% endfor %}
         <span class="bullseye" data-cover="{{ cover }}">
           {# The star sits under the cover, so a cover that never loads leaves the

@@ -324,7 +324,7 @@
     const keys = [...document.querySelectorAll(".presets .key")];
     const i = keys.findIndex((key) => key.classList.contains("is-on"));
     const n = Math.max(keys.length - 1, 1);
-    const deg = -55 + 110 * (Math.max(i, 0) / n);
+    const deg = keys.length <= 1 ? 0 : -55 + 110 * (Math.max(i, 0) / n);
     const value = deg.toFixed(1) + "deg";
     if (dial.style.getPropertyValue("--needle") !== value) {
       dial.style.setProperty("--needle", value);
@@ -439,6 +439,12 @@
     document.querySelectorAll("[data-refresh-visible]").forEach((el) => {
       htmx.trigger(el, "refresh");
     });
+  });
+
+  // A boosted admin navigation swaps the shell in place, so the browser keeps the
+  // old scroll position. A new page starts at the top.
+  document.addEventListener("click", (event) => {
+    if (event.target.closest(".sitenav a")) window.scrollTo(0, 0);
   });
 
   window.initPlayer = init;

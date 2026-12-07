@@ -107,8 +107,16 @@ def art(album_id: str, size: int | None = None):
     ART_DIR.mkdir(parents=True, exist_ok=True)
     cached = ART_DIR / f"{album_id}-{px}.jpg"
     if cached.exists() and cached.stat().st_size > 0:
-        return Response(cached.read_bytes(), media_type="image/jpeg",
-                        headers={"cache-control": "public, max-age=300"})
+        data = cached.read_bytes()
+        # An older build could cache a Subsonic error document here as if it were
+        # the image. Drop it and fetch again instead of serving the error for ever.
+        if not data.lstrip().startswith(b"{"):
+            return Response(data, media_type="image/jpeg",
+                            headers={"cache-control": "public, max-age=300"})
+        try:
+            cached.unlink()
+        except OSError:
+            pass
 
     # An album without art would otherwise go back to Navidrome on every poll, and
     # each of those is a blocking round trip. One marker covers every size.
