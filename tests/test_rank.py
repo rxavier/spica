@@ -64,7 +64,7 @@ def lib(tmp_path, monkeypatch, station):
     return Library(conn)
 
 
-def test_candidates_drop_the_last_forty_plays_on_air_and_queued(
+def test_candidates_drop_the_last_forty_picks_on_air_and_queued(
         lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: ["t44"])
     _history(station, [f"t{i:02d}" for i in range(40)])
@@ -74,7 +74,8 @@ def test_candidates_drop_the_last_forty_plays_on_air_and_queued(
 
 def test_the_artist_window_blocks_another_track_by_a_recent_artist(
         lib, station, monkeypatch):
-    # t39 is the on-air track and by "Same"; t40..t44 are also "Same".
+    # t39 is the on-air track and by "Same"; t40..t44 are also "Same". The guard
+    # is the current artist plus the last 11 picked artists.
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     conn = lib.conn
     with conn:
@@ -88,7 +89,7 @@ def test_the_artist_window_blocks_another_track_by_a_recent_artist(
     assert got == {"t44"}, got
 
 
-def test_the_album_of_the_track_that_just_finished_is_out(lib, station, monkeypatch):
+def test_the_album_of_the_track_on_air_is_out(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     conn = lib.conn
     with conn:
@@ -237,7 +238,7 @@ def test_the_simulation_appends_each_pick_to_the_context(lib, station, monkeypat
     assert result["artist_min_gap"] is None, "nine unique artists never repeat"
 
 
-def test_a_queued_pick_enters_the_context(lib, station, monkeypatch):
+def test_a_queued_pick_is_blocked_but_not_in_the_context(lib, station, monkeypatch):
     _ten(lib)
     ids = [f"t{i:02d}" for i in range(10)]
     lib.caches.embeddings = lambda: _embeddings(ids)
@@ -247,7 +248,9 @@ def test_a_queued_pick_enters_the_context(lib, station, monkeypatch):
     rank.pick_next(lib, station, history=[{"id": "t09"}], queued=["t00"],
                    rng=random.Random(0))
 
-    assert ranker.context_lengths == [2], "the aired track then the queued pick"
+    assert ranker.context_lengths == [1], "queued picks have not been listened to"
+    recent = memory.read_recent(station, history=[{"id": "t09"}], queued=["t00"])
+    assert "t00" in memory.guards(lib, station, recent=recent).ids
 
 
 def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
@@ -327,7 +330,7 @@ def test_station_duration_bounds_filter_candidates(lib, station):
     assert "t02" in got
 
 
-def test_the_context_skips_fallback_rotation_but_keeps_what_is_on_air(lib, station):
+def test_the_context_stops_at_the_current_rotation(lib, station):
     ids = [f"t{i:02d}" for i in range(6)]
     embeddings = _embeddings(ids)
     history = [
@@ -340,13 +343,82 @@ def test_the_context_skips_fallback_rotation_but_keeps_what_is_on_air(lib, stati
 
     context = rank._context(lib, station, embeddings, history=history, queued=[])
 
-    assert [int(vector[0]) for vector in context] == [0, 2, 4], (
-        "the picker's two picks, then the rotation track that is playing now"
+    assert [int(vector[0]) for vector in context] == [4], (
+        "a rotation run is a gap: only the current track is context"
     )
 
-    with_queued = rank._context(lib, station, embeddings, history=history,
-                                queued=["t05"])
-    assert [int(vector[0]) for vector in with_queued] == [0, 2, 4, 5]
+
+def test_the_context_keeps_the_picks_before_a_current_rotation(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    history = [
+        {"id": "t00", "source": "dj"},
+        {"id": "t01", "source": "dj"},
+        {"id": "t02", "source": "fallback_rotation"},  # the track on air
+    ]
+
+    context = rank._context(lib, station, _embeddings(ids), history=history,
+                            queued=[])
+
+    assert [int(vector[0]) for vector in context] == [0, 1, 2]
+
+
+def test_a_current_pick_after_a_rotation_starts_a_new_chain(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    history = [
+        {"id": "t00", "source": "dj"},
+        {"id": "t01", "source": "fallback_rotation"},
+        {"id": "t02", "source": "dj"},  # the track on air
+    ]
+
+    context = rank._context(lib, station, _embeddings(ids), history=history,
+                            queued=[])
+
+    assert [int(vector[0]) for vector in context] == [2], (
+        "the rotation before the current pick breaks the chain"
+    )
+
+
+def test_the_context_never_includes_a_queued_pick(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    context = rank._context(lib, station, _embeddings(ids),
+                            history=[{"id": "t00"}], queued=["t05"])
+    assert [int(vector[0]) for vector in context] == [0]
+
+
+def test_a_pick_before_a_long_rotation_run_is_still_in_the_guard(lib, station):
+    ids = [f"t{i:02d}" for i in range(6)]
+    history = (
+        [{"id": "t00", "source": "dj"},
+         {"id": "t01", "source": "dj"}]
+        + [{"id": "t02", "source": "fallback_rotation"}] * 28
+        + [{"id": "t03", "source": "dj"}]
+    )
+    recent = memory.read_recent(station, history=history, queued=[])
+    blocked = memory.guards(lib, station, recent=recent)
+
+    context = rank._context(lib, station, _embeddings(ids), history=history,
+                            queued=[])
+    assert [int(vector[0]) for vector in context] == [3], (
+        "the current pick is alone; the rotation run before it is a gap"
+    )
+    assert "t00" in blocked.ids, "the earlier pick is still in the 40-pick window"
+    assert navidrome.name_key("A00") in blocked.artists, (
+        "the earlier pick's artist is still in the 12-artist guard"
+    )
+
+
+def test_rotation_airings_are_not_in_the_guard_windows(lib, station):
+    history = [
+        {"id": "t00", "source": "dj"},
+        {"id": "t01", "source": "fallback_rotation"},
+        {"id": "t02", "source": "dj"},
+    ]
+    recent = memory.read_recent(station, history=history, queued=[])
+    blocked = memory.guards(lib, station, recent=recent)
+
+    assert {"t00", "t02"} <= blocked.ids
+    assert "t01" not in blocked.ids, "a rotation airing is not guard history"
+    assert navidrome.name_key("A01") not in blocked.artists
 
 
 def test_a_simulated_history_has_no_sources_and_all_counts(lib, station):

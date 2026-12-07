@@ -153,6 +153,10 @@ class Station:
     pick_mode: str = "topk"
     pick_k: int = 32
     pick_temperature: float = 1.0
+    # Program even while nobody is listening. The default is yes: the mixer's dummy
+    # sink keeps the clock moving and the encoders are demand-gated, so the only cost
+    # is the rank pass. A station can opt into picking only while a listener is there.
+    always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the last REPEAT_WINDOW
     # picks. They never remove a candidate.
@@ -267,6 +271,7 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
                 pick_k=int(item.get("pick_k") or 32),
                 pick_temperature=float(item.get("pick_temperature") or 1.0),
+                always_pick=bool(item.get("always_pick", True)),
                 penalize_genre=bool(item.get("penalize_genre", False)),
                 penalize_year=bool(item.get("penalize_year", False)),
                 penalize_artist=bool(item.get("penalize_artist", False)),

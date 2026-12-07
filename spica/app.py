@@ -1,7 +1,8 @@
-"""HTTP surface + the loop that feeds listened-to stations.
+"""HTTP surface + the loop that feeds the stations.
 
-One process: uvicorn serves /status while a background task asks the picker for
-a next track only on stations that have a listener.
+One process: uvicorn serves /status while a background task asks the picker for the
+next track. By default it does that whether or not anybody is listening; a station with
+``always_pick`` off waits for a live mount and a listener.
 """
 
 from __future__ import annotations
@@ -61,20 +62,20 @@ async def loop() -> None:
                 _close_if_silent(st, states)
                 if queue.queued(st):
                     continue
-                # No live mount among the station's streams means nobody can hear it,
-                # whatever presence says. Note this also pauses picking for a poll or
-                # two if Icecast itself hiccups and returns nothing: with no states,
-                # every mount reads as absent. That is the right trade — nobody can
-                # hear anything during an Icecast outage.
-                if icecast.live_mount(states, st) is None:
-                    LAST[st.id] = {**LAST.get(st.id, {}), "why": "off air — no mount"}
-                    continue
+                # A station can ask to be programmed only while somebody can hear it.
+                # The default programs continuously: the mixer's dummy sink keeps the
+                # source (and the play ledger) moving, and the encoders stay
+                # demand-gated, so the only cost of always ranking is the rank pass.
                 n = icecast.total_listeners(states, st)
-                presence_now = presence.report(st.id, n)
-                if not presence_now["listening"]:
-                    LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n,
-                                   "why": presence_now["reason"]}
-                    continue
+                if not st.always_pick:
+                    if icecast.live_mount(states, st) is None:
+                        LAST[st.id] = {**LAST.get(st.id, {}), "why": "off air — no mount"}
+                        continue
+                    presence_now = presence.report(st.id, n)
+                    if not presence_now["listening"]:
+                        LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n,
+                                       "why": presence_now["reason"]}
+                        continue
                 # One queue read gives both the wait count and the picker's
                 # exclusions; asking twice was a second telnet round-trip per pick.
                 waiting = await asyncio.to_thread(mixer.pending_uris, st)

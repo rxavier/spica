@@ -1,8 +1,8 @@
-"""The append-only ledgers: what played, and what the picker chose.
+"""The ledgers: what played, and what the picker chose.
 
-Both are JSONL files under the station's history directory. They only grow, so every
-reader here walks back from the end instead of parsing the whole file. The repeat
-windows live with the picker's guards, not here.
+Both are JSONL files under the station's history directory. The writers keep them to a
+bounded tail, so every reader here walks back from the end instead of parsing the whole
+file. The repeat windows live with the picker's guards, not here.
 """
 
 from __future__ import annotations
@@ -40,11 +40,10 @@ def picks_path(station: config.Station) -> Path:
 def read_tail(path: Path, count: int, block: int = 65536) -> list[str]:
     """The last `count` non-empty lines of a file, without reading the rest.
 
-    These files are append-only and never trimmed, so "the last fifteen plays" used
-    to mean parsing every line the station had ever aired — twice a minute, forever.
-    Reading backwards from the end costs the same at two hundred lines or two
-    million. A window that starts mid-line drops that line rather than decoding
-    half a character.
+    These files are append-only, so "the last fifteen plays" would otherwise mean
+    parsing every line the station had ever aired — twice a minute, forever. Reading
+    backwards from the end costs the same at two hundred lines or two million. A
+    window that starts mid-line drops that line rather than decoding half a character.
     """
     try:
         with path.open("rb") as fh:

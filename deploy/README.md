@@ -114,12 +114,12 @@ for the worker.
 
 ## Building the image yourself
 
-`compose.yaml` runs `ghcr.io/rxavier/spica:0.17.0` for the picker and init, and
-`ghcr.io/rxavier/spica:0.17.0-worker` for the worker. To build from source instead,
+`compose.yaml` runs `ghcr.io/rxavier/spica:0.18.0` for the picker and init, and
+`ghcr.io/rxavier/spica:0.18.0-worker` for the worker. To build from source instead,
 replace the `image:` lines in `init`, `picker` and `worker` with:
 
 ```yaml
-    build: https://github.com/rxavier/spica.git#v0.17.0
+    build: https://github.com/rxavier/spica.git#v0.18.0
 ```
 
 and give the worker a `build.target: worker`. With a local clone, use the two `dev`

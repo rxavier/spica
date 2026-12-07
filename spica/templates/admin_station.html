@@ -185,6 +185,13 @@
       </div>
     </div>
 
+    <div class="toggles">
+      <label class="toggle"><input type="checkbox" name="always_pick" value="on"
+             {% if item.get('always_pick', True) %}checked{% endif %}>
+        <span>always program</span><em>even when nobody is listening</em></label>
+    </div>
+    <p class="hint">On by default. Off means the picker only runs while a mount is live and somebody is listening; the fallback rotation fills the rest.</p>
+
     <div class="grid2">
       <div>
         <h3>Repeat penalties</h3>

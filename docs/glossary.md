@@ -7,8 +7,8 @@ model-facing concept any more.
 |---|---|---|
 | picker | `spica/picker/rank.py` | One pick: eligible tracks minus the live guards, context, score, choose. |
 | candidate | `rank.candidates` | A station's tracks after its rules and the live exclusions. |
-| guards | `spica/picker/memory.py` | On air, queued, last 40 plays, last 12 record artists, last album. |
-| context | `rank._context` | The last six picker picks with an embedding, plus the rotation track on air, oldest first. |
+| guards | `spica/picker/memory.py` | On air, queued, the current track plus the last 40 picked tracks, the current artist plus the last 11 picked artists, and the album on air. |
+| context | `rank._context` | The track on air plus the picks behind it, back to the most recent rotation (at most six); a rotation run is a gap, not context. |
 | top-k | `rank._draw` | Sample from the k best scores, thinned to one track per artist and album, with a temperature. |
 | argmax | `rank._draw` | Take the single best score. |
 | fallback | `rank.pick_next` | A uniform draw when there is no context or too little coverage. |
@@ -17,7 +17,7 @@ model-facing concept any more.
 | embedding | `spica/ranker.py` | The context-free 256-d track vector. |
 | ranker | `spica/ranker.py` | The published `rxavier/spica-ranker`, in numpy. |
 | rotation / pool | `spica/pool.py` | The shuffled fallback playlist, with artist and album spacing. |
-| standby | fallback rotation | Airings from the pool while the picker had nothing queued. |
+| standby | fallback rotation | Airings from the pool when no pick is queued: cold start, ranker failure, a restart. |
 | pick | `spica/picker/schemas.py` | One chosen track and the strategy that chose it. |
 | shelf (genres) | rollup | The operator's grouping of fine genre labels for station selection. |
 | popularity | `spica/popularity.py`, `track_popularity` | ListenBrainz listen counts, ranked as a percentile inside the artist; a station's min/max band reads it. |

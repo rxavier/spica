@@ -15,7 +15,7 @@ name: spica
 
 services:
   init:
-    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.17.0}
+    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.18.0}
     command: ["python", "-m", "spica.bootstrap"]
     user: "${PUID:-1000}:${PGID:-1000}"
     env_file: [.env]
@@ -65,7 +65,7 @@ services:
         condition: service_completed_successfully
 
   picker:
-    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.17.0}
+    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.18.0}
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     security_opt: ["no-new-privileges:true"]
@@ -89,7 +89,7 @@ services:
   worker:
     # The -worker image carries the analyzer (AGPL, see spica_analyzer/NOTICE).
     # The picker image stays MIT and does not include it.
-    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.17.0}-worker
+    image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.18.0}-worker
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     security_opt: ["no-new-privileges:true"]
