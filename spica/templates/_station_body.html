@@ -1,56 +1,76 @@
+{% set cover = ('/art/' ~ now.album_id ~ '?v=' ~ now.cover_tag) if now.album_id else '' %}
 <div id="station">
-  <nav class="presets" aria-label="stations">
-    {% for s in stations %}
-      <button type="button" class="key{% if s.id == station.id %} is-on{% endif %}"
-              hx-get="/s/{{ s.id }}/body" hx-target="#station" hx-swap="outerHTML"
-              hx-push-url="/s/{{ s.id }}">
-        <span class="label">{{ s.name }}</span>
-      </button>
-    {% endfor %}
-  </nav>
+  <section class="console" data-player
+           data-station="{{ station.id }}"
+           data-name="{{ station.name }}"
+           data-start="/s/{{ station.id }}/start"
+           data-state="/s/{{ station.id }}/state">
+    <nav class="presets" aria-label="stations">
+      {% for s in stations %}
+        <button type="button" class="key{% if s.id == station.id %} is-on{% endif %}"
+                hx-get="/s/{{ s.id }}/body" hx-target="#station" hx-swap="outerMorph"
+                hx-push-url="/s/{{ s.id }}"
+                {% if s.id == station.id %}aria-current="page"{% endif %}>
+          <span class="num">{{ "%02d"|format(loop.index) }}</span>
+          <span class="label">{{ s.name }}</span>
+        </button>
+      {% endfor %}
+    </nav>
 
-  {# Polls stop while the tab is in the background: nothing on this page is worth a
-     request nobody is there to read, and a hidden tab would otherwise keep the
-     ledger and the title moving for hours. #}
-  <div id="live" hx-get="/s/{{ station.id }}/live"
-       hx-trigger="every 5s [document.visibilityState === 'visible'], refresh"
-       data-refresh-visible hx-swap="innerHTML">
-    {% include "_live.html" %}
-  </div>
+    <div class="stage">
+      <div class="sleeve" id="sleeve">
+        {# The star sits under the cover, so a cover that never loads leaves the
+           sleeve looking off air instead of broken. #}
+        <span class="star" aria-hidden="true">
+          <svg viewBox="0 0 100 100"><path d="M50 10 L58 42 L90 50 L58 58 L50 90 L42 58 L10 50 L42 42 Z"/></svg>
+        </span>
+        {% if cover %}<img class="cover live" src="{{ cover }}" alt="">{% endif %}
+      </div>
 
-  <div class="controls" data-player
-       data-station="{{ station.id }}"
-       data-name="{{ station.name }}"
-       data-start="/s/{{ station.id }}/start"
-       data-state="/s/{{ station.id }}/state">
-    <button class="play" type="button" aria-label="listen">
-      <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.2v13.6L19 12z"/></svg>
-      <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="1.6"/></svg>
-    </button>
-    <div class="transport-line">
-      <span class="pill">press play</span>
-      <span class="vu" id="vu" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></span>
-      <span class="err"></span>
-      {% if station.stream_set|length > 1 %}
-        <label class="format" title="stream">
-          <span class="tag">fmt</span>
-          <select aria-label="stream format">
-            {% for c in station.stream_set %}
-              <option value="{{ c }}"{% if loop.first %} selected{% endif %}>{{ labels[c] }}</option>
-            {% endfor %}
-          </select>
-        </label>
-      {% endif %}
-      <div class="volume" title="volume">
-        <span class="tag">vol</span>
-        <input type="range" min="0" max="100" value="80" aria-label="volume">
+      {# The now block polls on its own; the sleeve above is outside it and copies
+         the cover across when the track changes. #}
+      <div class="playcol">
+        <div id="live" hx-get="/s/{{ station.id }}/live"
+             hx-trigger="every 5s [document.visibilityState === 'visible'], refresh"
+             data-refresh-visible hx-swap="innerMorph transition:true">
+          {% include "_live.html" %}
+        </div>
+
+        <div class="transport">
+          <button class="play" type="button" aria-label="listen">
+            <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.2v13.6L19 12z"/></svg>
+            <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="1.6"/></svg>
+          </button>
+          <span class="pill">press play</span>
+          <span class="meter" id="meter" aria-hidden="true"><i></i></span>
+          <span class="err"></span>
+
+          <div class="settings">
+            {% if station.stream_set|length > 1 %}
+              {# Not hx-morph-skip: the stations do not all publish the same codecs, so
+                 the option set has to morph. player.js restores the listener's pick. #}
+              <div class="fmt" role="radiogroup" aria-label="stream format"
+                   style="--count: {{ station.stream_set|length }}">
+                {% for c in station.stream_set %}
+                  <label><input type="radio" name="fmt" value="{{ c }}"
+                    {% if loop.first %}checked{% endif %}><span>{{ labels[c] }}</span></label>
+                {% endfor %}
+                <i class="slider" aria-hidden="true"></i>
+              </div>
+            {% endif %}
+            <label class="volume" title="volume">
+              <span class="tag">vol</span>
+              <input type="range" min="0" max="100" value="80" aria-label="volume">
+            </label>
+          </div>
+        </div>
       </div>
     </div>
-  </div>
+  </section>
 
   <div id="hist" hx-get="/s/{{ station.id }}/history"
        hx-trigger="every 60s [document.visibilityState === 'visible'], refresh"
-       data-refresh-visible hx-swap="innerHTML">
+       data-refresh-visible hx-swap="innerMorph">
     {% include "_history.html" %}
   </div>
 </div>

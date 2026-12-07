@@ -4,11 +4,16 @@
 (() => {
   const stream = document.getElementById("stream");
 
+  // htmx 4 swaps 4xx/5xx bodies into the target by default. The console answers a
+  // refusal with a redirect or a flash, not a fragment, so keep the 2.x behavior.
+  if (window.htmx) htmx.config.noSwap = [204, 304, "4xx", "5xx"];
+
   let ctx = null, analyser = null, wave = null, raf = 0, wanted = false;
   let current = null;              // the station currently loaded
   let playing = false;             // on air and wanted — kept here, not in the DOM
   let attempt = 0;                 // a newer listen() cancels an older one
-  let level = 0;                   // smoothed 0..1 for the arc
+  let level = 0;                   // smoothed 0..1 for the level meter
+  let wantCodec = "";              // the listener's chosen stream, kept across stations
 
   function playerbar() {
     return document.querySelector("[data-player]");
@@ -29,24 +34,17 @@
     if (cls !== "live") restArc();
   }
 
-  /* ---- the level: six bars, each with its own threshold ---- */
-
-  const BARS = [0.28, 0.44, 0.58, 0.70, 0.82, 0.93];
+  /* ---- the level: one red bar under the transport ---- */
 
   function setArc(value) {
-    const bars = document.querySelectorAll("#vu i");
-    if (!bars.length) return;
-    const v = Math.max(0, Math.min(1, value));
-    bars.forEach((bar, i) => {
-      const from = BARS[i] * 0.7;
-      const scale = v <= from ? 0 : Math.min(1, 0.3 + (v - from) * 2.4);
-      bar.style.setProperty("--v", scale.toFixed(2));
-    });
+    const meter = document.getElementById("meter");
+    if (!meter) return;
+    meter.style.setProperty("--level", Math.max(0, Math.min(1, value)).toFixed(2));
   }
 
   function restArc() {
     level = 0;
-    document.querySelectorAll("#vu i").forEach((bar) => bar.style.setProperty("--v", "0"));
+    document.getElementById("meter")?.style.setProperty("--level", "0");
   }
 
   function wire() {
@@ -108,8 +106,7 @@
   /* ---- which stream ---- */
 
   function chosenStream() {
-    const sel = playerbar()?.querySelector(".format select");
-    return sel ? sel.value : "";
+    return playerbar()?.querySelector('input[name="fmt"]:checked')?.value || "";
   }
 
   function streamQuery() {
@@ -252,42 +249,95 @@
 
   /* ---- wiring, re-run whenever the panel is swapped in ---- */
 
+  // Delegated, so a morph that replaces a child node never leaves a dead control
+  // behind: the listener survives on the bar itself.
   function wireBar() {
     const bar = playerbar();
     if (!bar || bar.dataset.wired === "1") return;
     bar.dataset.wired = "1";
-    bar.querySelector(".play").addEventListener("click", () => {
+    bar.addEventListener("click", (event) => {
+      if (!event.target.closest(".play")) return;
       if (isPlaying()) stop(); else listen();
     });
-    const fmt = bar.querySelector(".format select");
-    if (fmt) {
+    bar.addEventListener("change", (event) => {
+      const fmt = event.target.closest('input[name="fmt"]');
+      if (!fmt) return;
       // Changing format mid-song reconnects to the other mount; the station keeps
       // playing, the listener just joins a different encoder.
-      fmt.addEventListener("change", () => {
-        if (isPlaying()) {
-          stop();
-          listen();
-        }
-      });
+      wantCodec = chosenStream();
+      if (isPlaying()) {
+        stop();
+        listen();
+      }
+    });
+    bar.addEventListener("input", (event) => {
+      const vol = event.target.closest(".volume input");
+      if (!vol) return;
+      const v = Number(vol.value) / 100;
+      stream.volume = v;
+      stream.muted = v === 0;
+      paintVolume(vol);
+    });
+  }
+
+  function paintVolume(vol) {
+    const pct = Number(vol.value);
+    vol.style.setProperty(
+      "--track",
+      `linear-gradient(to right, var(--brass) 0 ${pct}%, var(--ivory-3) ${pct}% 100%)`
+    );
+  }
+
+  // The station body is morphed, so the browser's own checked/value properties can
+  // be reset by the incoming markup. Give the listener their format and volume back
+  // after every swap (the htmx 4 skip attribute keeps the whole old node, which is
+  // wrong for a station whose codecs differ).
+  function restoreSettings() {
+    const bar = playerbar();
+    if (!bar) return;
+    const fmt = [...bar.querySelectorAll('input[name="fmt"]')];
+    if (fmt.length) {
+      // A station may not publish the codec this listener picked; fall back to the
+      // first one so the group always has exactly one checked radio.
+      const pick = fmt.some((input) => input.value === wantCodec) ? wantCodec : fmt[0].value;
+      fmt.forEach((input) => { input.checked = input.value === pick; });
+      wantCodec = pick;
     }
     const vol = bar.querySelector(".volume input");
     if (vol) {
-      const paint = () => {
-        const pct = Number(vol.value);
-        vol.style.setProperty(
-          "--track",
-          `linear-gradient(to right, rgba(239,228,207,.85) 0 ${pct}%, rgba(239,228,207,.22) ${pct}% 100%)`
-        );
-      };
-      vol.value = String(Math.round(stream.volume * 100));
-      paint();
-      vol.addEventListener("input", () => {
-        const v = Number(vol.value) / 100;
-        stream.volume = v;
-        stream.muted = v === 0;
-        paint();
-      });
+      const v = Math.round(stream.volume * 100);
+      if (Number(vol.value) !== v) vol.value = String(v);
+      paintVolume(vol);
     }
+  }
+
+  // The sleeve is outside the polled fragment, so the cover is copied over from
+  // #live and crossfaded there: the node htmx would transition is not the node that
+  // changes.
+  function syncCover() {
+    const sleeve = document.getElementById("sleeve");
+    if (!sleeve) return;
+    const src = document.querySelector("#live [data-cover]")?.dataset.cover || "";
+    if ((sleeve.dataset.cover || "") === src) return;
+    sleeve.dataset.cover = src;
+    const star = sleeve.querySelector(".star");
+    const old = sleeve.querySelector("img.cover.live");
+    if (!src) {
+      old?.remove();
+      if (star) star.hidden = false;
+      return;
+    }
+    const next = new Image();
+    next.className = "cover";
+    next.alt = "";
+    next.addEventListener("load", () => {
+      if (star) star.hidden = true;
+      sleeve.append(next);
+      void next.offsetWidth;          // paint at opacity 0 before fading in
+      next.classList.add("shown");
+      setTimeout(() => old?.remove(), 320);
+    });
+    next.src = src;
   }
 
   /* Arriving on a station opens its mount so the first track is already being
@@ -324,6 +374,8 @@
     if (!bar) return;
     if (bar.dataset.name) document.title = bar.dataset.name + " · Spica";
     wireBar();
+    restoreSettings();
+    syncCover();
     if (!isPlaying()) restArc();
     bar.dataset.ready = "1";
     if (!current) {
@@ -368,12 +420,19 @@
     });
   });
 
+  // A boosted admin navigation swaps the shell in place, so the browser keeps the
+  // old scroll position. A new page starts at the top.
+  document.addEventListener("click", (event) => {
+    if (event.target.closest(".sitenav a")) window.scrollTo(0, 0);
+  });
+
   window.initPlayer = init;
-  document.body.addEventListener("htmx:afterSettle", init);
+  document.body.addEventListener("htmx:after:settle", init);
 
   /* The ledger changes only when the track changes, and the 5 s live swap is the
      signal. The 60 s poll is a safety net, not the primary path. */
   let lastTrack = null;
+  let lastStation = "";
 
   function noteTrack() {
     const el = document.querySelector("#live [data-track]");
@@ -387,14 +446,15 @@
     if (window.htmx) htmx.trigger("#hist", "refresh");
   }
 
-  document.body.addEventListener("htmx:afterSwap", (event) => {
-    const target = event.detail?.target || event.target;
-    if (!target) return;
-    if (target.id === "live") noteTrack();
-    else if (target.id === "station") {
+  // Every swap is worth a look: the live poll and the history poll share this
+  // listener, and noteTrack() is a no-op while the track is the same.
+  document.body.addEventListener("htmx:after:swap", () => {
+    const station = playerbar()?.dataset.station || "";
+    if (station !== lastStation) {
+      lastStation = station;
       lastTrack = null;
-      noteTrack();
     }
+    noteTrack();
   });
 
   init();

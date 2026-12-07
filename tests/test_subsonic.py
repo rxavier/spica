@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import stat
 
+import pytest
+
 from spica import config, subsonic
 
 
@@ -27,6 +29,28 @@ def test_an_empty_salt_file_is_replaced(tmp_path, monkeypatch):
     salt = subsonic._salt()
     assert len(salt) == 16
     assert (tmp_path / ".subsonic-salt").read_text(encoding="utf-8").strip() == salt
+
+
+def test_a_subsonic_error_document_is_not_cover_art(monkeypatch):
+    """A bad credential answers 200 with an error body; caching that as art poisons
+    the album, so it has to look like an unavailable cover instead."""
+
+    class _Response:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def read(self) -> bytes:
+            return b'{"subsonic-response": {"status": "failed", "error": {"code": 10}}}'
+
+    monkeypatch.setattr(subsonic.urllib.request, "urlopen", lambda url, timeout=0: _Response())
+    monkeypatch.setattr(subsonic.config, "NAVIDROME_USER", "u")
+    monkeypatch.setattr(subsonic.config, "NAVIDROME_PASS", "p")
+
+    with pytest.raises(subsonic.CoverUnavailable):
+        subsonic.cover_art("an-album")
 
 
 def test_a_transient_navidrome_status_is_retried(monkeypatch):

@@ -3,15 +3,19 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#bf5c35">
+  <meta name="theme-color" content="#e3d7bf">
   <title>Spica | {% block title %}Radio{% endblock %}</title>
   <link rel="icon" href="/static/favicon-48.png" type="image/png">
   <link rel="apple-touch-icon" href="/static/logo-128.png">
+  <link rel="preload" href="/static/oswald-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/player.js" defer></script>
 </head>
 <body>
+  {% set here = request.url.path if request else "" %}
+  {% set admin_area = here.startswith("/admin") and not here.endswith("/login") %}
+
   <header class="topbar">
     <div class="topbar-inner">
       <a class="brandmark" href="/" aria-label="Spica">
@@ -21,23 +25,34 @@
     </div>
   </header>
 
-  {% set here = request.url.path if request else "" %}
-  <nav class="sitenav">
+  {# player.js holds a reference to this node; any body-level swap would replace it
+     under the player and desync the page from what is actually playing. #}
+  <audio id="stream" preload="none" playsinline hx-preserve></audio>
+
+  {# Admin navigation without a reload: the nav's links are boosted and swap only the
+     shell, so the header, the audio element and the player state are never replaced.
+     The explicit `:inherited` suffixes are htmx 4's rule for hoisted attributes, and
+     scoping them to the nav keeps them off the fragment links and forms inside the
+     console. Never put boost on <body>: its default target would destroy #stream. #}
+  <main class="shell {% block main_class %}{% endblock %}">
+
     {% block nav %}
-    {% if here.startswith("/admin") and not here.endswith("/login") %}
+    {% if admin_area %}
       {% set admin_links = [("/admin/stations", "stations"), ("/admin/queue", "queue"),
                             ("/admin/library", "library"), ("/admin/genres", "genres")] %}
-      {% for href, label in admin_links %}
-        <a href="{{ href }}"{% if here == href or (href != "/admin" and here.startswith(href)) %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
-      {% endfor %}
-      <form method="post" action="/admin/logout"><button class="link" type="submit">Sign out</button></form>
+      <nav class="sitenav" hx-boost:inherited="true" hx-target:inherited="main.shell"
+           hx-select:inherited="main.shell" hx-swap:inherited="outerHTML transition:true show:none"
+           hx-push-url:inherited="true">
+        {% for href, label in admin_links %}
+          <a href="{{ href }}"{% if here == href or (href != "/admin" and here.startswith(href)) %} class="on" aria-current="page"{% endif %}>{{ label }}</a>
+        {% endfor %}
+        {# Signing out is a normal POST: a boosted swap would leave the console's
+           nav around the login form. #}
+        <form method="post" action="/admin/logout" hx-boost="false"><button class="link" type="submit">Sign out</button></form>
+      </nav>
     {% endif %}
     {% endblock %}
-  </nav>
 
-  <audio id="stream" preload="none" playsinline></audio>
-
-  <main class="shell {% block main_class %}{% endblock %}">
     {% block body %}{% endblock %}
   </main>
 

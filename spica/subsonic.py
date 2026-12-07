@@ -206,13 +206,19 @@ def cover_art(cover_id: str, size: int = 300) -> bytes:
     query = urllib.parse.urlencode({**_auth(), "id": cover_id, "size": str(size)})
     try:
         with _open(f"{_base()}/rest/getCoverArt?{query}", timeout=15, attempts=2) as r:
-            return r.read()
+            data = r.read()
     except urllib.error.HTTPError as exc:
         if exc.code == 404:
             return b""
         raise CoverUnavailable(f"HTTP {exc.code}") from exc
     except (urllib.error.URLError, OSError) as exc:
         raise CoverUnavailable(str(exc)) from exc
+    # A bad credential or an unknown album comes back as 200 and a Subsonic error
+    # document, not as an image. Cached as art, that poisons the album until the
+    # file is deleted, so treat it like any other unavailable cover.
+    if data.lstrip()[:1] == b"{":
+        raise CoverUnavailable("subsonic error document")
+    return data
 
 
 def download(song_id: str, target: Path) -> Path:
