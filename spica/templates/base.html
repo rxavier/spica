@@ -41,7 +41,7 @@
       {% set admin_links = [("/admin/stations", "stations"), ("/admin/queue", "queue"),
                             ("/admin/library", "library"), ("/admin/genres", "genres")] %}
       <nav class="sitenav" hx-boost:inherited="true" hx-target:inherited="main.shell"
-           hx-select:inherited="main.shell" hx-swap:inherited="innerHTML transition:true"
+           hx-select:inherited="main.shell" hx-swap:inherited="outerHTML transition:true show:none"
            hx-push-url:inherited="true">
         {% for href, label in admin_links %}
           <a href="{{ href }}"{% if here == href or (href != "/admin" and here.startswith(href)) %} class="on" aria-current="page"{% endif %}>{{ label }}</a>

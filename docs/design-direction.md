@@ -624,7 +624,13 @@ survive contact with the implementation, and neither changes the direction:
   `hx-select` reaches every request made inside the shell, so the artists pager and the
   job fragments were selected against `main.shell` and swapped empty. The nav carries
   the four `:inherited` attributes instead; the console's fragment links and forms keep
-  their own semantics.
+  their own semantics. The swap is `outerHTML` on `main.shell`: `hx-select` returns the
+  matched element itself, so `innerHTML` nested a second `<main>` inside the first.
+- **The leather case is in** (owner decision, 2026-12-07). The first pass quoted the
+  bare cabinet; the review asked for the object people know. The radio now sits in a
+  flat-illustrated brown sleeve with contrast stitching and a stitched handle. The
+  rendering language stays flat — no photoreal leather, grain or speculars — and this
+  supersedes the case-off reading of §3.3.
 - **The dial cover crossfades in JS, not through a view-transition group.** The dial is
   outside `#live` (so the 5 s poll does not repaint the needle), which means the node
   that htmx transitions is not the node whose artwork changes. `syncCover()` copies the

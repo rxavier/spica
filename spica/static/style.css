@@ -149,13 +149,61 @@ a { color: var(--brass-ink); }
 
 #station { max-width: 56rem; margin: 0 auto; }
 
+/* The carry case: brown leather, contrast stitching, a handle looping behind it.
+   Flat illustration, like the rest of the object — no photoreal grain or speculars. */
+.case {
+  position: relative;
+  margin: 4.2rem auto 0;
+  padding: .85rem;
+  border-radius: 26px;
+  background-color: #6f3f24;
+  background-image: var(--noise), linear-gradient(160deg, #8f5836 0%, #744327 46%, #55301b 100%);
+  background-size: 160px 160px, auto;
+  background-repeat: repeat, no-repeat;
+  background-blend-mode: multiply, normal;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 236, 214, .18),
+    0 1px 2px rgba(75, 21, 10, .2),
+    0 22px 46px rgba(75, 21, 10, .24);
+}
+/* the stitch line, just inside the leather's edge */
+.case::before {
+  content: ""; position: absolute; inset: 6px;
+  border: 1px dashed rgba(246, 234, 214, .4);
+  border-radius: 21px;
+  pointer-events: none;
+}
+
+/* a strap that loops behind the case */
+.handle {
+  position: absolute;
+  left: 50%; top: -3rem;
+  translate: -50% 0;
+  width: 38%; min-width: 11rem; height: 6.8rem;
+  border: 13px solid #744327;
+  border-bottom: 0;
+  border-radius: 999px 999px 0 0;
+  background: transparent;
+  box-shadow: inset 0 0 0 1px rgba(45, 22, 10, .28);
+  z-index: 0;
+}
+.handle::after {
+  content: ""; position: absolute; inset: -6.5px;
+  border: 1px dashed rgba(246, 234, 214, .5);
+  border-bottom: 0;
+  border-radius: 999px 999px 0 0;
+}
+
 .cabinet {
   position: relative;
-  margin: 1.6rem auto 0;
-  padding: 1.1rem;
-  border-radius: var(--r-cabinet);
+  z-index: 1;
+  padding: 1.05rem;
+  border-radius: 18px;
   background: linear-gradient(180deg, var(--ivory-2), var(--ivory) 42%, var(--ivory-3));
-  box-shadow: inset 0 1px 0 rgba(255, 252, 244, .9), inset 0 -1px 0 rgba(75, 21, 10, .08), var(--shadow-object);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 244, .9),
+    inset 0 -1px 0 rgba(75, 21, 10, .08),
+    0 2px 6px rgba(45, 22, 10, .35);
 }
 
 .plate {
@@ -832,7 +880,7 @@ fieldset.inline { display: flex; gap: .6rem; flex-wrap: wrap; align-items: cente
   box-shadow: 0 1px 2px rgba(75, 21, 10, .08);
 }
 .merge-bar .sub { margin: 0; white-space: normal; }
-.merge-bar form { margin: 0; min-width: 0; }
+.merge-bar form { margin: 0; min-width: 0; max-width: 100%; }
 .merge-bar button { flex: none; }
 .merge-bar button, .merge-bar .link {
   max-width: 100%; white-space: normal; text-align: left; overflow-wrap: anywhere;
@@ -980,7 +1028,10 @@ input:disabled, textarea:disabled { opacity: .55; }
   .sitenav { justify-content: flex-start; gap: 1rem; }
   .sitenav form { margin-left: 0; padding-left: 0; border-left: 0; }
 
-  .cabinet { padding: .8rem; border-radius: 18px; }
+  .case { margin-top: 3.1rem; padding: .6rem; border-radius: 20px; }
+  .case::before { inset: 4px; border-radius: 16px; }
+  .handle { top: -2.4rem; height: 5.2rem; width: 44%; min-width: 8rem; border-width: 10px; }
+  .cabinet { padding: .8rem; border-radius: 14px; }
   .plate {
     grid-template-columns: 1fr;
     grid-template-areas: "dial" "grille" "keys";
