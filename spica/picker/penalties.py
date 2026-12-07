@@ -1,15 +1,26 @@
 """Score penalties for recently repeated genres, years and artists.
 
 Three independent station toggles. When one is on, every candidate's ranker
-logit is reduced by its recent repetition:
+logit is reduced by its recent repetition, one shape for all three axes:
 
-    genre/year: weight × count_in_window(key) / REPEAT_WINDOW
-    artist:     weight × max(0, count_in_window(artist) - 1)
+    penalty = min(CAP, RAMP[axis] × count_in_window(key))
 
-The artist term is count-based because that is the rotation the guards expose:
-an artist that already appeared twice should be pushed harder than one that
-appeared once, and the first appearance should cost nothing. Genre and year use
-a share of the window, so a broad station is not flattened by its own breadth.
+The ramp is the logit cost of one recent airing and the only per-axis constant;
+the cap is shared. Genre and year ramp at the cap over the 40-pick window, so a
+genre or era pays the cap only when it fills the window. The artist ramp is the
+cap over eight airings, which the guards make unreachable: an artist cannot air
+twice within eleven picks, so a candidate's count comes only from picks 12–40
+back and tops out at four. That is deliberate — the artist axis stays linear at
+about four logits across the rotation instead of flattening into a ban. The
+first repeat costs something on every axis, artists included: an artist last
+aired twelve picks ago is exactly the rotation question the penalty is there to
+answer.
+
+The cap is not decorative: the guard ladder zeroes the artist window when the
+library is nearly exhausted, and without it the penalty would run to forty.
+
+The artist key is the guard's key — album artist, normalised — so a repeat the
+picker already treats as "the same artist" is the repeat that gets penalised.
 
 Nothing is removed and no seats are reserved: the ranker still decides, and the
 hard guards (the current track plus the last 40 picks, the current artist plus the last
@@ -26,18 +37,22 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .. import navidrome
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
 
 REPEAT_WINDOW = 40
 
-# Logit penalties. Genre/year are per share of the 40-pick window; artist is per
-# repeat beyond the first. The ranker's logits spread roughly 3 over the top 32
-# candidates, so these are meaningful without swamping it.
-WEIGHTS = {
-    "genre": 8.0,
-    "year": 8.0,
-    "artist": 2.0,
+# One cap, one shape, one ramp per axis. Each ramp is the cap spread over the
+# count that axis would have to reach to be over-represented: a genre or era
+# filling the window, or an artist with eight airings. The ranker's logits spread
+# roughly 3 over the top 32 candidates, so the cap is meaningful without
+# swamping them.
+CAP = 8.0
+RAMP = {
+    "genre": CAP / REPEAT_WINDOW,
+    "year": CAP / REPEAT_WINDOW,
+    "artist": CAP / 8,
 }
 
 BUCKETS = 10
@@ -54,6 +69,24 @@ def effective_year(row) -> int:
     keys = row.keys() if hasattr(row, "keys") else ()
     mbz = row["mbz_year"] if "mbz_year" in keys else 0
     return int(mbz or 0) or int(row["year"] or 0)
+
+
+def effective_artist(row) -> str:
+    """The guard's artist key: the album artist, normalised.
+
+    ``memory.guards`` blocks on this key, so counting on it too means a track
+    credited to "X feat. Y" is a repeat of X, not a new artist. A row with
+    neither name key has no identity to count.
+    """
+    keys = row.keys() if hasattr(row, "keys") else ()
+    name = ((row["album_artist"] if "album_artist" in keys else "")
+            or (row["artist"] if "artist" in keys else ""))
+    return navidrome.name_key(str(name or ""))
+
+
+def axis_penalty(axis: str, count: int) -> float:
+    """The logit cost of ``count`` recent airings of one key on ``axis``."""
+    return min(CAP, RAMP[axis] * count)
 
 
 @dataclass(frozen=True)
@@ -104,7 +137,7 @@ def recent_counts(lib, track_ids, buckets: EraBuckets) -> dict[str, Counter]:
     """Count genre/year bucket/artist in the recent picked ids."""
     ids = [str(track_id) for track_id in track_ids if track_id]
     rows = track_queries.tracks_by_ids(
-        lib.conn, ids, "id, genre, year, mbz_year, artist")
+        lib.conn, ids, "id, genre, year, mbz_year, album_artist, artist")
     by_id = {row["id"]: row for row in rows}
     genres: Counter = Counter()
     years: Counter = Counter()
@@ -119,7 +152,7 @@ def recent_counts(lib, track_ids, buckets: EraBuckets) -> dict[str, Counter]:
         era = buckets.of(effective_year(row))
         if era is not None:
             years[era] += 1
-        artist = str(row["artist"] or "")
+        artist = effective_artist(row)
         if artist:
             artists[artist] += 1
     return {"genre": genres, "year": years, "artist": artists}
@@ -131,21 +164,19 @@ def penalty_for_rows(rows, counts: dict[str, Counter], buckets: EraBuckets,
     penalty = np.zeros(len(rows), dtype=np.float64)
     if not axes:
         return penalty
-    window = float(REPEAT_WINDOW)
     for i, row in enumerate(rows):
         if "genre" in axes:
             genre = str(row["genre"] or "")
             if genre:
-                penalty[i] += WEIGHTS["genre"] * counts["genre"].get(genre, 0) / window
+                penalty[i] += axis_penalty("genre", counts["genre"].get(genre, 0))
         if "year" in axes:
             era = buckets.of(effective_year(row))
             if era is not None:
-                penalty[i] += WEIGHTS["year"] * counts["year"].get(era, 0) / window
+                penalty[i] += axis_penalty("year", counts["year"].get(era, 0))
         if "artist" in axes:
-            artist = str(row["artist"] or "")
+            artist = effective_artist(row)
             if artist:
-                count = counts["artist"].get(artist, 0)
-                penalty[i] += WEIGHTS["artist"] * max(0, count - 1)
+                penalty[i] += axis_penalty("artist", counts["artist"].get(artist, 0))
     return penalty
 
 
@@ -174,6 +205,6 @@ def transition_penalty(rows, tag_map, recent_ids, *, weight: float = TRANSITION_
     return penalty
 
 
-__all__ = ["REPEAT_WINDOW", "WEIGHTS", "EraBuckets", "effective_year",
-           "era_buckets", "enabled", "recent_counts", "penalty_for_rows",
-           "transition_penalty"]
+__all__ = ["CAP", "RAMP", "REPEAT_WINDOW", "EraBuckets", "effective_artist",
+           "axis_penalty", "effective_year", "era_buckets", "enabled",
+           "recent_counts", "penalty_for_rows", "transition_penalty"]

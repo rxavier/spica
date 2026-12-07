@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from spica import config, features, mixer, navidrome, tags as tag_store
-from spica.picker import memory, rank
+from spica.picker import memory, penalties, rank
 from spica.picker.library import Library
 from tests.factories import insert_track
 
@@ -273,6 +273,18 @@ def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
     assert pick.track.id == "t43", pick.track.id
     assert pick.penalties == ("artist",)
     assert pick.detail()["top"] and len(pick.detail()["top"]) <= 8
+
+
+def test_recent_counts_keys_the_album_artist_through_the_index(lib):
+    # The guest credit is what the row and the SELECT have to agree on: drop
+    # `album_artist` from recent_counts' column list and this is the test that
+    # notices, while every pure `effective_artist` test keeps passing.
+    with lib.conn:
+        lib.conn.execute(
+            "UPDATE tracks SET artist = 'Bajofondo feat. Elvis Costello',"
+            " album_artist = 'Bajofondo' WHERE id = 't00'")
+    counts = penalties.recent_counts(lib, ["t00"], penalties.EraBuckets())
+    assert dict(counts["artist"]) == {navidrome.name_key("Bajofondo"): 1}
 
 
 def _tags(energy=0.5, valence=0.5, instrumental=0.0):

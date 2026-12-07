@@ -2,7 +2,7 @@
 
 Two normalisations, for two different questions — pick the one that answers yours:
 
-  - `name_key` / `artist_key`: is this the same artist? Accents, curly quotes,
+  - `name_key`: is this the same artist? Accents, curly quotes,
     typographic dashes and spacing are how a name was typed, not what it says.
   - `norm` / `title_key`: is this the same title Icecast announced? Icecast turns
     punctuation into "*", so anything outside letters and digits is noise.
