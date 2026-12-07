@@ -76,11 +76,12 @@ def queued(station: config.Station) -> str:
 # The ledgers are append-only; these are the tails worth keeping. The picker needs
 # the last few dozen picks, the pages need recent history, and nothing needs every
 # airing since install. A file is rewritten only when it outgrows the byte cap, so
-# the common path is one append.
-PLAYS_KEPT = 50_000
-PLAYS_MAX_BYTES = 16_000_000
-PICKS_KEPT = 500
-PICKS_MAX_BYTES = 8_000_000
+# the common path is one append. At the observed pace, 10k plays is about a month
+# and 2.5k picks is about a week.
+PLAYS_KEPT = 10_000
+PLAYS_MAX_BYTES = 3_500_000
+PICKS_KEPT = 2_500
+PICKS_MAX_BYTES = 6_000_000
 
 
 def _trim(path: Path, keep: int, max_bytes: int) -> None:

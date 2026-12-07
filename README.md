@@ -386,9 +386,9 @@ state/
 ```
 
 Both ledgers are append-only but bounded. The play log is rewritten to its newest
-50,000 airings once it passes 16 MB (about five months at a typical pace); the pick log
-keeps the newest 500 picks once it passes 8 MB. The picker only needs the last few dozen
-picks, so the tails are the whole working set.
+10,000 airings once it passes 3.5 MB (about a month at a typical pace); the pick log
+keeps the newest 2,500 picks once it passes 6 MB. The picker only needs the last few
+dozen picks, so the tails are the whole working set.
 
 The index is disposable; the feature store is hours of CPU, so a backup should include
 `state/analysis.db` (or accept a re-analysis) and `config/`. Deleting `analysis.db` is
