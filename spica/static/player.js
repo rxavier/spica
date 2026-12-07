@@ -4,6 +4,10 @@
 (() => {
   const stream = document.getElementById("stream");
 
+  // htmx 4 swaps 4xx/5xx bodies into the target by default. The console answers a
+  // refusal with a redirect or a flash, not a fragment, so keep the 2.x behavior.
+  if (window.htmx) htmx.config.noSwap = [204, 304, "4xx", "5xx"];
+
   let ctx = null, analyser = null, wave = null, raf = 0, wanted = false;
   let current = null;              // the station currently loaded
   let playing = false;             // on air and wanted — kept here, not in the DOM
@@ -369,11 +373,12 @@
   });
 
   window.initPlayer = init;
-  document.body.addEventListener("htmx:afterSettle", init);
+  document.body.addEventListener("htmx:after:settle", init);
 
   /* The ledger changes only when the track changes, and the 5 s live swap is the
      signal. The 60 s poll is a safety net, not the primary path. */
   let lastTrack = null;
+  let lastStation = "";
 
   function noteTrack() {
     const el = document.querySelector("#live [data-track]");
@@ -387,14 +392,15 @@
     if (window.htmx) htmx.trigger("#hist", "refresh");
   }
 
-  document.body.addEventListener("htmx:afterSwap", (event) => {
-    const target = event.detail?.target || event.target;
-    if (!target) return;
-    if (target.id === "live") noteTrack();
-    else if (target.id === "station") {
+  // Every swap is worth a look: the live poll and the history poll share this
+  // listener, and noteTrack() is a no-op while the track is the same.
+  document.body.addEventListener("htmx:after:swap", () => {
+    const station = playerbar()?.dataset.station || "";
+    if (station !== lastStation) {
+      lastStation = station;
       lastTrack = null;
-      noteTrack();
     }
+    noteTrack();
   });
 
   init();

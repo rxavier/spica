@@ -75,7 +75,7 @@
     if (button) exclude(button.dataset.excludeArtist);
   });
 
-  document.body.addEventListener('htmx:afterSwap', mark);
+  document.body.addEventListener('htmx:after:swap', mark);
   if (excludeBox) excludeBox.addEventListener('change', mark);
   mark();
 })();

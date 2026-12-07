@@ -35,7 +35,9 @@
     {% endblock %}
   </nav>
 
-  <audio id="stream" preload="none" playsinline></audio>
+  {# player.js holds a reference to this node; any body-level swap would replace it
+     under the player and desync the page from what is actually playing. #}
+  <audio id="stream" preload="none" playsinline hx-preserve></audio>
 
   <main class="shell {% block main_class %}{% endblock %}">
     {% block body %}{% endblock %}
