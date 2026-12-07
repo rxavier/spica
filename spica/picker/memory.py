@@ -20,10 +20,6 @@ from .. import mixer, navidrome, queue
 
 TRACK_PICKS = 40
 ARTIST_PICKS = 11
-# A station can run on rotation for days between listeners, so "the last 40 picks"
-# may be far back in the play ledger. The tail read grows until it has enough picks;
-# this cap keeps a pathological idle history from turning one pick into a full scan.
-PICK_LOOKBACK_MAX = 50_000
 
 
 def is_pick(entry) -> bool:
@@ -52,16 +48,20 @@ class Recent:
 
 
 def _read_plays(station, need: int) -> tuple[dict, ...]:
-    """The play tail, grown until it holds `need` picks or the ledger runs out."""
+    """The play tail, grown until it holds `need` picks or the ledger runs out.
+
+    The ledger is trimmed to a bounded tail, so "the ledger runs out" is a real
+    stopping point rather than a promise to scan years of rotation.
+    """
     want = max(1, need)
     grab = max(want * 2, 64)
     while True:
         plays = tuple(queue.recent(station, grab))
         if sum(1 for entry in plays if is_pick(entry)) >= want:
             return plays
-        if len(plays) < grab or grab >= PICK_LOOKBACK_MAX:
+        if len(plays) < grab:
             return plays
-        grab = min(grab * 2, PICK_LOOKBACK_MAX)
+        grab *= 2
 
 
 def read_recent(station, *, history=None, queued=None, need: int = TRACK_PICKS) -> Recent:
