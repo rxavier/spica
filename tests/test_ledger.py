@@ -26,6 +26,16 @@ def test_a_restart_reannounce_is_collapsed(station):
     assert [entry["id"] for entry in queue.recent(station, 2)] == ["a" * 22]
 
 
+def test_the_play_ledger_is_trimmed_to_its_tail(station, monkeypatch):
+    monkeypatch.setattr(queue, "PLAYS_KEPT", 3)
+    monkeypatch.setattr(queue, "PLAYS_MAX_BYTES", 10)
+    for i in range(6):
+        queue.record(station, f"t{i}", f"title {i}", f"artist {i}", "dj")
+    lines = station.history_file.read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["title"] for line in lines] == [
+        "title 3", "title 4", "title 5"]
+
+
 def test_recent_picks_are_oldest_first(station):
     write(station, ".picks.jsonl", [
         {"t": stamp(9000), "id": "a" * 22, "title": "x", "reason": "old"},

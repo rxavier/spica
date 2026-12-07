@@ -73,6 +73,27 @@ def queued(station: config.Station) -> str:
         return ""
 
 
+# The ledgers are append-only; these are the tails worth keeping. The picker needs
+# the last few dozen picks, the pages need recent history, and nothing needs every
+# airing since install. A file is rewritten only when it outgrows the byte cap, so
+# the common path is one append.
+PLAYS_KEPT = 50_000
+PLAYS_MAX_BYTES = 16_000_000
+PICKS_KEPT = 500
+PICKS_MAX_BYTES = 8_000_000
+
+
+def _trim(path: Path, keep: int, max_bytes: int) -> None:
+    """Keep the newest ``keep`` lines once the file outgrows ``max_bytes``."""
+    try:
+        if path.stat().st_size <= max_bytes:
+            return
+        lines = read_tail(path, keep)
+        atomic_write(path, "".join(line + "\n" for line in lines))
+    except OSError:
+        pass
+
+
 def record(station: config.Station, track_id: str, title: str, artist: str, source: str, why: str = "") -> None:
     station.history_file.parent.mkdir(parents=True, exist_ok=True)
     entry = {
@@ -85,6 +106,7 @@ def record(station: config.Station, track_id: str, title: str, artist: str, sour
     }
     with station.history_file.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    _trim(station.history_file, PLAYS_KEPT, PLAYS_MAX_BYTES)
 
 
 def split_title(raw: str) -> tuple[str, str]:
@@ -94,11 +116,6 @@ def split_title(raw: str) -> tuple[str, str]:
         artist, song = raw.split(" - ", 1)
         return artist.strip(), song.strip()
     return "", raw
-
-
-# How many picks the log keeps. Small enough to read in the admin, long enough that
-# last night is still there; the file is rewritten only when it outgrows this twice.
-PICKS_KEPT = 500
 
 
 def record_pick(station: config.Station, track_id: str, title: str, artist: str,
@@ -132,12 +149,7 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
     path = picks_path(station)
     with path.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    try:
-        if path.stat().st_size > 8_000_000:
-            keep = read_tail(path, PICKS_KEPT)
-            atomic_write(path, "".join(line + "\n" for line in keep))
-    except OSError:
-        pass
+    _trim(path, PICKS_KEPT, PICKS_MAX_BYTES)
 
 
 # A restart re-announces the track that is already playing, usually seconds later.
