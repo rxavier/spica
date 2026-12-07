@@ -134,17 +134,24 @@ lower-ranked tracks from the *same* neighbourhood; a repeat penalty nudges the s
 away from whatever has been over-represented recently.
 
 Three independent toggles: **genre**, **year** and **artist**. When one is on, every
-candidate loses score in proportion to that key's share of the last 40 picks:
+candidate loses score in proportion to that key's count in the last 40 picks, on one shape
+and one cap for all three axes:
 
 ```
-genre/year: penalty = weight × count_in_last_40 / 40
-artist:     penalty = weight × max(0, count_in_last_40 - 1)
+penalty = min(8, ramp(axis) × count_in_last_40)      ramp: genre 0.2, year 0.2, artist 1.0
 ```
 
-The weights are 8 (genre), 8 (year) and 2 (artist). The artist term is count-based:
-its first appearance costs nothing, the second costs 2, the third 4. The year axis
-uses equal-population deciles of the station's own known years, not calendar
-decades.
+The ramp is the only per-axis number: what one recent airing costs. Genre and year cost
+**0.2**, so they reach the cap only when a genre or era fills the window. An artist costs
+**1.0**, and the 11-pick artist guard means a count of 1 can only come from an artist last
+aired 12–40 picks ago, so that axis tops out around **4 logits** in normal operation — the
+ramp stays linear across the rotation the guards allow instead of flattening into a ban.
+The first repeat is never free on any axis: that one old airing is exactly the "bring them
+back yet?" question. The artist key is the guards' key, the album artist normalised, so a
+`"X feat. Y"` credit counts as X. The cap is what bounds the penalty when the guard ladder
+drops the artist window in a nearly-exhausted library, where the count could otherwise run
+to forty. The year axis uses equal-population deciles of the station's own known years, not
+calendar decades.
 
 Nothing is removed and no seats are reserved. The hard guards (the current track plus the
 last 40 picks, the current artist plus the last 11 picked artists, album adjacency) stay,

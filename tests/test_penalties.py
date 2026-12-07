@@ -62,18 +62,58 @@ def test_penalties_follow_the_recent_share():
         {"genre": "Pop", "year": 2010, "mbz_year": 0, "artist": "B"},
     ]
     buckets = penalties.era_buckets(candidates)
+    a = penalties.effective_artist(candidates[0])
     counts = {"genre": Counter({"Rock": 8}), "year": Counter(),
-              "artist": Counter({"A": 4})}
+              "artist": Counter({a: 4})}
     got = penalties.penalty_for_rows(
         candidates, counts, buckets, ("genre", "year", "artist"))
     assert got[0] > 0
     assert got[1] == 0
-    # The artist weight is deliberately the strongest signal.
+    # The artist ramp is the steepest: four airings cost more than eight of a genre.
     genre_only = penalties.penalty_for_rows(
         candidates, counts, buckets, ("genre",))
     artist_only = penalties.penalty_for_rows(
         candidates, counts, buckets, ("artist",))
     assert artist_only[0] > genre_only[0]
+
+
+def test_the_first_repeat_is_penalized():
+    candidates = [{"genre": "", "year": 0, "mbz_year": 0, "artist": "A"}]
+    counts = {"genre": Counter(), "year": Counter(),
+              "artist": Counter({penalties.effective_artist(candidates[0]): 1})}
+    got = penalties.penalty_for_rows(
+        candidates, counts, penalties.EraBuckets(), ("artist",))
+    assert got[0] == pytest.approx(penalties.axis_penalty("artist", 1))
+    assert got[0] > 0
+
+
+def test_every_axis_reaches_the_same_cap():
+    for axis, ramp in penalties.RAMP.items():
+        airings = round(penalties.CAP / ramp)
+        assert penalties.axis_penalty(axis, airings) == pytest.approx(penalties.CAP)
+        # Above the cap it stays there: the ladder can zero the artist window and
+        # push a count past anything the guards allow.
+        assert penalties.axis_penalty(axis, 400) == pytest.approx(penalties.CAP)
+
+
+def test_the_artist_key_is_the_guard_key():
+    # A guest credit is the same artist to the guard, so it is the same artist here:
+    # the album artist wins, and case or punctuation differences do not split counts.
+    guest = {"genre": "", "year": 0, "mbz_year": 0,
+             "album_artist": "The Beatles", "artist": "The Beatles feat. Billy"}
+    plain = {"genre": "", "year": 0, "mbz_year": 0,
+             "album_artist": "the beatles", "artist": "The Beatles"}
+    assert penalties.effective_artist(guest) == penalties.effective_artist(plain)
+    counts = {"genre": Counter(), "year": Counter(),
+              "artist": Counter({penalties.effective_artist(plain): 1})}
+    got = penalties.penalty_for_rows(
+        [guest], counts, penalties.EraBuckets(), ("artist",))
+    assert got[0] == pytest.approx(penalties.axis_penalty("artist", 1))
+
+
+def test_a_row_with_no_artist_has_no_key():
+    assert penalties.effective_artist({"genre": "", "year": 0}) == ""
+    assert penalties.effective_artist({"album_artist": "", "artist": ""}) == ""
 
 
 def test_bucket_penalty_uses_the_stations_own_era_edges():

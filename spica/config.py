@@ -159,7 +159,8 @@ class Station:
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the last REPEAT_WINDOW
-    # picks. They never remove a candidate.
+    # picks; an artist's first repeat is penalised too. They never remove a
+    # candidate.
     penalize_genre: bool = False
     penalize_year: bool = False
     penalize_artist: bool = False
