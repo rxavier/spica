@@ -61,12 +61,20 @@ async def loop() -> None:
                 _close_if_silent(st, states)
                 if queue.queued(st):
                     continue
-                # Program whether or not anyone is listening. The mixer's dummy sink
-                # keeps the source (and the play ledger) moving, and the encoders stay
+                # A station can ask to be programmed only while somebody can hear it.
+                # The default programs continuously: the mixer's dummy sink keeps the
+                # source (and the play ledger) moving, and the encoders stay
                 # demand-gated, so the only cost of always ranking is the rank pass.
-                # This is what makes every normal airing a pick, and keeps the next
-                # listener from joining a stale set.
                 n = icecast.total_listeners(states, st)
+                if not st.always_pick:
+                    if icecast.live_mount(states, st) is None:
+                        LAST[st.id] = {**LAST.get(st.id, {}), "why": "off air — no mount"}
+                        continue
+                    presence_now = presence.report(st.id, n)
+                    if not presence_now["listening"]:
+                        LAST[st.id] = {**LAST.get(st.id, {}), "listeners": n,
+                                       "why": presence_now["reason"]}
+                        continue
                 # One queue read gives both the wait count and the picker's
                 # exclusions; asking twice was a second telnet round-trip per pick.
                 waiting = await asyncio.to_thread(mixer.pending_uris, st)

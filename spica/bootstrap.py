@@ -74,6 +74,7 @@ STARTER_STATIONS = {
             "pick_mode": "topk",
             "pick_k": 32,
             "pick_temperature": 1.0,
+            "always_pick": True,
             "year_from": None,
             "year_to": None,
         }

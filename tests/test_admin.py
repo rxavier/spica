@@ -188,6 +188,7 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     client.post(
         "/admin/stations/alt",
         data={"name": "Alternative",
+              "always_pick": "on",
               "penalize_artist": "on", "exclude_instrumental": "on",
               "penalize_transition": "on", "min_duration": "120",
               "max_duration": "600", "min_popularity": "20",
@@ -195,6 +196,7 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     )
     stations = {item["id"]: item for item in saved_stations(cfg)}
     alt = stations["alt"]
+    assert alt["always_pick"] is True
     assert alt["penalize_artist"] is True
     assert alt["penalize_genre"] is False
     assert alt["exclude_instrumental"] is True
@@ -203,6 +205,14 @@ def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     assert alt["max_duration"] == 600
     assert alt["min_popularity"] == 20
     assert alt["max_popularity"] == 90
+
+
+def test_unchecking_always_programming_is_saved(console):
+    client, cfg, _ = console
+    login(client)
+    client.post("/admin/stations/alt", data={"name": "Alternative"})
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["always_pick"] is False
 
 
 def test_deleting_a_station_removes_it_and_only_it(console):

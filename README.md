@@ -27,8 +27,8 @@ sits at roughly 190 MB and about 4% of one core.
 
 - **Several streams per station.** MP3, Opus and FLAC are independent switches per
   station, each its own encoder and mount, all fed by the same source.
-- **Always on air, cheap when unheard.** The clock keeps decoding and the picker keeps
-  programming; the encoder only runs while a mount is open.
+- **Always on air, cheap when unheard.** The clock keeps decoding and, by default, the
+  picker keeps programming; the encoder only runs while a mount is open.
 - **A trained picker, not a prompt.** Up to six recent picks are the context — the track
   on air plus the picks behind it, stopping at the most recent rotation — and every
   eligible track is scored with `rxavier/spica-ranker`; the station samples from the top
@@ -45,9 +45,10 @@ sits at roughly 190 MB and about 4% of one core.
   (genre, year, artist) lower the score of a candidate whose key is common in the last
   40 picks. They never remove a track; the ranker still picks the best of what is on
   offer, just with a nudge away from the recent lane.
-- **The rotation is the fallback.** The picker programs whenever the station is on air;
-  the pool of the station's tracks only fills the gaps (cold start, ranker failure, a
-  restart), with no album adjacency and no artist within twelve placements.
+- **The rotation is the fallback.** By default the picker programs whenever the station
+  is on air; a station can set `always_pick: false` to pick only while somebody is
+  listening. The pool of the station's tracks fills the gaps (cold start, ranker
+  failure, a restart), with no album adjacency and no artist within twelve placements.
 - **Genres and popularity are station rules.** Genres decide what may play; popularity
   is an optional band inside each artist, so a niche act is not filtered out for being
   less played than a mainstream one.
@@ -97,6 +98,7 @@ A station is a set of rules, not a playlist:
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
 | `pick_k` | how many candidates the sample chooses from (1–500, default 32) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 1.0) |
+| `always_pick` | program even when nobody is listening (default on) |
 | `penalize_genre` / `penalize_year` / `penalize_artist` | soft repeat penalties over the last 40 picks |
 | `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
 | `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
@@ -364,8 +366,9 @@ image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by de
 the state lives in `state/analysis.db` and `state/models/`.
 
 A station nobody listens to is cheap: the mixers keep decoding, the encoders close after
-90 seconds without a listener, and the picker keeps programming (one rank pass every few
-minutes). Idle, the picker is about 190 MB and about 4% of one core with two stations on
+90 seconds without a listener, and by default the picker keeps programming (one rank pass
+every few minutes). Set `always_pick: false` on a station to pick only while a listener is
+present. Idle, the picker is about 190 MB and about 4% of one core with two stations on
 air. One analysis process adds ~10 MB for the ranker plus the extractor's own short-lived
 process.
 
