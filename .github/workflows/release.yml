@@ -61,7 +61,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-            type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=latest-worker,enable={{is_default_branch}}
             type=ref,event=tag
 
       # The worker image carries the analyzer, which is AGPL. The picker image stays
