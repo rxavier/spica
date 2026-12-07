@@ -12,7 +12,8 @@
   let current = null;              // the station currently loaded
   let playing = false;             // on air and wanted — kept here, not in the DOM
   let attempt = 0;                 // a newer listen() cancels an older one
-  let level = 0;                   // smoothed 0..1 for the arc
+  let level = 0;                   // smoothed 0..1 for the grille backlight
+  let wantCodec = "";              // the listener's chosen stream, kept across stations
 
   function playerbar() {
     return document.querySelector("[data-player]");
@@ -22,10 +23,15 @@
     const bar = playerbar();
     const pill = bar?.querySelector(".pill");
     const btn = bar?.querySelector(".play");
+    const dial = document.getElementById("dial");
     if (!pill) return;
     pill.textContent = text;
     pill.classList.toggle("tuning", cls === "tuning");
     pill.classList.toggle("live", cls === "live");
+    if (dial) {
+      dial.classList.toggle("tuning", cls === "tuning");
+      dial.classList.toggle("live", cls === "live");
+    }
     if (btn) {
       btn.classList.toggle("is-playing", cls === "live");
       btn.setAttribute("aria-label", cls === "live" ? "stop" : "listen");
@@ -33,24 +39,17 @@
     if (cls !== "live") restArc();
   }
 
-  /* ---- the level: six bars, each with its own threshold ---- */
-
-  const BARS = [0.28, 0.44, 0.58, 0.70, 0.82, 0.93];
+  /* ---- the level: the grille's red backlight breathes with the stream ---- */
 
   function setArc(value) {
-    const bars = document.querySelectorAll("#vu i");
-    if (!bars.length) return;
-    const v = Math.max(0, Math.min(1, value));
-    bars.forEach((bar, i) => {
-      const from = BARS[i] * 0.7;
-      const scale = v <= from ? 0 : Math.min(1, 0.3 + (v - from) * 2.4);
-      bar.style.setProperty("--v", scale.toFixed(2));
-    });
+    const grille = document.getElementById("grille");
+    if (!grille) return;
+    grille.style.setProperty("--level", Math.max(0, Math.min(1, value)).toFixed(2));
   }
 
   function restArc() {
     level = 0;
-    document.querySelectorAll("#vu i").forEach((bar) => bar.style.setProperty("--v", "0"));
+    document.getElementById("grille")?.style.setProperty("--level", "0");
   }
 
   function wire() {
@@ -112,8 +111,7 @@
   /* ---- which stream ---- */
 
   function chosenStream() {
-    const sel = playerbar()?.querySelector(".format select");
-    return sel ? sel.value : "";
+    return playerbar()?.querySelector('input[name="fmt"]:checked')?.value || "";
   }
 
   function streamQuery() {
@@ -256,42 +254,110 @@
 
   /* ---- wiring, re-run whenever the panel is swapped in ---- */
 
+  // Delegated, so a morph that replaces a child node never leaves a dead control
+  // behind: the listener survives on the bar itself.
   function wireBar() {
     const bar = playerbar();
     if (!bar || bar.dataset.wired === "1") return;
     bar.dataset.wired = "1";
-    bar.querySelector(".play").addEventListener("click", () => {
+    bar.addEventListener("click", (event) => {
+      if (!event.target.closest(".play")) return;
       if (isPlaying()) stop(); else listen();
     });
-    const fmt = bar.querySelector(".format select");
-    if (fmt) {
+    bar.addEventListener("change", (event) => {
+      const fmt = event.target.closest('input[name="fmt"]');
+      if (!fmt) return;
       // Changing format mid-song reconnects to the other mount; the station keeps
       // playing, the listener just joins a different encoder.
-      fmt.addEventListener("change", () => {
-        if (isPlaying()) {
-          stop();
-          listen();
-        }
-      });
+      wantCodec = chosenStream();
+      if (isPlaying()) {
+        stop();
+        listen();
+      }
+    });
+    bar.addEventListener("input", (event) => {
+      const vol = event.target.closest(".volume input");
+      if (!vol) return;
+      const v = Number(vol.value) / 100;
+      stream.volume = v;
+      stream.muted = v === 0;
+      paintVolume(vol);
+    });
+  }
+
+  function paintVolume(vol) {
+    const pct = Number(vol.value);
+    vol.style.setProperty(
+      "--track",
+      `linear-gradient(to right, var(--brass) 0 ${pct}%, var(--ivory-3) ${pct}% 100%)`
+    );
+  }
+
+  // The station body is morphed, so the browser's own checked/value properties can
+  // be reset by the incoming markup. Give the listener their format and volume back
+  // after every swap (the htmx 4 skip attribute keeps the whole old node, which is
+  // wrong for a station whose codecs differ).
+  function restoreSettings() {
+    const bar = playerbar();
+    if (!bar) return;
+    const fmt = [...bar.querySelectorAll('input[name="fmt"]')];
+    if (fmt.length) {
+      // A station may not publish the codec this listener picked; fall back to the
+      // first one so the group always has exactly one checked radio.
+      const pick = fmt.some((input) => input.value === wantCodec) ? wantCodec : fmt[0].value;
+      fmt.forEach((input) => { input.checked = input.value === pick; });
+      wantCodec = pick;
     }
     const vol = bar.querySelector(".volume input");
     if (vol) {
-      const paint = () => {
-        const pct = Number(vol.value);
-        vol.style.setProperty(
-          "--track",
-          `linear-gradient(to right, rgba(239,228,207,.85) 0 ${pct}%, rgba(239,228,207,.22) ${pct}% 100%)`
-        );
-      };
-      vol.value = String(Math.round(stream.volume * 100));
-      paint();
-      vol.addEventListener("input", () => {
-        const v = Number(vol.value) / 100;
-        stream.volume = v;
-        stream.muted = v === 0;
-        paint();
-      });
+      const v = Math.round(stream.volume * 100);
+      if (Number(vol.value) !== v) vol.value = String(v);
+      paintVolume(vol);
     }
+  }
+
+  // The needle angle is printed by the server; this keeps it right if a morph ever
+  // leaves the dial with a stale value.
+  function setNeedle() {
+    const dial = document.getElementById("dial");
+    if (!dial) return;
+    const keys = [...document.querySelectorAll(".presets .key")];
+    const i = keys.findIndex((key) => key.classList.contains("is-on"));
+    const n = Math.max(keys.length - 1, 1);
+    const deg = -55 + 110 * (Math.max(i, 0) / n);
+    const value = deg.toFixed(1) + "deg";
+    if (dial.style.getPropertyValue("--needle") !== value) {
+      dial.style.setProperty("--needle", value);
+    }
+  }
+
+  // The cover lives in the dial, outside the polled fragment, so it is copied over
+  // from #live and crossfaded there: the node that htmx would transition is not the
+  // node that changes.
+  function syncCover() {
+    const bull = document.querySelector("#dial .bullseye");
+    if (!bull) return;
+    const src = document.querySelector("#live [data-cover]")?.dataset.cover || "";
+    if ((bull.dataset.cover || "") === src) return;
+    bull.dataset.cover = src;
+    const star = bull.querySelector(".star");
+    const old = bull.querySelector("img.cover.live");
+    if (!src) {
+      old?.remove();
+      if (star) star.hidden = false;
+      return;
+    }
+    const next = new Image();
+    next.className = "cover";
+    next.alt = "";
+    next.addEventListener("load", () => {
+      if (star) star.hidden = true;
+      bull.append(next);
+      void next.offsetWidth;          // paint at opacity 0 before fading in
+      next.classList.add("shown");
+      setTimeout(() => old?.remove(), 320);
+    });
+    next.src = src;
   }
 
   /* Arriving on a station opens its mount so the first track is already being
@@ -328,6 +394,9 @@
     if (!bar) return;
     if (bar.dataset.name) document.title = bar.dataset.name + " · Spica";
     wireBar();
+    restoreSettings();
+    setNeedle();
+    syncCover();
     if (!isPlaying()) restArc();
     bar.dataset.ready = "1";
     if (!current) {
