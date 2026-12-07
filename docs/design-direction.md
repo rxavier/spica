@@ -626,15 +626,13 @@ survive contact with the implementation, and neither changes the direction:
   the four `:inherited` attributes instead; the console's fragment links and forms keep
   their own semantics. The swap is `outerHTML` on `main.shell`: `hx-select` returns the
   matched element itself, so `innerHTML` nested a second `<main>` inside the first.
-- **The leather case is in** (owner decision, 2026-12-07). The first pass quoted the
-  bare cabinet; the review asked for the object people know. The radio now sits in a
-  tan leather sleeve with contrast stitching and a stitched handle, and the speaker is
-  punched straight through the leather: a grid of holes, dark at rest and glowing red
-  through the holes with the level. The grain is a real CC0 leather texture
-  (ambientCG Leather023, see `spica/static/leather.txt`), tinted by the case colours
-  rather than left photoreal. The brass rib grille and the brass faceplate are gone;
-  the dial, the preset keys and the ivory chin remain. This supersedes the case-off
-  reading of §3.3.
+- **No object simulation** (owner decision, 2026-12-07, after review). The leather
+  case, handle, stitching, punched speaker and dial with a needle were a drawing of
+  the radio, and that read as childish. The listener page is now a console: station
+  keys, a square sleeve, the now block, and a transport with one red level bar. The
+  tokens, the type, the key design, the ledger, the admin console and the continuity
+  layer are unchanged. This supersedes §3.1 (the full radio face) and the leather
+  case note above.
 - **The dial cover crossfades in JS, not through a view-transition group.** The dial is
   outside `#live` (so the 5 s poll does not repaint the needle), which means the node
   that htmx transitions is not the node whose artwork changes. `syncCover()` copies the

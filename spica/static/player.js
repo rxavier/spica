@@ -12,7 +12,7 @@
   let current = null;              // the station currently loaded
   let playing = false;             // on air and wanted — kept here, not in the DOM
   let attempt = 0;                 // a newer listen() cancels an older one
-  let level = 0;                   // smoothed 0..1 for the speaker holes
+  let level = 0;                   // smoothed 0..1 for the level meter
   let wantCodec = "";              // the listener's chosen stream, kept across stations
 
   function playerbar() {
@@ -23,15 +23,10 @@
     const bar = playerbar();
     const pill = bar?.querySelector(".pill");
     const btn = bar?.querySelector(".play");
-    const dial = document.getElementById("dial");
     if (!pill) return;
     pill.textContent = text;
     pill.classList.toggle("tuning", cls === "tuning");
     pill.classList.toggle("live", cls === "live");
-    if (dial) {
-      dial.classList.toggle("tuning", cls === "tuning");
-      dial.classList.toggle("live", cls === "live");
-    }
     if (btn) {
       btn.classList.toggle("is-playing", cls === "live");
       btn.setAttribute("aria-label", cls === "live" ? "stop" : "listen");
@@ -39,17 +34,17 @@
     if (cls !== "live") restArc();
   }
 
-  /* ---- the level: the red backing glows through the punched leather ---- */
+  /* ---- the level: one red bar under the transport ---- */
 
   function setArc(value) {
-    const speaker = document.getElementById("speaker");
-    if (!speaker) return;
-    speaker.style.setProperty("--level", Math.max(0, Math.min(1, value)).toFixed(2));
+    const meter = document.getElementById("meter");
+    if (!meter) return;
+    meter.style.setProperty("--level", Math.max(0, Math.min(1, value)).toFixed(2));
   }
 
   function restArc() {
     level = 0;
-    document.getElementById("speaker")?.style.setProperty("--level", "0");
+    document.getElementById("meter")?.style.setProperty("--level", "0");
   }
 
   function wire() {
@@ -316,32 +311,17 @@
     }
   }
 
-  // The needle angle is printed by the server; this keeps it right if a morph ever
-  // leaves the dial with a stale value.
-  function setNeedle() {
-    const dial = document.getElementById("dial");
-    if (!dial) return;
-    const keys = [...document.querySelectorAll(".presets .key")];
-    const i = keys.findIndex((key) => key.classList.contains("is-on"));
-    const n = Math.max(keys.length - 1, 1);
-    const deg = keys.length <= 1 ? 0 : -55 + 110 * (Math.max(i, 0) / n);
-    const value = deg.toFixed(1) + "deg";
-    if (dial.style.getPropertyValue("--needle") !== value) {
-      dial.style.setProperty("--needle", value);
-    }
-  }
-
-  // The cover lives in the dial, outside the polled fragment, so it is copied over
-  // from #live and crossfaded there: the node that htmx would transition is not the
-  // node that changes.
+  // The sleeve is outside the polled fragment, so the cover is copied over from
+  // #live and crossfaded there: the node htmx would transition is not the node that
+  // changes.
   function syncCover() {
-    const bull = document.querySelector("#dial .bullseye");
-    if (!bull) return;
+    const sleeve = document.getElementById("sleeve");
+    if (!sleeve) return;
     const src = document.querySelector("#live [data-cover]")?.dataset.cover || "";
-    if ((bull.dataset.cover || "") === src) return;
-    bull.dataset.cover = src;
-    const star = bull.querySelector(".star");
-    const old = bull.querySelector("img.cover.live");
+    if ((sleeve.dataset.cover || "") === src) return;
+    sleeve.dataset.cover = src;
+    const star = sleeve.querySelector(".star");
+    const old = sleeve.querySelector("img.cover.live");
     if (!src) {
       old?.remove();
       if (star) star.hidden = false;
@@ -352,7 +332,7 @@
     next.alt = "";
     next.addEventListener("load", () => {
       if (star) star.hidden = true;
-      bull.append(next);
+      sleeve.append(next);
       void next.offsetWidth;          // paint at opacity 0 before fading in
       next.classList.add("shown");
       setTimeout(() => old?.remove(), 320);
@@ -395,7 +375,6 @@
     if (bar.dataset.name) document.title = bar.dataset.name + " · Spica";
     wireBar();
     restoreSettings();
-    setNeedle();
     syncCover();
     if (!isPlaying()) restArc();
     bar.dataset.ready = "1";
