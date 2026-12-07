@@ -12,7 +12,7 @@
   let current = null;              // the station currently loaded
   let playing = false;             // on air and wanted — kept here, not in the DOM
   let attempt = 0;                 // a newer listen() cancels an older one
-  let level = 0;                   // smoothed 0..1 for the grille backlight
+  let level = 0;                   // smoothed 0..1 for the speaker holes
   let wantCodec = "";              // the listener's chosen stream, kept across stations
 
   function playerbar() {
@@ -39,17 +39,17 @@
     if (cls !== "live") restArc();
   }
 
-  /* ---- the level: the grille's red backlight breathes with the stream ---- */
+  /* ---- the level: the red backing glows through the punched leather ---- */
 
   function setArc(value) {
-    const grille = document.getElementById("grille");
-    if (!grille) return;
-    grille.style.setProperty("--level", Math.max(0, Math.min(1, value)).toFixed(2));
+    const speaker = document.getElementById("speaker");
+    if (!speaker) return;
+    speaker.style.setProperty("--level", Math.max(0, Math.min(1, value)).toFixed(2));
   }
 
   function restArc() {
     level = 0;
-    document.getElementById("grille")?.style.setProperty("--level", "0");
+    document.getElementById("speaker")?.style.setProperty("--level", "0");
   }
 
   function wire() {

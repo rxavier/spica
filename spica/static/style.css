@@ -1,11 +1,13 @@
 /* ============================================================================
-   Spica — the radio on a lit wall.
+   Spica — the radio in its leather case, on a lit wall.
 
-   One object, flat-illustrated: ivory cabinet, brass faceplate, a ribbed grille
-   with a red backing, a circular dial with a needle and the cover where the
-   bullseye sits. Red is a signal (needle, lamp, live, danger, grille), brass is
-   metal (plate, bezel, ribs, hairlines, slots), ivory is every surface. The
-   console shares the tokens and stays a tool: tables stay tables.
+   Tan leather, contrast stitching, a stitched handle, and the speaker punched
+   through the leather as a grid of holes. The dial keeps the ivory face, brass
+   bezel, cover in the bullseye and the needle; the preset keys and the ivory
+   chin are the radio's own controls. Red is a signal (needle, lamp, live,
+   danger, the speaker's backing through the holes), brass is metal (bezel,
+   hairlines, slots), leather is the case. The console shares the tokens and
+   stays a tool: tables stay tables.
 
    Measured floors: ink 14.5:1, soft 6.5:1, red 6.2:1, brass-ink 6.7:1 on ivory.
    --red-lit (3.9:1) and --faint carry large text or decoration only.
@@ -50,11 +52,9 @@
   --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
   /* shape */
-  --r-cabinet: 22px;
   --r-plate: 14px;
   --r-key: 7px;
   /* one contact shadow and one ambient, always warm */
-  --shadow-object: 0 1px 2px rgba(75, 21, 10, .18), 0 18px 40px rgba(75, 21, 10, .16);
   --shadow-key: 0 1px 0 rgba(75, 21, 10, .22), inset 0 1px 0 rgba(255, 252, 244, .8);
   --noise: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3C/filter%3E%3Crect width='160' height='160' filter='url(%23n)' opacity='0.5'/%3E%3C/svg%3E");
 }
@@ -149,28 +149,41 @@ a { color: var(--brass-ink); }
 
 #station { max-width: 56rem; margin: 0 auto; }
 
-/* The carry case: brown leather, contrast stitching, a handle looping behind it.
-   Flat illustration, like the rest of the object — no photoreal grain or speculars. */
+/* The carry case: tan leather, contrast stitching, a handle looping behind it.
+   The speaker is punched straight through the leather, as on the real case; the
+   holes are the level meter, dark at rest and red while the stream is loud. */
 .case {
   position: relative;
   margin: 4.2rem auto 0;
-  padding: .85rem;
-  border-radius: 26px;
-  background-color: #6f3f24;
-  background-image: var(--noise), linear-gradient(160deg, #8f5836 0%, #744327 46%, #55301b 100%);
-  background-size: 160px 160px, auto;
-  background-repeat: repeat, no-repeat;
-  background-blend-mode: multiply, normal;
+  padding: 1.05rem;
+  border-radius: 28px;
+  background-color: #a4643c;
+  background-image:
+    var(--noise),
+    var(--noise),
+    linear-gradient(118deg, rgba(255, 244, 225, .14) 0 16%, transparent 40%),
+    radial-gradient(60% 42% at 14% 18%, rgba(255, 228, 194, .2), transparent 62%),
+    radial-gradient(38% 30% at 68% 8%, rgba(255, 228, 194, .14), transparent 68%),
+    radial-gradient(70% 52% at 86% 86%, rgba(58, 24, 8, .3), transparent 66%),
+    radial-gradient(46% 38% at 30% 74%, rgba(58, 24, 8, .16), transparent 72%),
+    linear-gradient(155deg, #b97b52 0%, #a4643c 38%, #8a4f2d 72%, #744026 100%);
+  background-size: 160px 160px, 89px 83px, auto, auto, auto, auto, auto, auto;
+  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
+  background-blend-mode: overlay, soft-light, normal, normal, normal, normal, normal, normal;
   box-shadow:
-    inset 0 1px 0 rgba(255, 236, 214, .18),
-    0 1px 2px rgba(75, 21, 10, .2),
-    0 22px 46px rgba(75, 21, 10, .24);
+    inset 0 2px 1px rgba(255, 236, 214, .3),
+    inset 2px 0 1px rgba(255, 236, 214, .1),
+    inset -2px 0 1px rgba(60, 26, 10, .16),
+    inset 0 -1px 0 rgba(60, 26, 10, .35),
+    inset 0 0 64px rgba(60, 26, 10, .16),
+    0 1px 2px rgba(75, 21, 10, .22),
+    0 24px 48px rgba(75, 21, 10, .28);
 }
 /* the stitch line, just inside the leather's edge */
 .case::before {
-  content: ""; position: absolute; inset: 6px;
-  border: 1px dashed rgba(246, 234, 214, .4);
-  border-radius: 21px;
+  content: ""; position: absolute; inset: 7px;
+  border: 1px dashed rgba(250, 236, 210, .55);
+  border-radius: 22px;
   pointer-events: none;
 }
 
@@ -179,80 +192,62 @@ a { color: var(--brass-ink); }
   position: absolute;
   left: 50%; top: -3rem;
   translate: -50% 0;
-  width: 38%; min-width: 11rem; height: 6.8rem;
-  border: 13px solid #744327;
+  width: 40%; min-width: 11rem; height: 3.4rem;
+  border: 13px solid #96572f;
   border-bottom: 0;
   border-radius: 999px 999px 0 0;
   background: transparent;
-  box-shadow: inset 0 0 0 1px rgba(45, 22, 10, .28);
+  box-shadow: inset 0 0 0 1px rgba(60, 26, 10, .35), 0 2px 4px rgba(60, 26, 10, .2);
   z-index: 0;
 }
 .handle::after {
   content: ""; position: absolute; inset: -6.5px;
-  border: 1px dashed rgba(246, 234, 214, .5);
+  border: 1px dashed rgba(250, 236, 210, .5);
   border-bottom: 0;
   border-radius: 999px 999px 0 0;
 }
 
-.cabinet {
+.face {
   position: relative;
   z-index: 1;
-  padding: 1.05rem;
-  border-radius: 18px;
-  background: linear-gradient(180deg, var(--ivory-2), var(--ivory) 42%, var(--ivory-3));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 252, 244, .9),
-    inset 0 -1px 0 rgba(75, 21, 10, .08),
-    0 2px 6px rgba(45, 22, 10, .35);
-}
-
-.plate {
-  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr);
-  grid-template-areas: "grille dial" "keys keys";
-  gap: 1.1rem 1.35rem;
-  padding: 1.15rem 1.25rem 1rem;
-  border-radius: var(--r-plate);
-  background: linear-gradient(160deg, var(--brass-lit), var(--brass) 38%, var(--brass-deep) 100%);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 248, 232, .55),
-    inset 0 -1px 0 rgba(75, 21, 10, .35),
-    0 1px 2px rgba(75, 21, 10, .25);
-}
-/* the plate is anodized metal, not a printed gradient */
-.plate::after {
-  content: ""; position: absolute; inset: 0; border-radius: inherit;
-  background-image: var(--noise); opacity: .18; pointer-events: none;
-  mix-blend-mode: multiply;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  grid-template-areas:
+    "speaker dial"
+    "keys keys"
+    "chin chin";
+  gap: 1.15rem 1.3rem;
 }
 
-/* ---------------------------------------------------------------- grille */
+/* --------------------------------------------------------------- speaker */
 
-.grille {
-  grid-area: grille;
+.speaker {
+  grid-area: speaker;
+  align-self: start;
   position: relative;
-  overflow: hidden;
-  min-height: 10rem;
-  border-radius: 1rem 46% 46% 1rem / 1rem 50% 50% 1rem;
-  background: var(--maroon);
-  box-shadow: inset 0 0 0 1px var(--brass-line), inset 0 2px 10px rgba(75, 21, 10, .45);
+  height: calc(6 * 58px + 24px);
+  padding: 12px;
+  background-image: radial-gradient(circle,
+    #24100a 0 7.5px, rgba(42, 18, 8, .35) 8.2px, transparent 9px);
+  background-size: 58px 58px;
+  background-position: 0 0;
+  background-origin: content-box;
+  background-clip: content-box;
 }
-/* the red backing is the level meter; --level comes from player.js (0..1) */
-.grille::before {
-  content: ""; position: absolute; inset: 0;
-  background: radial-gradient(120% 100% at 35% 70%, var(--red-lit), var(--red) 58%, #8e1410 100%);
-  opacity: calc(.35 + .65 * var(--level, 0));
-  transform: scaleY(calc(.25 + .75 * var(--level, 0)));
-  transform-origin: 50% 100%;
-}
-/* brass ribs over the backing */
-.grille::after {
-  content: ""; position: absolute; inset: 0;
-  background: repeating-linear-gradient(180deg,
-    var(--brass-lit) 0 1.5px, var(--brass) 1.5px 2.5px,
-    var(--brass-deep) 2.5px 3.5px, transparent 3.5px 9px);
-  opacity: .94;
+/* the red backing glows through the punched holes with the level */
+.speaker::before {
+  content: ""; position: absolute; inset: 12px;
+  background: radial-gradient(120% 100% at 35% 70%, var(--red-lit), var(--red) 55%, #6d0d09);
+  opacity: var(--level, 0);
+  -webkit-mask-image: radial-gradient(circle, #000 0 7.5px, transparent 8.2px);
+  mask-image: radial-gradient(circle, #000 0 7.5px, transparent 8.2px);
+  -webkit-mask-size: 58px 58px;
+  mask-size: 58px 58px;
+  -webkit-mask-position: 0 0;
+  mask-position: 0 0;
+  -webkit-mask-repeat: repeat;
+  mask-repeat: repeat;
+  pointer-events: none;
 }
 
 /* ------------------------------------------------------------------ dial */
@@ -415,6 +410,7 @@ a { color: var(--brass-ink); }
 /* ------------------------------------------------------------------- chin */
 
 .chin {
+  grid-area: chin;
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
   grid-template-areas:
@@ -423,7 +419,14 @@ a { color: var(--brass-ink); }
     "err  err  err";
   align-items: center;
   gap: .2rem 1rem;
-  padding: .95rem .35rem .15rem;
+  margin-top: .15rem;
+  padding: .75rem .95rem .65rem;
+  border-radius: 10px;
+  background: linear-gradient(var(--ivory-2), var(--ivory));
+  box-shadow:
+    inset 0 1px 0 rgba(255, 252, 244, .9),
+    inset 0 -1px 0 rgba(75, 21, 10, .08),
+    0 1px 3px rgba(60, 26, 10, .3);
 }
 
 .play {
@@ -1028,17 +1031,26 @@ input:disabled, textarea:disabled { opacity: .55; }
   .sitenav { justify-content: flex-start; gap: 1rem; }
   .sitenav form { margin-left: 0; padding-left: 0; border-left: 0; }
 
-  .case { margin-top: 3.1rem; padding: .6rem; border-radius: 20px; }
-  .case::before { inset: 4px; border-radius: 16px; }
-  .handle { top: -2.4rem; height: 5.2rem; width: 44%; min-width: 8rem; border-width: 10px; }
-  .cabinet { padding: .8rem; border-radius: 14px; }
-  .plate {
+  .case { margin-top: 3.1rem; padding: .7rem; border-radius: 22px; }
+  .case::before { inset: 5px; border-radius: 17px; }
+  .handle { top: -2.4rem; height: 2.8rem; width: 46%; min-width: 8rem; border-width: 10px; }
+  .face {
     grid-template-columns: 1fr;
-    grid-template-areas: "dial" "grille" "keys";
-    padding: .9rem;
+    grid-template-areas: "dial" "speaker" "keys" "chin";
     gap: .9rem;
   }
-  .grille { min-height: 9rem; border-radius: 12px; }
+  .speaker {
+    height: calc(4 * 42px + 24px);
+    background-size: 42px 42px;
+    background-image: radial-gradient(circle,
+      #24100a 0 5.5px, rgba(42, 18, 8, .35) 6px, transparent 6.8px);
+  }
+  .speaker::before {
+    -webkit-mask-image: radial-gradient(circle, #000 0 5.5px, transparent 6px);
+    mask-image: radial-gradient(circle, #000 0 5.5px, transparent 6px);
+    -webkit-mask-size: 42px 42px;
+    mask-size: 42px 42px;
+  }
   .dial { justify-self: center; max-width: 20rem; }
 
   .chin {
