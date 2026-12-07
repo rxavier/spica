@@ -1,4 +1,4 @@
-"""The pick log: what the picker chose, why, and the play ledger's re-announce."""
+"""The ledgers: pick metadata, the play re-announce, and both files' bounded tails."""
 
 from __future__ import annotations
 
@@ -103,7 +103,7 @@ def test_read_recent_grows_the_tail_until_it_has_the_picks(station):
     ]
     path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-    recent = memory.read_recent(station)
+    recent = memory.read_recent(station, queued=[])
 
     assert len(recent.picks) == 40
     assert recent.picks[0]["id"] == "p00"
@@ -118,7 +118,8 @@ def test_the_pick_log_cap_holds_the_tail_it_keeps():
         "coverage": 0.999, "score": 12.345, "ceiling": 13.456,
         "candidates": 1251, "penalties": ["artist", "transition"],
         "top": [{"id": "y" * 22, "artist": "A Very Long Artist Name",
-                 "title": "A Very Long Song Title That Goes On And On"}
+                 "title": "A Very Long Song Title That Goes On And On",
+                 "score": 12.345}
                 for _ in range(64)],
     }
     line = json.dumps(entry, ensure_ascii=False) + "\n"
