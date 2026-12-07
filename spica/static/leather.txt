@@ -1,0 +1,4 @@
+Leather023 (1K JPG, color map) from ambientCG — CC0 1.0 Universal.
+https://ambientcg.com/view?id=Leather023
+
+Resized to 512x512 and saved as leather.jpg for the case in spica/static/style.css.

@@ -157,19 +157,17 @@ a { color: var(--brass-ink); }
   margin: 4.2rem auto 0;
   padding: 1.05rem;
   border-radius: 28px;
-  background-color: #a4643c;
+  background-color: #a8693f;
   background-image:
-    var(--noise),
-    var(--noise),
-    linear-gradient(118deg, rgba(255, 244, 225, .14) 0 16%, transparent 40%),
+    linear-gradient(118deg, rgba(255, 244, 225, .12) 0 16%, transparent 40%),
     radial-gradient(60% 42% at 14% 18%, rgba(255, 228, 194, .2), transparent 62%),
-    radial-gradient(38% 30% at 68% 8%, rgba(255, 228, 194, .14), transparent 68%),
-    radial-gradient(70% 52% at 86% 86%, rgba(58, 24, 8, .3), transparent 66%),
-    radial-gradient(46% 38% at 30% 74%, rgba(58, 24, 8, .16), transparent 72%),
-    linear-gradient(155deg, #b97b52 0%, #a4643c 38%, #8a4f2d 72%, #744026 100%);
-  background-size: 160px 160px, 89px 83px, auto, auto, auto, auto, auto, auto;
-  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat, no-repeat;
-  background-blend-mode: overlay, soft-light, normal, normal, normal, normal, normal, normal;
+    radial-gradient(38% 30% at 68% 8%, rgba(255, 228, 194, .12), transparent 68%),
+    radial-gradient(70% 52% at 86% 86%, rgba(58, 24, 8, .24), transparent 66%),
+    radial-gradient(46% 38% at 30% 74%, rgba(58, 24, 8, .12), transparent 72%),
+    linear-gradient(155deg, #c08052 0%, #a8693f 40%, #8d532e 100%);
+  background-size: auto, auto, auto, auto, auto, auto;
+  background-repeat: no-repeat;
+  background-blend-mode: normal;
   box-shadow:
     inset 0 2px 1px rgba(255, 236, 214, .3),
     inset 2px 0 1px rgba(255, 236, 214, .1),
@@ -178,6 +176,17 @@ a { color: var(--brass-ink); }
     inset 0 0 64px rgba(60, 26, 10, .16),
     0 1px 2px rgba(75, 21, 10, .22),
     0 24px 48px rgba(75, 21, 10, .28);
+}
+/* real leather grain: Leather023 from ambientCG (CC0), tinted by the case colours */
+.case::after {
+  content: ""; position: absolute; inset: 0; border-radius: inherit;
+  background-image: url("/static/leather.jpg");
+  background-size: 700px 700px;
+  background-repeat: repeat;
+  opacity: .72;
+  mix-blend-mode: overlay;
+  pointer-events: none;
+  z-index: 0;
 }
 /* the stitch line, just inside the leather's edge */
 .case::before {
@@ -193,7 +202,7 @@ a { color: var(--brass-ink); }
   left: 50%; top: -3rem;
   translate: -50% 0;
   width: 40%; min-width: 11rem; height: 3.4rem;
-  border: 13px solid #96572f;
+  border: 13px solid #a2663c;
   border-bottom: 0;
   border-radius: 999px 999px 0 0;
   background: transparent;

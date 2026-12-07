@@ -630,10 +630,11 @@ survive contact with the implementation, and neither changes the direction:
   bare cabinet; the review asked for the object people know. The radio now sits in a
   tan leather sleeve with contrast stitching and a stitched handle, and the speaker is
   punched straight through the leather: a grid of holes, dark at rest and glowing red
-  through the holes with the level. The brass rib grille and the brass faceplate are
-  gone; the dial, the preset keys and the ivory chin remain. The rendering language
-  stays flat — no photoreal leather — and this supersedes the case-off reading of
-  §3.3.
+  through the holes with the level. The grain is a real CC0 leather texture
+  (ambientCG Leather023, see `spica/static/leather.txt`), tinted by the case colours
+  rather than left photoreal. The brass rib grille and the brass faceplate are gone;
+  the dial, the preset keys and the ivory chin remain. This supersedes the case-off
+  reading of §3.3.
 - **The dial cover crossfades in JS, not through a view-transition group.** The dial is
   outside `#live` (so the 5 s poll does not repaint the needle), which means the node
   that htmx transitions is not the node whose artwork changes. `syncCover()` copies the
