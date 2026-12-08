@@ -88,4 +88,23 @@
       });
     }
   );
+
+  // A row action swaps the table fragment, which replaces the scroll container
+  // and would otherwise jump the reader back to the first row. Filter changes
+  // start at the top on purpose; row actions keep their place.
+  let keepScroll = null;
+  document.addEventListener("htmx:before:request", function (event) {
+    const source = event.target;
+    if (!(source instanceof Element) || !source.closest(".row-act")) return;
+    const box = document.querySelector("#station-library .lineup-scroll");
+    keepScroll = { box: box ? box.scrollTop : 0, window: window.scrollY };
+  });
+  document.addEventListener("htmx:after:swap", function () {
+    if (!keepScroll) return;
+    const saved = keepScroll;
+    keepScroll = null;
+    const box = document.querySelector("#station-library .lineup-scroll");
+    if (box) box.scrollTop = saved.box;
+    if (Math.abs(window.scrollY - saved.window) > 1) window.scrollTo(0, saved.window);
+  });
 })();
