@@ -45,6 +45,15 @@ def login(client):
     return client
 
 
+def test_admin_picker_fallbacks_match_the_station_defaults():
+    from spica.web.admin_stations import _pick_k, _pick_temperature
+    assert _pick_k("") == config.DEFAULT_PICK_K
+    assert _pick_k("nope") == config.DEFAULT_PICK_K
+    assert _pick_k("501") == config.DEFAULT_PICK_K
+    assert _pick_temperature("") == config.DEFAULT_PICK_TEMPERATURE
+    assert _pick_temperature("nope") == config.DEFAULT_PICK_TEMPERATURE
+
+
 def saved_stations(cfg):
     return json.loads((cfg / "stations.json").read_text(encoding="utf-8"))["stations"]
 

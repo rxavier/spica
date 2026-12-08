@@ -72,9 +72,11 @@ STARTER_STATIONS = {
             "include_artists": [],
             "exclude_artists": [],
             "pick_mode": "topk",
-            "pick_k": 32,
-            "pick_temperature": 1.0,
+            "pick_k": config.DEFAULT_PICK_K,
+            "pick_temperature": config.DEFAULT_PICK_TEMPERATURE,
             "always_pick": True,
+            "penalize_year": True,
+            "penalize_artist": True,
             "year_from": None,
             "year_to": None,
         }

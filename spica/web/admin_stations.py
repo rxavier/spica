@@ -150,14 +150,15 @@ def _pick_mode(value: str) -> str:
 
 def _pick_k(value: str) -> int:
     number = _int_or_none(value)
-    return number if number is not None and 1 <= number <= 500 else 32
+    return (number if number is not None and 1 <= number <= 500
+            else config.DEFAULT_PICK_K)
 
 
 def _pick_temperature(value: str) -> float:
     try:
         number = float(value)
     except (TypeError, ValueError):
-        return 1.0
+        return config.DEFAULT_PICK_TEMPERATURE
     return min(5.0, max(0.05, number))
 
 
@@ -244,8 +245,8 @@ async def admin_station_save(
     include_artists: list[str] = Form(default=[]),
     exclude_artists: list[str] = Form(default=[]),
     pick_mode: str = Form("topk"),
-    pick_k: str = Form("32"),
-    pick_temperature: str = Form("1.0"),
+    pick_k: str = Form("16"),
+    pick_temperature: str = Form("0.5"),
     always_pick: str = Form(""),
     penalize_genre: str = Form(""),
     penalize_year: str = Form(""),
@@ -335,12 +336,12 @@ async def admin_station_create(
             "include_artists": [],
             "exclude_artists": [],
             "pick_mode": "topk",
-            "pick_k": 32,
-            "pick_temperature": 1.0,
+            "pick_k": config.DEFAULT_PICK_K,
+            "pick_temperature": config.DEFAULT_PICK_TEMPERATURE,
             "always_pick": True,
             "penalize_genre": False,
-            "penalize_year": False,
-            "penalize_artist": False,
+            "penalize_year": True,
+            "penalize_artist": True,
             "exclude_instrumental": False,
             "penalize_transition": False,
             "year_from": None,

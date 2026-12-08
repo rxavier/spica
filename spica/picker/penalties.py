@@ -3,7 +3,13 @@
 Three independent station toggles. When one is on, every candidate's ranker
 logit is reduced by its recent repetition, one shape for all three axes:
 
-    penalty = min(CAP, RAMP[axis] × count_in_window(key))
+    penalty = min(CAP, RAMP[axis] × weighted_count_in_window(key))
+
+The count is weighted by recency: the most recent pick has weight 1, and a pick
+``age`` positions back has weight ``0.5 ** (age / RECENCY_HALF_LIFE)``. Weights
+are normalised so the window still sums to 40, which keeps the old scale for an
+evenly spread history while making a recent run hit much harder. With the
+12-pick half-life, five airings in the last five picks weigh about 10.5, not 5.
 
 The ramp is the logit cost of one recent airing and the only per-axis constant;
 the cap is shared. Genre and year ramp at the cap over the 40-pick window, so a
@@ -42,6 +48,10 @@ from .. import tags as tag_store
 from ..queries import tracks as track_queries
 
 REPEAT_WINDOW = 40
+# Recency half-life in picks: a pick this many positions back counts half as
+# much as the newest one. Weights are normalised back to REPEAT_WINDOW so an
+# evenly spread history has the same total weight as before.
+RECENCY_HALF_LIFE = 12
 
 # One cap, one shape, one ramp per axis. Each ramp is the cap spread over the
 # count that axis would have to reach to be over-represented: a genre or era
@@ -84,8 +94,8 @@ def effective_artist(row) -> str:
     return navidrome.name_key(str(name or ""))
 
 
-def axis_penalty(axis: str, count: int) -> float:
-    """The logit cost of ``count`` recent airings of one key on ``axis``."""
+def axis_penalty(axis: str, count: float) -> float:
+    """The logit cost of a recency-weighted count of airings on ``axis``."""
     return min(CAP, RAMP[axis] * count)
 
 
@@ -134,27 +144,42 @@ def enabled(station) -> tuple[str, ...]:
 
 
 def recent_counts(lib, track_ids, buckets: EraBuckets) -> dict[str, Counter]:
-    """Count genre/year bucket/artist in the recent picked ids."""
+    """Recency-weighted genre/year bucket/artist counts in the recent picked ids.
+
+    ``track_ids`` is oldest first, as it comes from the play ledger. The newest
+    pick has weight 1 and a pick ``age`` positions back has weight
+    ``0.5 ** (age / RECENCY_HALF_LIFE)``; weights are normalised so the window
+    still sums to ``len(ids)``. A missing row contributes nothing, but its slot
+    still counts in the normalisation, so the scale does not jump when the
+    index loses a track.
+    """
     ids = [str(track_id) for track_id in track_ids if track_id]
+    if ids:
+        ages = np.arange(len(ids) - 1, -1, -1, dtype=np.float32)
+        raw = np.power(0.5, ages / RECENCY_HALF_LIFE, dtype=np.float32)
+        weights = raw * (len(ids) / float(raw.sum()))
+    else:
+        weights = np.empty(0, dtype=np.float32)
     rows = track_queries.tracks_by_ids(
         lib.conn, ids, "id, genre, year, mbz_year, album_artist, artist")
     by_id = {row["id"]: row for row in rows}
     genres: Counter = Counter()
     years: Counter = Counter()
     artists: Counter = Counter()
-    for track_id in ids:
+    for track_id, weight in zip(ids, weights):
         row = by_id.get(track_id)
         if row is None:
             continue
+        w = float(weight)
         genre = str(row["genre"] or "")
         if genre:
-            genres[genre] += 1
+            genres[genre] += w
         era = buckets.of(effective_year(row))
         if era is not None:
-            years[era] += 1
+            years[era] += w
         artist = effective_artist(row)
         if artist:
-            artists[artist] += 1
+            artists[artist] += w
     return {"genre": genres, "year": years, "artist": artists}
 
 
@@ -205,6 +230,6 @@ def transition_penalty(rows, tag_map, recent_ids, *, weight: float = TRANSITION_
     return penalty
 
 
-__all__ = ["CAP", "RAMP", "REPEAT_WINDOW", "EraBuckets", "effective_artist",
-           "axis_penalty", "effective_year", "era_buckets", "enabled",
-           "recent_counts", "penalty_for_rows", "transition_penalty"]
+__all__ = ["CAP", "RAMP", "REPEAT_WINDOW", "RECENCY_HALF_LIFE", "EraBuckets",
+           "effective_artist", "axis_penalty", "effective_year", "era_buckets",
+           "enabled", "recent_counts", "penalty_for_rows", "transition_penalty"]

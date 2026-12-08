@@ -36,15 +36,17 @@ sits at roughly 190 MB and a few percent of one core.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
   On top of that, every pick removes what is on air (pick or rotation), everything
   queued, the last 40 picked tracks, the current artist plus the last 11 picked artists,
-  and the album on air.
+  and the album on air. A year-dwell guard also forces an exit after a tight era run:
+  it is hard, not a station toggle.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
   random with repeat guards, not "less good".
-- **Repeat penalties, when you want them.** Off by default. Three independent toggles
-  (genre, year, artist) lower the score of a candidate whose key is common in the last
-  40 picks. They never remove a track; the ranker still picks the best of what is on
-  offer, just with a nudge away from the recent lane.
+- **Repeat penalties, when you want them.** Year and artist are on by default for new
+  stations; genre is off. Three independent toggles lower the score of a candidate
+  whose key is common in the last 40 picks, weighted toward the newest picks. They never
+  remove a track; the ranker still picks the best of what is on offer, just with a nudge
+  away from the recent lane.
 - **The rotation is the fallback.** By default the picker programs whenever the station
   is on air; a station can set `always_pick: false` to pick only while somebody is
   listening. The pool of the station's tracks fills the gaps (cold start, ranker
@@ -99,10 +101,10 @@ A station is a set of rules, not a playlist:
 | `year_from` / `year_to` | optional bounds on the release year |
 | `min_duration` / `max_duration` | optional bounds in seconds; empty means no bound |
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
-| `pick_k` | how many candidates the sample chooses from (1–500, default 32) |
-| `pick_temperature` | how flat that sample is (0.05–5, default 1.0) |
+| `pick_k` | how many candidates the sample chooses from (1–500, default 16) |
+| `pick_temperature` | how flat that sample is (0.05–5, default 0.5) |
 | `always_pick` | program even when nobody is listening (default on) |
-| `penalize_genre` / `penalize_year` / `penalize_artist` | soft repeat penalties over the last 40 picks |
+| `penalize_genre` / `penalize_year` / `penalize_artist` | soft recency-weighted repeat penalties over the last 40 picks; year and artist default on for new stations |
 | `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
 | `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
 | `penalize_transition` | soft penalty on large energy/valence jumps from the last aired track |
@@ -138,10 +140,15 @@ candidate loses score in proportion to that key's count in the last 40 picks, on
 and one cap for all three axes:
 
 ```
-penalty = min(8, ramp(axis) × count_in_last_40)      ramp: genre 0.2, year 0.2, artist 1.0
+penalty = min(8, ramp(axis) × weighted_count_in_last_40)
+ramp: genre 0.2, year 0.2, artist 1.0
 ```
 
-The ramp is the only per-axis number: what one recent airing costs. Genre and year cost
+The count is weighted by recency: the newest pick weighs 1 and a pick `age`
+positions back weighs `0.5 ** (age / 12)`. Weights are normalised so the window
+still sums to 40, which keeps the old scale for an evenly spread history while
+making a recent run hit much harder. The ramp is the only per-axis number: what
+one recent airing costs. Genre and year cost
 **0.2**, so they reach the cap only when a genre or era fills the window. An artist costs
 **1.0**, and the 11-pick artist guard means a count of 1 can only come from an artist last
 aired 12–40 picks ago, so that axis tops out around **4 logits** in normal operation — the
@@ -156,9 +163,26 @@ calendar decades.
 Nothing is removed and no seats are reserved. The hard guards (the current track plus the
 last 40 picks, the current artist plus the last 11 picked artists, album adjacency) stay,
 and a candidate with a high enough score can still win.
-The defaults are off; the simulator has `--penalize-genre`, `--penalize-year` and
-`--penalize-artist`, and reports the chosen score against the best raw score so the
-cost is measurable before a station turns one on.
+The defaults are year and artist on, genre off for new stations. A station created
+before 0.20 has no explicit `penalize_year` / `penalize_artist` keys, so it gains both
+penalties on upgrade; a station that sets either key explicitly keeps its value.
+`pick_k` and temperature survive because older bootstrap wrote them. The simulator has
+`--penalize-genre`, `--penalize-year` and `--penalize-artist`, and reports the chosen
+score against the best raw score so the cost is measurable before a station changes
+one.
+
+### Year dwell
+
+The repeat penalties are local: the cheapest move is usually the adjacent bucket, so a
+soft year penalty alone can move the circle instead of breaking it. The year-dwell guard
+is the non-local backstop. When the last eight picks contain at least six known years and
+span at most six years, the next two picks must be more than ten years from their median.
+If that leaves fewer than 40 candidates the radius shrinks through 8, 6, 4 and 2 years;
+if even the smallest radius is too tight the guard falls back to the normal set rather
+than risking silence. Unknown-year tracks do not count as an escape while any known-year
+outsider fits; they are admitted only by the last-resort pass. A seven-pick cooldown
+follows an escape, and the state resets on picker restart. This guard is always on; the
+soft year penalty remains an optional nudge.
 
 ### Vibe filters
 
@@ -253,11 +277,13 @@ python -m tools.simulate --station alt --steps 200 --mode argmax
 python -m tools.simulate --station alt --steps 200 --k 8 --temperature 0.5
 python -m tools.simulate --station alt --steps 200 --penalize-artist
 python -m tools.simulate --station alt --steps 200 --penalize-genre --penalize-year
+python -m tools.simulate --station alt --steps 200 --dwell
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports
 artist and track gaps, label entropy against the station's own, and the embedding
-cosine to the first pick over time. It is the test for "does the station circle back to
+cosine to the first pick over time. The hard year-dwell guard is live in production;
+`--dwell` turns it on for the simulator too. It is the test for "does the station circle back to
 the same sound?" — the artist guard prevents the same artist, not the same style.
 
 **arm64.** AcousticBrainz published no arm64 extractor, so analysis stays x86_64/i686.
