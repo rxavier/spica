@@ -3,7 +3,13 @@
        data-format="{{ f.format }}" data-unit="{{ f.unit }}">
     <div class="range-head">
       <span class="range-label">{{ f.label }}{% if f.unit %} <em>{{ f.unit }}</em>{% endif %}</span>
-      <span class="range-read"><output data-out-min>{{ f.lo_text }}</output><span>–</span><output data-out-max>{{ f.hi_text }}</output></span>
+      <span class="range-read">
+        <input type="text" class="range-num" data-range-num="min"
+               value="{{ f.lo_text }}" aria-label="{{ f.label }} minimum">
+        <span>–</span>
+        <input type="text" class="range-num" data-range-num="max"
+               value="{{ f.hi_text }}" aria-label="{{ f.label }} maximum">
+      </span>
       <button type="button" class="link range-reset" data-range-reset>reset</button>
     </div>
     <div class="range-track">

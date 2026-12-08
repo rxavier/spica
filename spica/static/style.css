@@ -804,6 +804,12 @@ table.detail td.genres { font-size: .78rem; line-height: 1.4; max-width: 28rem; 
   font-variant-numeric: tabular-nums; white-space: nowrap;
 }
 .range-read span { color: var(--faint); margin: 0 .1rem; }
+.range-read input.range-num {
+  width: 4.2rem; padding: .08rem .2rem; border: 1px solid var(--line-soft);
+  border-radius: 4px; background: var(--ivory-2); color: var(--ink);
+  font: .68rem/1.2 var(--mono); text-align: right;
+}
+.range-read input.range-num:focus { border-color: var(--brass-line); outline: none; }
 .range-reset { font-size: .6rem; margin-left: .35rem; }
 .range-track {
   position: relative; height: 1.25rem; margin-top: .15rem;

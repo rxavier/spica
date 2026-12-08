@@ -497,7 +497,8 @@ def _status_ok(row: dict, status: str, view: str) -> bool:
     if status == "blocked":
         return row["direct"] == "excluded"
     if status == "included":
-        return row["plays"] if view == "tracks" else row["status"] == "playing"
+        return (row["plays"] if view == "tracks"
+                else row["status"] in ("playing", "partial"))
     if status == "partial":
         return row["status"] == "partial"
     if status == "excluded":
@@ -677,7 +678,7 @@ def build(conn: sqlite3.Connection, item: dict, params,
         "all": len(filtered),
         "included": sum(1 for row in filtered
                         if (row["plays"] if view == "tracks"
-                            else row["status"] == "playing")),
+                            else row["status"] in ("playing", "partial"))),
         "partial": sum(1 for row in filtered
                        if view != "tracks" and row["status"] == "partial"),
         "excluded": sum(1 for row in filtered

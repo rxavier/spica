@@ -387,6 +387,31 @@ def test_the_artist_view_searches_and_pages(console):
     assert "Artist 001" not in second
 
 
+def test_the_included_toggle_keeps_partly_playing_artists(console):
+    client, _, _ = console
+    login(client)
+    conn = store.conn()
+    insert_tracks(
+        conn,
+        [
+            ("old", "http://navidrome/old", "Old", "Artist A", "Album A",
+             "al-a", 1, 1999, "", 200, "Artist A", "artist a"),
+            ("new", "http://navidrome/new", "New", "Artist A", "Album A",
+             "al-a", 2, 2005, "", 200, "Artist A", "artist a"),
+        ],
+        columns=("id", "uri", "title", "artist", "album", "album_id",
+                 "track_no", "year", "genre", "duration", "album_artist",
+                 "album_artist_key"),
+    )
+
+    page = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "artists", "status": "included",
+              "year_min": "2000", "year_max": "2010"},
+    ).text
+    assert "Artist A" in page
+
+
 def test_the_artist_view_groups_by_album_artist(console):
     client, _, _ = console
     login(client)

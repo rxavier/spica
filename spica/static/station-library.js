@@ -19,8 +19,8 @@
   function sync(pair) {
     const low = pair.querySelector('[data-range-low]');
     const high = pair.querySelector('[data-range-high]');
-    const outLow = pair.querySelector('[data-out-min]');
-    const outHigh = pair.querySelector('[data-out-max]');
+    const numLow = pair.querySelector('[data-range-num="min"]');
+    const numHigh = pair.querySelector('[data-range-num="max"]');
     if (!low || !high) return;
 
     let lo = Number(low.value);
@@ -39,9 +39,45 @@
     pair.style.setProperty("--hi", ((hi - min) / span) * 100 + "%");
 
     const kind = pair.dataset.format || "float2";
-    const unit = pair.dataset.unit || "";
-    if (outLow) outLow.textContent = format(lo, kind, unit);
-    if (outHigh) outHigh.textContent = format(hi, kind, unit);
+    if (numLow) numLow.value = format(lo, kind, "");
+    if (numHigh) numHigh.value = format(hi, kind, "");
+  }
+
+  function parseNumber(text, kind) {
+    const raw = String(text).trim();
+    if (kind === "duration") {
+      const parts = raw.split(":");
+      if (parts.length === 2) {
+        const minutes = Number(parts[0]);
+        const seconds = Number(parts[1]);
+        if (Number.isFinite(minutes) && Number.isFinite(seconds)) {
+          return minutes * 60 + seconds;
+        }
+      }
+    }
+    if (kind === "percent") return Number(raw.replace("%", ""));
+    return Number(raw);
+  }
+
+  function applyNumber(pair, side, input) {
+    const low = pair.querySelector('[data-range-low]');
+    const high = pair.querySelector('[data-range-high]');
+    if (!low || !high) return;
+    const kind = pair.dataset.format || "float2";
+    const value = parseNumber(input.value, kind);
+    if (!Number.isFinite(value)) {
+      sync(pair);
+      return;
+    }
+    const min = Number(low.min || 0);
+    const max = Number(low.max || 1);
+    if (side === "min") {
+      low.value = Math.min(Math.max(value, min), Number(high.value));
+    } else {
+      high.value = Math.max(Math.min(value, max), Number(low.value));
+    }
+    sync(pair);
+    (side === "min" ? low : high).dispatchEvent(new Event("change", { bubbles: true }));
   }
 
   document.querySelectorAll("[data-range]").forEach(function (pair) {
@@ -56,6 +92,19 @@
 
     [low, high].forEach(function (input) {
       input.addEventListener("input", function () { sync(pair); });
+    });
+
+    [["min", pair.querySelector('[data-range-num="min"]')],
+     ["max", pair.querySelector('[data-range-num="max"]')]].forEach(function (entry) {
+      const side = entry[0];
+      const input = entry[1];
+      if (!input) return;
+      input.addEventListener("change", function () { applyNumber(pair, side, input); });
+      input.addEventListener("keydown", function (event) {
+        if (event.key !== "Enter") return;
+        event.preventDefault();
+        applyNumber(pair, side, input);
+      });
     });
 
     const reset = pair.querySelector("[data-range-reset]");
