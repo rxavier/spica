@@ -347,6 +347,7 @@ def test_the_artist_view_searches_and_pages(console):
     ).text
     assert "Artist 075" in match
     assert "Artist 074" not in match
+    assert 'data-clear-filter="q"' in match
 
     second = client.post(
         "/admin/stations/alt/library",
@@ -481,6 +482,7 @@ def test_the_tag_filter_matches_tagged_rows_and_hides_untagged(console):
     assert "High Energy" in page
     assert "Low Energy" not in page
     assert "No Tags" not in page, "an active tag range hides untagged rows"
+    assert 'data-clear-filter="energy"' in page
 
 
 def test_the_year_filter_uses_a_range(console):
@@ -494,6 +496,7 @@ def test_the_year_filter_uses_a_range(console):
     ).text
     assert "High Energy" in page and "No Tags" in page
     assert "Low Energy" not in page
+    assert 'data-clear-filter="year"' in page
 
 
 def test_include_all_persists_the_whole_filtered_view(console):

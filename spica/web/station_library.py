@@ -585,18 +585,19 @@ def build(conn: sqlite3.Connection, item: dict, params,
     ]
     active_filters: list[dict] = []
     if q:
-        active_filters.append({"label": "search", "value": q})
+        active_filters.append({"key": "q", "label": "search", "value": q})
     if genres:
-        active_filters.append({"label": "genre", "value": ", ".join(genres)})
+        active_filters.append({"key": "genre", "label": "genre", "value": ", ".join(genres)})
     for flt in (year_filter, duration_filter, pop_filter, *tag_filters):
         if flt["active"]:
             active_filters.append({
+                "key": flt["key"],
                 "label": flt["label"].lower(),
                 "value": f"{flt['lo_text']}–{flt['hi_text']}"
                          + (f" {flt['unit']}" if flt["unit"] else ""),
             })
     if status != "all":
-        active_filters.append({"label": "status", "value": status})
+        active_filters.append({"key": "status", "label": "status", "value": status})
 
     wanted_genres = _genre_words(conn, genres)
 

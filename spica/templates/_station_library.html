@@ -121,7 +121,10 @@
 {% if library.active_filters %}
   <div class="active-filters">
     {% for f in library.active_filters %}
-      <span class="filter-chip"><b>{{ f.label }}</b> {{ f.value }}</span>
+      <button type="button" class="filter-chip" data-clear-filter="{{ f.key }}"
+              aria-label="Clear the {{ f.label }} filter"
+              title="Clear this filter"><b>{{ f.label }}</b> {{ f.value }}
+        <span class="x">×</span></button>
     {% endfor %}
   </div>
 {% endif %}

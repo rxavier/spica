@@ -107,4 +107,50 @@
     if (box) box.scrollTop = saved.box;
     if (Math.abs(window.scrollY - saved.window) > 1) window.scrollTo(0, saved.window);
   });
+
+  // An active filter is a pill, and a pill clears its own filter. The controls
+  // live outside the swapped fragment, so reset them here and let their existing
+  // htmx trigger issue the request.
+  function clearFilter(form, key) {
+    if (key === "q") {
+      const input = form.querySelector(".lib-search");
+      if (!input) return;
+      input.value = "";
+      input.dispatchEvent(new Event("search", { bubbles: true }));
+      return;
+    }
+    if (key === "genre") {
+      form.querySelectorAll('input[name="genre"]').forEach(function (box) {
+        box.checked = false;
+      });
+      const box = [...form.querySelectorAll("[data-multiselect]")].find(
+        (node) => node.querySelector('input[name="genre"]')
+      );
+      if (box) box.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    if (key === "status") {
+      const select = form.querySelector('select[name="status"]');
+      if (!select) return;
+      select.value = "all";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
+    const low = form.querySelector('input[name="' + key + '_min"]');
+    const high = form.querySelector('input[name="' + key + '_max"]');
+    if (!low || !high) return;
+    low.value = low.min;
+    high.value = high.max;
+    low.dispatchEvent(new Event("input", { bubbles: true }));
+    high.dispatchEvent(new Event("input", { bubbles: true }));
+    high.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  document.addEventListener("click", function (event) {
+    const chip = event.target.closest("[data-clear-filter]");
+    if (!chip) return;
+    event.preventDefault();
+    const form = chip.closest("form");
+    if (form) clearFilter(form, chip.dataset.clearFilter);
+  });
 })();
