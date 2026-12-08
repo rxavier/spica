@@ -204,6 +204,10 @@ like the year bounds. An unknown duration is not a veto.
 A station publishes MP3 at 192 kbit/s, Opus at 128 and FLAC lossless. They are
 switches, not settings, because the mount name is the extension.
 
+MP3 and FLAC go out at the library's own rate — `SPICA_STREAM_RATE`, 44.1 kHz by
+default — so a track is not resampled on its way to a listener. Opus is the exception
+at its native 48 kHz.
+
 | codec | mount | cost |
 |---|---|---|
 | MP3 | `/<station>.mp3` | ~12% of a core while listened to |
