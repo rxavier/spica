@@ -99,6 +99,24 @@ def test_the_station_name_is_escaped_too(station):
     assert _read(_argument(line, "description")) == 'The "Good" Station · MP3 192k'
 
 
+def test_the_streams_run_at_the_library_rate(monkeypatch):
+    # A 44.1 kHz library resampled to 48 costs CPU on every track and changes
+    # nothing audible at 192 kbit/s. Opus is the one that has to stay at 48.
+    monkeypatch.setattr(config, "STREAM_RATE", 44100)
+
+    assert "samplerate=44100" in liqgen.encoder("mp3")
+    assert "samplerate=44100" in liqgen.encoder("flac")
+    assert "samplerate=48000" in liqgen.encoder("opus")
+
+
+def test_a_rate_above_48_khz_comes_down_for_mp3(monkeypatch):
+    # MPEG-1 Layer III stops at 48 kHz; FLAC can keep a hi-res library's own rate.
+    monkeypatch.setattr(config, "STREAM_RATE", 96000)
+
+    assert "samplerate=48000" in liqgen.encoder("mp3")
+    assert "samplerate=96000" in liqgen.encoder("flac")
+
+
 def test_main_refuses_to_default_the_source_password(tmp_path, monkeypatch, capsys):
     from spica import liqgen
 

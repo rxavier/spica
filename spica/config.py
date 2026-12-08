@@ -121,6 +121,10 @@ CODEC_BITRATE = {"mp3": 192, "opus": 128}
 CODEC_LABEL = {"mp3": "MP3 192k", "opus": "Opus 128k", "flac": "FLAC"}
 CODECS = ("mp3", "opus", "flac")
 DEFAULT_CODECS = ("mp3",)
+# The rate the library is mostly in. Encoding at it saves the resample on every
+# track — about 5% of what a stream costs — and changes nothing audible at these
+# bitrates. Opus ignores it: 48 kHz is Opus's own rate.
+STREAM_RATE = int(os.environ.get("SPICA_STREAM_RATE", "44100"))
 
 
 DEFAULT_PICK_K = 16

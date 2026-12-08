@@ -26,11 +26,11 @@ def encoder(codec: str) -> str:
         bitrate = config.CODEC_BITRATE["opus"]
         return f"%opus(bitrate={bitrate}, samplerate=48000, channels=2)"
     if codec == "flac":
-        # 44.1 kHz, the library's own rate: resampling a lossless stream to 48 would
-        # make it not-lossless for nothing.
-        return "%ogg(%flac(samplerate=44100, channels=2))"
+        return f"%ogg(%flac(samplerate={config.STREAM_RATE}, channels=2))"
     bitrate = config.CODEC_BITRATE["mp3"]
-    return f"%mp3(bitrate={bitrate}, samplerate=48000, stereo=true)"
+    # MPEG-1 Layer III stops at 48 kHz, so a rate above that comes down here; FLAC
+    # above keeps the library's own.
+    return f"%mp3(bitrate={bitrate}, samplerate={min(config.STREAM_RATE, 48000)}, stereo=true)"
 
 
 def quoted(value: str) -> str:
