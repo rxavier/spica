@@ -556,6 +556,16 @@ def build(conn: sqlite3.Connection, item: dict, params,
     usable = [row for row in raw if rules.usable(row)]
     tracks = [_track_row(row, lineup, labels, tags, pops) for row in usable]
 
+    playing_tracks = [track for track in tracks if track["plays"]]
+    years = [track["year"] for track in playing_tracks if track["year"]]
+    draft_stats = {
+        "tracks": len(playing_tracks),
+        "artists": len({track["artist_key"] for track in playing_tracks}),
+        "albums": len({track["album_key"] for track in playing_tracks}),
+        "year_from": min(years) if years else 0,
+        "year_to": max(years) if years else 0,
+    }
+
     # Rules that point at something the library no longer has are kept (a rename
     # or a moved file should not silently rewrite the station), but they need to
     # be visible and removable or the operator can be stuck in an empty line-up.
@@ -708,6 +718,7 @@ def build(conn: sqlite3.Connection, item: dict, params,
     return {
         "view": view,
         "rows": rows,
+        "draft_stats": draft_stats,
         # Pre-pagination rows, the scope of a bulk include/exclude. Not sent to
         # the template on normal renders; the action handler uses it.
         "matching_rows": filtered,

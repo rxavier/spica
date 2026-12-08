@@ -6,6 +6,13 @@
     <input type="hidden" name="{{ field }}" value='{{ lineup[field]|tojson }}'>
   {% endfor %}
 
+  {% if library is defined and library.draft_stats %}
+    <div class="notice lineup-stats">
+      <div class="track">{{ library.draft_stats.tracks }} tracks</div>
+      <div class="sub">{{ library.draft_stats.artists }} artists · {{ library.draft_stats.albums }} albums{% if library.draft_stats.year_from %} · {{ library.draft_stats.year_from }}–{{ library.draft_stats.year_to }}{% endif %} under this line-up and cuts</div>
+    </div>
+  {% endif %}
+
   <div class="lineup-summary">
     {% if lineup.has_includes %}
       <span class="chip on">{{ lineup.include_text }} included</span>

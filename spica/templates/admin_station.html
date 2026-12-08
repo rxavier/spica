@@ -13,11 +13,6 @@
   <p class="flash">Station created. It plays the whole library until you include something.</p>
 {% endif %}
 
-<div class="notice">
-  <div class="track">{{ preview.tracks }} tracks</div>
-  <div class="sub">{{ preview.artists }} artists · {{ preview.albums }} albums{% if preview.years[0] %} · {{ preview.years[0] }}–{{ preview.years[1] }}{% endif %} under the saved line-up</div>
-</div>
-
 <section class="panel">
   <h2>Artwork</h2>
   <div class="grid2">
@@ -74,7 +69,7 @@
                value="{{ item.get('tags')|join(', ') if item.get('tags') else '' }}"
                placeholder="jazz, soul, funk">
         <p class="hint">Exported as <code>icy-genre</code> and the Kodi group title.
-          Empty uses the station’s genre rule.</p>
+          Empty omits the genre line.</p>
       </div>
       <div class="field">
         <label for="language">language — ISO codes</label>
@@ -155,7 +150,7 @@
                  {% if item.penalize_transition %}checked{% endif %}>
             <span>smooth transitions</span><em>energy / valence</em></label>
         </div>
-        <p class="hint">Softly lowers candidates whose energy or valence is far from the last track. Instrumentalness is now a line-up filter in the table, not a separate station switch.</p>
+        <p class="hint">Softly lowers candidates whose energy or valence is far from the last track. Instrumentalness is a table filter: choose a range, then exclude the rows you do not want.</p>
       </div>
     </div>
   </section>

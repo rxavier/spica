@@ -725,6 +725,8 @@ table.detail td.genres { font-size: .78rem; line-height: 1.4; max-width: 28rem; 
 
 /* ------------------------------------------------------- station line-up */
 
+.lineup-stats { margin: .2rem 0 .7rem; padding: .75rem .9rem; }
+.lineup-stats .track { font-size: 1.15rem; margin: 0 0 .2rem; }
 .lineup-summary {
   display: flex; align-items: center; gap: .5rem; flex-wrap: wrap;
   margin: .3rem 0 .7rem;

@@ -24,7 +24,6 @@ from . import station_library
 from .shared import (
     templates,
     station_or_404,
-    pool_preview,
     public_base,
     write_stations,
     _raw_stations,
@@ -125,7 +124,6 @@ def _station_form_context(item: dict, station, params) -> dict:
     return {
         "item": item,
         "station": station,
-        "preview": pool_preview(station),
         "lineup": station_library.lineup_summary(sets),
         "library": library,
         "codecs": config.CODECS,
