@@ -123,6 +123,10 @@ CODECS = ("mp3", "opus", "flac")
 DEFAULT_CODECS = ("mp3",)
 
 
+DEFAULT_PICK_K = 16
+DEFAULT_PICK_TEMPERATURE = 0.5
+
+
 @dataclass(frozen=True)
 class Station:
     id: str
@@ -151,8 +155,8 @@ class Station:
     # "argmax" takes the single best (deterministic). Temperature is the softmax
     # temperature before sampling.
     pick_mode: str = "topk"
-    pick_k: int = 16
-    pick_temperature: float = 0.5
+    pick_k: int = DEFAULT_PICK_K
+    pick_temperature: float = DEFAULT_PICK_TEMPERATURE
     # Program even while nobody is listening. The default is yes: the mixer's dummy
     # sink keeps the clock moving and the encoders are demand-gated, so the only cost
     # is the rank pass. A station can opt into picking only while a listener is there.
@@ -270,8 +274,8 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 max_popularity=item.get("max_popularity"),
                 streams=parse_codecs(item.get("streams")),
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
-                pick_k=int(item.get("pick_k") or 16),
-                pick_temperature=float(item.get("pick_temperature") or 0.5),
+                pick_k=int(item.get("pick_k") or DEFAULT_PICK_K),
+                pick_temperature=float(item.get("pick_temperature") or DEFAULT_PICK_TEMPERATURE),
                 always_pick=bool(item.get("always_pick", True)),
                 penalize_genre=bool(item.get("penalize_genre", False)),
                 penalize_year=bool(item.get("penalize_year", True)),

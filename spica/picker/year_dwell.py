@@ -10,6 +10,11 @@ from outside a neighbourhood around their median. The ban is held for a couple
 of picks so the new era enters the context, then released; a cooldown keeps it
 from firing every pick.
 
+Unknown-year rows are not an escape while any known-year outsider fits; they are
+admitted only by the last-resort pass, so a library with patchy years cannot
+"leave" into a track with no year at all while a real different-era track is
+available.
+
 This is a hard guard, like the track/artist/album guards in ``memory``. It is
 not a station toggle. The constants are deliberately code-level: this is the
 failure-mode backstop, not a taste knob. If the ban would leave too few
@@ -76,9 +81,19 @@ def recent_years(lib, picks, window: int = WINDOW) -> list[int]:
     return out
 
 
-def _outside(rows, center: float, radius: int) -> list:
-    return [row for row in rows
-            if abs(penalties.effective_year(row) - center) > radius]
+def _outside(rows, center: float, radius: int, *, include_unknown: bool = False) -> list:
+    """Rows outside the band. Unknown years are not an escape by default: they
+    would let a patchy library "leave" into a track with no year at all. They
+    are admitted only by the last-resort pass."""
+    out = []
+    for row in rows:
+        year = penalties.effective_year(row)
+        if year <= 0:
+            if include_unknown:
+                out.append(row)
+        elif abs(year - center) > radius:
+            out.append(row)
+    return out
 
 
 def _keep_at_least(rows) -> int:
@@ -102,7 +117,8 @@ def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
             out = _outside(rows, st.center, radius)
             if len(out) >= keep:
                 return out
-        return rows
+        out = _outside(rows, st.center, 2, include_unknown=True)
+        return out if len(out) >= keep else rows
 
     years = recent_years(lib, recent.picks)
     if (len(years) < MIN_KNOWN
@@ -118,6 +134,13 @@ def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
             st.center = center
             st.until = now + HOLD
             return out
+    # Last resort: only now may an unknown-year row count as the escape.
+    out = _outside(rows, center, 2, include_unknown=True)
+    if len(out) >= keep:
+        st.last_escape = now
+        st.center = center
+        st.until = now + HOLD
+        return out
     return rows
 
 

@@ -163,8 +163,10 @@ calendar decades.
 Nothing is removed and no seats are reserved. The hard guards (the current track plus the
 last 40 picks, the current artist plus the last 11 picked artists, album adjacency) stay,
 and a candidate with a high enough score can still win.
-The defaults are year and artist on, genre off for new stations; an existing
-`stations.json` keeps whatever it already says. The simulator has
+The defaults are year and artist on, genre off for new stations. A station created
+before 0.20 has no explicit `penalize_year` / `penalize_artist` keys, so it gains both
+penalties on upgrade; a station that sets either key explicitly keeps its value.
+`pick_k` and temperature survive because older bootstrap wrote them. The simulator has
 `--penalize-genre`, `--penalize-year` and `--penalize-artist`, and reports the chosen
 score against the best raw score so the cost is measurable before a station changes
 one.
@@ -177,8 +179,10 @@ is the non-local backstop. When the last eight picks contain at least six known 
 span at most six years, the next two picks must be more than ten years from their median.
 If that leaves fewer than 40 candidates the radius shrinks through 8, 6, 4 and 2 years;
 if even the smallest radius is too tight the guard falls back to the normal set rather
-than risking silence. A seven-pick cooldown follows an escape, and the state resets on
-picker restart. This guard is always on; the soft year penalty remains an optional nudge.
+than risking silence. Unknown-year tracks do not count as an escape while any known-year
+outsider fits; they are admitted only by the last-resort pass. A seven-pick cooldown
+follows an escape, and the state resets on picker restart. This guard is always on; the
+soft year penalty remains an optional nudge.
 
 ### Vibe filters
 

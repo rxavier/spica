@@ -68,3 +68,33 @@ def test_a_wide_era_does_not_trigger(lib, station):
     out = year_dwell.apply(lib, station, rows, recent)
     assert len(out) == len(rows)
     assert year_dwell.state(station.id).last_escape < 0
+
+
+def test_unknown_years_are_not_an_escape_while_known_outsiders_exist(lib, station):
+    recent = memory.read_recent(station, history=_history([f"t{i:02d}" for i in range(8)]),
+                                queued=[])
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET year = 0 WHERE id IN (%s)"
+                         % ",".join("?" * 12),
+                         [f"t{i:02d}" for i in range(8, 20)])
+        lib.conn.execute("UPDATE tracks SET year = 2020 WHERE id IN (%s)"
+                         % ",".join("?" * 10),
+                         [f"t{i:02d}" for i in range(20, 30)])
+    rows = lib.station_rows(station)
+    year_dwell.reset(station.id)
+    out = year_dwell.apply(lib, station, rows, recent)
+    assert out
+    assert all(penalties.effective_year(row) > 0 for row in out)
+    assert all(penalties.effective_year(row) == 2020 for row in out)
+
+
+def test_unknown_years_are_admitted_only_as_the_last_resort(lib, station):
+    recent = memory.read_recent(station, history=_history([f"t{i:02d}" for i in range(8)]),
+                                queued=[])
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET year = 0 WHERE id >= 't08'")
+    rows = lib.station_rows(station)
+    year_dwell.reset(station.id)
+    out = year_dwell.apply(lib, station, rows, recent)
+    assert out
+    assert all(penalties.effective_year(row) == 0 for row in out)

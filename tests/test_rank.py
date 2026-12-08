@@ -338,6 +338,19 @@ def test_year_dwell_moves_the_pick_out_of_a_tight_era(lib, station, monkeypatch)
     assert pick.track.year == 2020, pick.track.year
 
 
+def test_live_calls_apply_the_year_dwell_guard(lib, station, monkeypatch):
+    called = {}
+    def fake_apply(lib_, station_, rows, recent, **kwargs):
+        called["yes"] = True
+        return rows
+    monkeypatch.setattr(year_dwell, "apply", fake_apply)
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    pick = rank.pick_next(lib, station, rng=random.Random(0))
+    assert pick is not None
+    assert called.get("yes"), "live pick_next must pass through the dwell guard"
+
+
 def _tags(energy=0.5, valence=0.5, instrumental=0.0):
     values = np.zeros(len(tag_store.TARGETS), dtype=np.float32)
     values[tag_store.TARGET["energy"]] = energy

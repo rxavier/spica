@@ -150,14 +150,15 @@ def _pick_mode(value: str) -> str:
 
 def _pick_k(value: str) -> int:
     number = _int_or_none(value)
-    return number if number is not None and 1 <= number <= 500 else 32
+    return (number if number is not None and 1 <= number <= 500
+            else config.DEFAULT_PICK_K)
 
 
 def _pick_temperature(value: str) -> float:
     try:
         number = float(value)
     except (TypeError, ValueError):
-        return 1.0
+        return config.DEFAULT_PICK_TEMPERATURE
     return min(5.0, max(0.05, number))
 
 
@@ -335,8 +336,8 @@ async def admin_station_create(
             "include_artists": [],
             "exclude_artists": [],
             "pick_mode": "topk",
-            "pick_k": 16,
-            "pick_temperature": 0.5,
+            "pick_k": config.DEFAULT_PICK_K,
+            "pick_temperature": config.DEFAULT_PICK_TEMPERATURE,
             "always_pick": True,
             "penalize_genre": False,
             "penalize_year": True,

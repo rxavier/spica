@@ -112,6 +112,12 @@ docker build --target worker -t ghcr.io/rxavier/spica:dev-worker .
 Then set `SPICA_TAG=dev` so compose picks `dev` for the picker/init and `dev-worker`
 for the worker.
 
+**Upgrading from 0.19 or earlier:** `stations.json` written by an older `init` has no
+`penalize_year` or `penalize_artist` keys, so those stations gain both penalties on the
+first 0.20 start. `pick_k` and `pick_temperature` keep their old values because older
+bootstrap wrote them. Add `"penalize_year": false` and/or `"penalize_artist": false` to a
+station before upgrading if you want to keep either off.
+
 ## Building the image yourself
 
 `compose.yaml` runs `ghcr.io/rxavier/spica:0.20.0` for the picker and init, and
