@@ -389,6 +389,8 @@ def test_a_row_action_edits_the_draft_but_not_the_saved_station(console):
     ).text
     assert "Artist 001" in page
     assert "include_artists" in page
+    assert "danger lineup-clear" in page
+    assert "cannot be undone" in page
     # The hidden input carries the new draft, but the file is untouched.
     assert "Artist 001" in page
     alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]

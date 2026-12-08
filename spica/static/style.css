@@ -730,7 +730,7 @@ table.detail td.genres { font-size: .78rem; line-height: 1.4; max-width: 28rem; 
   margin: .3rem 0 .7rem;
 }
 .lineup-summary .sub { margin: 0; }
-.lineup-clear { margin-left: auto; font-size: .68rem; }
+.lineup-clear { margin-left: auto; font-size: .68rem; padding: .32rem .55rem; }
 .lineup-stale { display: flex; align-items: center; gap: .4rem; flex-wrap: wrap; margin: 0 0 .6rem; }
 .lineup-stale .sub { margin: 0; }
 .lineup-stale .filter-chip button { margin-left: .25rem; font-size: .62rem; }

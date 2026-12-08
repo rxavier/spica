@@ -20,11 +20,12 @@
       <span class="chip">{{ lineup.exclude_count }} excluded</span>
     {% endif %}
     {% if lineup.has_includes or lineup.exclude_count %}
-      <button type="button" class="link lineup-clear"
+      <button type="button" class="danger lineup-clear"
               hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
               hx-target="#station-library" hx-swap="innerHTML"
               hx-vals='{{ {"action": "clear_all"}|tojson }}'
-              hx-confirm="Clear the whole line-up? The station goes back to the whole library.">clear line-up</button>
+              hx-confirm="Clear the whole line-up? Every included and excluded artist, album and track will be removed, and the station will play the whole library. This cannot be undone."
+              title="Remove every line-up rule and return to the whole library">Clear line-up</button>
     {% endif %}
   </div>
 
