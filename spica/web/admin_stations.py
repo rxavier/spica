@@ -395,8 +395,21 @@ async def admin_station_save(request: Request, station_id: str):
         # back with a regenerated script.
         note += " " + await asyncio.to_thread(_apply_station_script)
     message = f"Saved. Rotation: {counts.get(station_id, 0)} tracks.{note}"
+    saved_item = next(item for item in raw if item.get("id") == station_id)
+    library = await asyncio.to_thread(
+        lambda: station_library.build(store.conn(), saved_item, form, sets=sets)
+    )
     response = templates.TemplateResponse(
-        request, "_saved.html", {"message": message, "station_id": station_id}
+        request,
+        "_saved.html",
+        {
+            "message": message,
+            "station_id": station_id,
+            "item": saved_item,
+            "lineup": station_library.lineup_summary(sets),
+            "library": library,
+            "oob": True,
+        },
     )
     if station_id != original_id:
         response.headers["HX-Redirect"] = f"/admin/stations/{station_id}?saved={quote(message)}"

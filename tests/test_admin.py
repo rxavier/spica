@@ -216,13 +216,15 @@ def test_the_range_filters_are_saved_as_station_cuts(console):
     login(client)
     _seed_energy(store.conn())
 
-    client.post(
+    response = client.post(
         "/admin/stations/alt",
         data={"name": "Alternative",
               "year_min": "2000", "year_max": "2010",
               "duration_min": "150", "duration_max": "250",
               "energy_min": "0.8"},
     )
+    assert 'hx-swap-oob="true"' in response.text
+    assert "lineup-stats" in response.text
 
     alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
     assert alt["year_from"] == 2000
@@ -356,6 +358,8 @@ def test_the_station_page_is_the_library_browser(console):
     page = client.get("/admin/stations/alt").text
     assert "station-library" in page
     assert 'name="view"' in page
+    assert 'name="status"' in page
+    assert 'value="included"' in page and 'value="excluded"' in page
     assert "data-multiselect" in page
     assert "Artist 001" in page and "Artist 002" in page
     assert "whole library" in page

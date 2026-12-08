@@ -1,1 +1,4 @@
 <div class="notice">{{ message }}</div>
+{% if lineup is defined and lineup %}
+  {% include "_station_lineup_state.html" %}
+{% endif %}

@@ -82,18 +82,17 @@
     {% endfor %}
   </div>
 
-  <select name="status" class="lib-status" aria-label="status"
-          hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
-          hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
-    <option value="all" {% if library.status == "all" %}selected{% endif %}>all · {{ library.status_counts.all }}</option>
-    <option value="included" {% if library.status == "included" %}selected{% endif %}>included · {{ library.status_counts.included }}</option>
-    {% if library.view != "tracks" %}
-      <option value="partial" {% if library.status == "partial" %}selected{% endif %}>part playing · {{ library.status_counts.partial }}</option>
-    {% endif %}
-    <option value="excluded" {% if library.status == "excluded" %}selected{% endif %}>excluded · {{ library.status_counts.excluded }}</option>
-    <option value="pinned" {% if library.status == "pinned" %}selected{% endif %}>pinned · {{ library.status_counts.pinned }}</option>
-    <option value="blocked" {% if library.status == "blocked" %}selected{% endif %}>blocked · {{ library.status_counts.blocked }}</option>
-  </select>
+  <div class="seg status-seg" role="group" aria-label="included or excluded">
+    {% for value, label in [("all", "All"), ("included", "Included"), ("excluded", "Excluded")] %}
+      <label class="seg-key">
+        <input type="radio" name="status" value="{{ value }}"
+               {% if library.status == value %}checked{% endif %}
+               hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+               hx-target="#station-library" hx-swap="innerHTML">
+        <span>{{ label }}</span>
+      </label>
+    {% endfor %}
+  </div>
 </div>
 
 <div class="lib-bar">
