@@ -28,7 +28,7 @@ model-facing concept any more.
 | year wait | `spica/years.py` | Analysis holds back only the tracks whose year unit is still pending; there is no global coverage gate. |
 | tag | `spica/tags.py`, `track_tags` | Spotify-style valence/energy/danceability/instrumentalness/etc. predicted from the low-level vector. |
 | tag range | station browser | A transient browse filter over the tagger's seven reliable axes; rows outside it are hidden, untagged rows are hidden while any tag range is active. |
-| station cut | `Station.year_from`, `min_duration`, `min_popularity`, `exclude_instrumental` | A saved hard cut applied after the line-up: year, duration, popularity and instrumentalness. Unknown values pass. |
+| station cut | `Station.year_from`, `min_duration`, `min_popularity` | A saved hard cut applied after the line-up: year, duration and popularity. Unknown values pass. |
 | transition penalty | `Station.penalize_transition` | Soft score penalty on candidates whose energy/valence is far from the last aired track. |
 | line-up | `config.Station`, `rules.Lineup` | The explicit artist/album/track include and exclude sets. Most specific wins: track > album > artist. |
 | whole-library sentinel | `Station.has_includes` | No include anywhere means every playable track; once one exists, only included tracks play. |

@@ -27,8 +27,8 @@
            hx-target="#station-library" hx-swap="innerHTML"
            hx-trigger="input changed delay:300ms, search">
 
-    <details class="filters"{% if library.active_filters %} open{% endif %}>
-      <summary>Filters <span id="filter-count">{% if library.active_filters %}{{ library.active_filters|length }}{% endif %}</span></summary>
+    <details class="filters"{% if library.panel_open %} open{% endif %}>
+      <summary>Filters <span id="filter-count">{% if library.panel_count %}{{ library.panel_count }}{% endif %}</span></summary>
       <div class="filter-body">
         <div class="field">
           <label>genres — a row matches if it carries any</label>
@@ -50,28 +50,27 @@
           </div>
         </div>
 
-        <div class="toggles guard-toggles">
-          <label class="toggle">
-            <input type="checkbox" name="exclude_instrumental" value="on"
-                   {% if library.exclude_instrumental %}checked{% endif %}
-                   hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
-                   hx-target="#station-library" hx-swap="innerHTML">
-            <span>no instrumentals</span><em>tag ≥ 0.80</em>
-          </label>
-        </div>
-
         <div class="range-grid">
-          {{ range_control(library.year_filter) }}
-          {{ range_control(library.duration_filter) }}
-          {{ range_control(library.pop_filter) }}
           {% for f in library.tag_filters %}
             {{ range_control(f) }}
           {% endfor %}
         </div>
-        <p class="hint"><strong>No instrumentals, year, length and popularity are saved
-          cuts</strong> applied after the line-up. Tags, genre, search and status only shape
-          the table. Rows with no value for a filtered axis are hidden while that range is active.</p>
+        <p class="hint">Tag ranges and genre shape the table only; they never become
+          station rules. Rows with no value for a filtered axis are hidden while that range
+          is active. The year, length and popularity cuts below are saved with the station.</p>
       </div>
     </details>
+  </div>
+</div>
+
+<div class="station-cuts">
+  <div class="cuts-head">
+    <span class="cuts-title">Station cuts</span>
+    <span class="sub">saved; applied after the line-up</span>
+  </div>
+  <div class="range-grid cuts-grid">
+    {{ range_control(library.year_filter) }}
+    {{ range_control(library.duration_filter) }}
+    {{ range_control(library.pop_filter) }}
   </div>
 </div>

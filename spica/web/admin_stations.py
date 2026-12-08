@@ -201,8 +201,7 @@ def _apply_form(item: dict, station_id: str, *, name: str,
                 sets: dict[str, list[str]], cuts: dict, pick_mode: str, pick_k: str,
                 pick_temperature: str, always_pick: str,
                 penalize_genre: str, penalize_year: str, penalize_artist: str,
-                exclude_instrumental: str, penalize_transition: str,
-                stream_codec: list[str]) -> bool:
+                penalize_transition: str, stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when the mixer script must be rebuilt.
 
     The name, tagline and tags are sent to Icecast at connect time, so a change
@@ -244,7 +243,6 @@ def _apply_form(item: dict, station_id: str, *, name: str,
             "penalize_genre": _flag(penalize_genre),
             "penalize_year": _flag(penalize_year),
             "penalize_artist": _flag(penalize_artist),
-            "exclude_instrumental": _flag(exclude_instrumental),
             "penalize_transition": _flag(penalize_transition),
         }
     )
@@ -386,7 +384,6 @@ async def admin_station_save(request: Request, station_id: str):
                 penalize_genre=str(form.get("penalize_genre") or ""),
                 penalize_year=str(form.get("penalize_year") or ""),
                 penalize_artist=str(form.get("penalize_artist") or ""),
-                exclude_instrumental=str(form.get("exclude_instrumental") or ""),
                 penalize_transition=str(form.get("penalize_transition") or ""),
                 stream_codec=stream_codec,
             )
@@ -446,7 +443,6 @@ async def admin_station_create(request: Request):
             "max_duration": None,
             "min_popularity": None,
             "max_popularity": None,
-            "exclude_instrumental": False,
             "pick_mode": "topk",
             "pick_k": config.DEFAULT_PICK_K,
             "pick_temperature": config.DEFAULT_PICK_TEMPERATURE,

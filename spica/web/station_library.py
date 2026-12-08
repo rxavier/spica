@@ -27,7 +27,7 @@ PAGE_SIZE = 50
 VIEWS = ("tracks", "albums", "artists")
 LEVEL = {"tracks": "tracks", "albums": "albums", "artists": "artists"}
 KIND = {"track": "tracks", "album": "albums", "artist": "artists"}
-STATUSES = ("all", "playing", "partial", "not", "pinned", "excluded")
+STATUSES = ("all", "included", "partial", "excluded", "pinned", "blocked")
 
 TAG_FIELDS = tag_store.RELIABLE_TARGETS
 TAG_LABELS = {
@@ -168,11 +168,6 @@ def item_with_cuts(item: dict, params) -> dict:
             out[field] = cast(float(value))
         except (TypeError, ValueError):
             continue
-    if str(params.get("exclude_instrumental") or "").strip().lower() not in (
-            "", "0", "false", "no", "off"):
-        out["exclude_instrumental"] = True
-    else:
-        out["exclude_instrumental"] = False
     return out
 
 
@@ -183,8 +178,6 @@ def seed_saved_cuts(item: dict, params) -> MultiDict:
         value = item.get(field)
         if value is not None and not data.get(form_key):
             data[form_key] = str(value)
-    if item.get("exclude_instrumental"):
-        data["exclude_instrumental"] = "on"
     return data
 
 
@@ -490,13 +483,13 @@ def _status_ok(row: dict, status: str, view: str) -> bool:
         return True
     if status == "pinned":
         return row["direct"] == "included"
-    if status == "excluded":
+    if status == "blocked":
         return row["direct"] == "excluded"
-    if status == "playing":
+    if status == "included":
         return row["plays"] if view == "tracks" else row["status"] == "playing"
     if status == "partial":
         return row["status"] == "partial"
-    if status == "not":
+    if status == "excluded":
         return not row["plays"] if view == "tracks" else row["status"] == "not"
     return True
 
@@ -546,7 +539,7 @@ def build(conn: sqlite3.Connection, item: dict, params,
     tags = _tag_maps()
     item = item_with_cuts(item_with_sets(item, sets), params)
     station = config.station_from_dict(item)
-    lineup = rules.Lineup(station, tags=tags, pops=pops)
+    lineup = rules.Lineup(station, pops=pops)
 
     raw = track_queries.library_rows(conn)
     usable = [row for row in raw if rules.usable(row)]
@@ -624,6 +617,10 @@ def build(conn: sqlite3.Connection, item: dict, params,
     if status != "all":
         active_filters.append({"key": "status", "label": "status", "value": status})
 
+    # The panel holds genre and tag ranges only; the year/length/popularity cuts
+    # live outside it. Its badge and open state should describe what is inside.
+    panel_count = (1 if genres else 0) + sum(1 for flt in tag_filters if flt["active"])
+
     wanted_genres = _genre_words(conn, genres)
 
     def keep(row: dict) -> bool:
@@ -657,16 +654,16 @@ def build(conn: sqlite3.Connection, item: dict, params,
 
     status_counts = {
         "all": len(filtered),
-        "playing": sum(1 for row in filtered
-                       if (row["plays"] if view == "tracks"
-                           else row["status"] == "playing")),
+        "included": sum(1 for row in filtered
+                        if (row["plays"] if view == "tracks"
+                            else row["status"] == "playing")),
         "partial": sum(1 for row in filtered
                        if view != "tracks" and row["status"] == "partial"),
-        "not": sum(1 for row in filtered
-                   if (not row["plays"] if view == "tracks"
-                       else row["status"] == "not")),
+        "excluded": sum(1 for row in filtered
+                        if (not row["plays"] if view == "tracks"
+                            else row["status"] == "not")),
         "pinned": sum(1 for row in filtered if row["direct"] == "included"),
-        "excluded": sum(1 for row in filtered if row["direct"] == "excluded"),
+        "blocked": sum(1 for row in filtered if row["direct"] == "excluded"),
     }
     filtered = [row for row in filtered if _status_ok(row, status, view)]
 
@@ -700,7 +697,6 @@ def build(conn: sqlite3.Connection, item: dict, params,
     return {
         "view": view,
         "rows": rows,
-        "exclude_instrumental": bool(station.exclude_instrumental),
         # Pre-pagination rows, the scope of a bulk include/exclude. Not sent to
         # the template on normal renders; the action handler uses it.
         "matching_rows": filtered,
@@ -724,6 +720,8 @@ def build(conn: sqlite3.Connection, item: dict, params,
         "pop_filter": pop_filter,
         "tag_filters": tag_filters,
         "active_filters": active_filters,
+        "panel_count": panel_count,
+        "panel_open": bool(panel_count),
         "sort": sort,
         "dir": direction,
         "sets": sets,

@@ -57,8 +57,8 @@ sits at roughly 190 MB and a few percent of one core.
   guard until the picker itself plays it.
 - **Browse filters and saved cuts.** Search, genre and the seven predicted tag ranges
   narrow the station table so the operator can include or exclude what it finds. Year,
-  duration, popularity and the instrumental toggle are saved station cuts applied after
-  the line-up, so filler never needs an explicit exclude rule.
+  duration and popularity are saved station cuts applied after the line-up, so filler
+  never needs an explicit exclude rule.
 
 ## Quick start
 
@@ -102,7 +102,6 @@ A station is an explicit line-up, not a query:
 | `year_from` / `year_to` | optional saved cut on the release year |
 | `min_duration` / `max_duration` | optional saved cut in seconds; empty means no bound |
 | `min_popularity` / `max_popularity` | saved percentile band inside each artist |
-| `exclude_instrumental` | saved cut: tagger instrumentalness ≥ 0.8 |
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
 | `pick_k` | how many candidates the sample chooses from (1–500, default 16) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 0.5) |
@@ -114,7 +113,7 @@ No include anywhere is the whole-library sentinel: the install-created **Everyth
 station starts this way and is on air immediately. Once anything is included, only
 included tracks play. Excludes subtract in both modes, and the most specific rule wins:
 track, then album, then artist. The saved cuts then remove anything outside the year,
-duration, popularity or instrumental bounds; unknown values pass. A non-empty line-up
+duration or popularity bounds; unknown values pass. A non-empty line-up
 that resolves to nothing is refused by the console rather than silently falling back.
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
@@ -138,9 +137,9 @@ language and country are read live and cost nothing.
 
 The station pane is one table over the library, with a Tracks / Albums / Artists
 toggle. Search, genre and the seven reliable tagger ranges narrow the table without
-being saved; the row and bulk buttons edit the line-up. Year, duration, popularity and
-the no-instrumentals toggle are saved station cuts: the table shows what survives them,
-and the picker and fallback rotation obey them. The artists/albums grouped views use the
+being saved; the row and bulk buttons edit the line-up. Year, duration and popularity
+are saved station cuts: the table shows what survives them, and the picker and fallback
+rotation obey them. The artists/albums grouped views use the
 mean of each tag, so the value shown is the value the range matched.
 
 A track whose album or artist is excluded can still be included at track level, and a
@@ -206,8 +205,8 @@ soft year penalty remains an optional nudge.
 
 The console exposes the tagger's seven reliable tags — valence, energy, danceability,
 instrumentalness, acousticness, speechiness and loudness — as table columns and range
-filters. Instrumentalness has a dedicated saved station cut, so it does not need an
-exclude rule; the instrumentalness range itself remains a table filter.
+filters. Instrumentalness is a table filter: choose the range, then exclude the rows
+you do not want; it is not a separate station switch.
 
 `penalize_transition` is a soft score penalty against hard energy/valence cuts. It
 takes the tags of the **track on air** (pick or rotation) and subtracts

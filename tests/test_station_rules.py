@@ -167,28 +167,6 @@ def test_an_explicit_include_still_obeys_the_duration_cut(db):
     assert ids(db, station) == set()
 
 
-def test_the_instrumental_cut_drops_tagged_rows_and_passes_unknown(db):
-    from spica import features
-    from spica import tags as tag_store
-    from spica.queries import tags as tag_queries
-
-    store = features.connect(create=True)
-    try:
-        for track_id, value in (("g" * 22, 0.9), ("c" * 22, 0.1)):
-            values = [0.0] * len(tag_store.TARGETS)
-            values[tag_store.TARGET["instrumentalness"]] = value
-            tag_queries.insert(store, (track_id, tag_store.VERSION, *values, 1))
-    finally:
-        store.close()
-
-    station = config.Station(
-        id="alt", name="Alt",
-        include_tracks=("g" * 22, "c" * 22, "z" * 22),
-        exclude_instrumental=True,
-    )
-    assert ids(db, station) == {"c" * 22, "z" * 22}
-
-
 def test_the_popularity_cut_uses_the_artist_percentile(db):
     from spica.queries import enrichment
 

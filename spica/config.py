@@ -170,9 +170,6 @@ class Station:
     max_duration: int | None = None
     min_popularity: int | None = None
     max_popularity: int | None = None
-    # Hard cut on the tagger's instrumentalness. The tag ranges themselves are
-    # table filters; this is the one tag that is also a station policy.
-    exclude_instrumental: bool = False
     # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
     # How the ranker turns scores into a pick: "topk" samples from the k best,
@@ -359,7 +356,6 @@ def station_from_dict(item: dict) -> Station:
         max_duration=_int_or_none(item.get("max_duration")),
         min_popularity=_int_or_none(item.get("min_popularity")),
         max_popularity=_int_or_none(item.get("max_popularity")),
-        exclude_instrumental=bool(item.get("exclude_instrumental", False)),
         streams=parse_codecs(item.get("streams")),
         pick_mode=str(item.get("pick_mode") or "topk").lower(),
         pick_k=int(item.get("pick_k") or DEFAULT_PICK_K),

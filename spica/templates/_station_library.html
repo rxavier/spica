@@ -66,7 +66,7 @@
 
 {% if oob %}
   {% include "_station_lineup_state.html" %}
-  <span id="filter-count" hx-swap-oob="true">{% if library.active_filters %}{{ library.active_filters|length }}{% endif %}</span>
+  <span id="filter-count" hx-swap-oob="true">{% if library.panel_count %}{{ library.panel_count }}{% endif %}</span>
 {% endif %}
 
 <div class="lib-viewbar">
@@ -86,13 +86,13 @@
           hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
           hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
     <option value="all" {% if library.status == "all" %}selected{% endif %}>all · {{ library.status_counts.all }}</option>
-    <option value="playing" {% if library.status == "playing" %}selected{% endif %}>playing · {{ library.status_counts.playing }}</option>
+    <option value="included" {% if library.status == "included" %}selected{% endif %}>included · {{ library.status_counts.included }}</option>
     {% if library.view != "tracks" %}
       <option value="partial" {% if library.status == "partial" %}selected{% endif %}>part playing · {{ library.status_counts.partial }}</option>
     {% endif %}
-    <option value="not" {% if library.status == "not" %}selected{% endif %}>not playing · {{ library.status_counts.not }}</option>
-    <option value="pinned" {% if library.status == "pinned" %}selected{% endif %}>included · {{ library.status_counts.pinned }}</option>
     <option value="excluded" {% if library.status == "excluded" %}selected{% endif %}>excluded · {{ library.status_counts.excluded }}</option>
+    <option value="pinned" {% if library.status == "pinned" %}selected{% endif %}>pinned · {{ library.status_counts.pinned }}</option>
+    <option value="blocked" {% if library.status == "blocked" %}selected{% endif %}>blocked · {{ library.status_counts.blocked }}</option>
   </select>
 </div>
 

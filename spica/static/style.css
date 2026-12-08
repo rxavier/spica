@@ -736,6 +736,16 @@ table.detail td.genres { font-size: .78rem; line-height: 1.4; max-width: 28rem; 
 .lineup-stale .filter-chip button { margin-left: .25rem; font-size: .62rem; }
 .chip.on { background: rgba(202, 160, 101, .22); color: var(--brass-ink); border-color: var(--brass-line); }
 
+.station-cuts {
+  margin: .2rem 0 .8rem; padding: .7rem .8rem;
+  border: 1px solid var(--line); border-radius: 9px; background: var(--ivory-2);
+}
+.cuts-head { display: flex; align-items: baseline; gap: .5rem; margin-bottom: .45rem; }
+.cuts-title {
+  font: 600 .68rem/1 var(--display); letter-spacing: .12em;
+  text-transform: uppercase; color: var(--brass-ink);
+}
+.cuts-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); margin-top: 0; }
 .lib-controls { margin: .4rem 0 .8rem; }
 .lib-topline { display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; }
 .lib-search { flex: 1 1 16rem; min-width: 12rem; }
@@ -900,7 +910,7 @@ button.small { padding: .42rem .65rem; font-size: .62rem; }
 .lib-pager .sub { margin: 0; }
 
 @media (max-width: 720px) {
-  .range-grid { grid-template-columns: 1fr; }
+  .range-grid, .cuts-grid { grid-template-columns: 1fr; }
   .filter-body { position: static; width: auto; margin-top: .4rem; box-shadow: none; }
   .lib-topline { align-items: stretch; }
   .lib-search { flex: 1 1 100%; }
