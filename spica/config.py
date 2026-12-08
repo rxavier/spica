@@ -151,19 +151,19 @@ class Station:
     # "argmax" takes the single best (deterministic). Temperature is the softmax
     # temperature before sampling.
     pick_mode: str = "topk"
-    pick_k: int = 32
-    pick_temperature: float = 1.0
+    pick_k: int = 16
+    pick_temperature: float = 0.5
     # Program even while nobody is listening. The default is yes: the mixer's dummy
     # sink keeps the clock moving and the encoders are demand-gated, so the only cost
     # is the rank pass. A station can opt into picking only while a listener is there.
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the last REPEAT_WINDOW
-    # picks; an artist's first repeat is penalised too. They never remove a
-    # candidate.
+    # picks, weighted toward the newest; an artist's first repeat is penalised
+    # too. They never remove a candidate.
     penalize_genre: bool = False
-    penalize_year: bool = False
-    penalize_artist: bool = False
+    penalize_year: bool = True
+    penalize_artist: bool = True
     # Hard filter: drop candidates whose tagger instrumentalness clears 0.8.
     exclude_instrumental: bool = False
     # Soft penalty: prefer a candidate whose energy/valence is near the last aired track.
@@ -270,12 +270,12 @@ def load_stations(path: Path | None = None) -> list[Station]:
                 max_popularity=item.get("max_popularity"),
                 streams=parse_codecs(item.get("streams")),
                 pick_mode=str(item.get("pick_mode") or "topk").lower(),
-                pick_k=int(item.get("pick_k") or 32),
-                pick_temperature=float(item.get("pick_temperature") or 1.0),
+                pick_k=int(item.get("pick_k") or 16),
+                pick_temperature=float(item.get("pick_temperature") or 0.5),
                 always_pick=bool(item.get("always_pick", True)),
                 penalize_genre=bool(item.get("penalize_genre", False)),
-                penalize_year=bool(item.get("penalize_year", False)),
-                penalize_artist=bool(item.get("penalize_artist", False)),
+                penalize_year=bool(item.get("penalize_year", True)),
+                penalize_artist=bool(item.get("penalize_artist", True)),
                 exclude_instrumental=bool(item.get("exclude_instrumental", False)),
                 penalize_transition=bool(item.get("penalize_transition", False)),
             )

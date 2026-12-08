@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from spica import config, features, mixer, navidrome, tags as tag_store
-from spica.picker import memory, penalties, rank
+from spica.picker import memory, penalties, rank, year_dwell
 from spica.picker.library import Library
 from tests.factories import insert_track
 
@@ -259,17 +259,20 @@ def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
     with lib.conn:
         lib.conn.execute(
             "UPDATE tracks SET artist = 'Repeat', album_artist = 'Repeat'"
-            " WHERE id IN ('t00', 't01', 't02', 't44')")
+            " WHERE id IN ('t27', 't28', 't44')")
     lib.caches.embeddings = lambda: _embeddings(ids)
     lib.caches.ranker = lambda: FakeRanker()
     station = config.Station(id=station.id, name=station.name,
-                             pick_mode="argmax", penalize_artist=True)
+                             pick_mode="argmax", penalize_artist=True,
+                             penalize_year=False)
 
     pick = rank.pick_next(lib, station,
                           history=[{"id": tid} for tid in ids[:40]],
                           queued=[], rng=random.Random(0))
 
-    # t44 has the highest raw score, but its artist appeared 40 picks ago.
+    # t44 has the highest raw score, but its artist appeared 11-12 picks ago:
+    # recent enough for the recency-weighted penalty, old enough to clear the
+    # hard artist guard.
     assert pick.track.id == "t43", pick.track.id
     assert pick.penalties == ("artist",)
     assert pick.detail()["top"] and len(pick.detail()["top"]) <= 8
@@ -285,6 +288,54 @@ def test_recent_counts_keys_the_album_artist_through_the_index(lib):
             " album_artist = 'Bajofondo' WHERE id = 't00'")
     counts = penalties.recent_counts(lib, ["t00"], penalties.EraBuckets())
     assert dict(counts["artist"]) == {navidrome.name_key("Bajofondo"): 1}
+
+
+def test_recent_counts_weight_newer_picks_more_heavily(lib):
+    # The last 20 picks are 2010, the older 20 are 2000. Equal counts would
+    # split the window 20/20; the recency weights must push the 2010 bucket
+    # above 20 and leave the 2000 bucket below it.
+    with lib.conn:
+        lib.conn.execute(
+            "UPDATE tracks SET year = 2000, mbz_year = 0"
+            " WHERE id IN (%s)" % ",".join("?" * 20),
+            [f"t{i:02d}" for i in range(20)],
+        )
+        lib.conn.execute(
+            "UPDATE tracks SET year = 2010, mbz_year = 0"
+            " WHERE id IN (%s)" % ",".join("?" * 20),
+            [f"t{i:02d}" for i in range(20, 40)],
+        )
+    ids = [f"t{i:02d}" for i in range(40)]
+    buckets = penalties.era_buckets(
+        [{"year": 2000, "mbz_year": 0}] * 20
+        + [{"year": 2010, "mbz_year": 0}] * 20)
+    counts = penalties.recent_counts(lib, ids, buckets)
+    old, new = buckets.of(2000), buckets.of(2010)
+    assert counts["year"][new] > 20
+    assert counts["year"][old] < 20
+    assert sum(counts["year"].values()) == pytest.approx(40.0)
+
+
+def test_year_dwell_moves_the_pick_out_of_a_tight_era(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    with lib.conn:
+        lib.conn.execute(
+            "UPDATE tracks SET year = 2000, mbz_year = 0"
+            " WHERE id IN ('t00','t01','t02','t03','t04','t05','t06','t07')")
+        lib.conn.execute(
+            "UPDATE tracks SET year = 2020, mbz_year = 0"
+            " WHERE id NOT IN ('t00','t01','t02','t03','t04','t05','t06','t07')")
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FakeRanker()
+    station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
+    year_dwell.reset(station.id)
+    pick = rank.pick_next(
+        lib, station,
+        history=[{"id": f"t{i:02d}"} for i in range(8)],
+        queued=[], dwell=True, rng=random.Random(0),
+    )
+    assert pick.track.year == 2020, pick.track.year
 
 
 def _tags(energy=0.5, valence=0.5, instrumental=0.0):

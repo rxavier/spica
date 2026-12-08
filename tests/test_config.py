@@ -17,3 +17,15 @@ def test_a_station_can_opt_out_of_always_picking(tmp_path):
         '{"stations": [{"id": "x", "name": "X", "always_pick": false}]}',
         encoding="utf-8")
     assert config.load_stations(path)[0].always_pick is False
+
+
+def test_a_station_inherits_the_new_picker_defaults(tmp_path):
+    path = tmp_path / "stations.json"
+    path.write_text('{"stations": [{"id": "x", "name": "X"}]}', encoding="utf-8")
+    station = config.load_stations(path)[0]
+    assert station.pick_mode == "topk"
+    assert station.pick_k == 16
+    assert station.pick_temperature == 0.5
+    assert station.penalize_genre is False
+    assert station.penalize_year is True
+    assert station.penalize_artist is True

@@ -16,7 +16,7 @@ import numpy as np
 from .. import config, navidrome
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
-from . import memory, penalties
+from . import memory, penalties, year_dwell
 from .schemas import Pick
 
 CONTEXT = 6
@@ -146,11 +146,13 @@ def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
 
 def pick_next(lib, station: config.Station, *,
               rng: random.Random | None = None,
-              history=None, queued=None) -> Pick | None:
+              history=None, queued=None, dwell: bool | None = None) -> Pick | None:
     """One track for the station, or None when the library has nothing playable.
 
     ``history`` and ``queued`` override the live ledger for a simulation; normal
-    calls leave them None and read the station's own state.
+    calls leave them None and read the station's own state. ``dwell`` defaults to
+    on for live calls and off for simulations; pass True to exercise the year
+    guard against a synthetic history.
     """
     rng = rng or random.Random()
     recent = memory.read_recent(station, history=history, queued=queued)
@@ -167,6 +169,9 @@ def pick_next(lib, station: config.Station, *,
                 if not tag_store.instrumental(tag_map.get(row["id"]))]
         if kept:
             rows = kept
+
+    if (dwell is None and history is None) or dwell:
+        rows = year_dwell.apply(lib, station, rows, recent)
 
     labels = axes + (("transition",) if station.penalize_transition else ())
 

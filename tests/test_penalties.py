@@ -39,12 +39,23 @@ def test_year_zero_is_not_an_era():
     assert buckets.of(1999) is None
 
 
+def test_new_station_defaults():
+    station = config.Station(id="x", name="X")
+    assert station.pick_mode == "topk"
+    assert station.pick_k == 16
+    assert station.pick_temperature == 0.5
+    assert station.penalize_genre is False
+    assert station.penalize_year is True
+    assert station.penalize_artist is True
+
+
 def test_toggles_are_independent_and_ordered():
-    off = config.Station(id="x", name="X")
+    off = config.Station(id="x", name="X", penalize_year=False,
+                         penalize_artist=False)
     assert penalties.enabled(off) == ()
     both = config.Station(id="x", name="X", penalize_artist=True,
-                          penalize_genre=True)
-    assert penalties.enabled(both) == ("genre", "artist")
+                          penalize_genre=True, penalize_year=True)
+    assert penalties.enabled(both) == ("genre", "year", "artist")
 
 
 def test_no_penalty_without_toggles():
