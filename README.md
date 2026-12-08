@@ -33,11 +33,12 @@ sits at roughly 190 MB and a few percent of one core.
   on air plus up to five picks behind it, stopping at the most recent rotation — and every
   eligible track is scored with `rxavier/spica-ranker`; the station samples from the top
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
-- **Rules and live guards.** A station's genres, artists and years define what may play.
-  On top of that, every pick removes what is on air (pick or rotation), everything
-  queued, the last 40 picked tracks, the current artist plus the last 11 picked artists,
-  and the album on air. A year-dwell guard also forces an exit after a tight era run:
-  it is hard, not a station toggle.
+- **An explicit line-up, with live guards.** A station is a curated set of artists,
+  albums and tracks, or the whole library when nothing is included. On top of that,
+  every pick removes what is on air (pick or rotation), everything queued, the last 40
+  picked tracks, the current artist plus the last 11 picked artists, and the album on
+  air. A year-dwell guard also forces an exit after a tight era run: it is hard, not a
+  station toggle.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
@@ -54,9 +55,9 @@ sits at roughly 190 MB and a few percent of one core.
   Picks are what the picker programmed, whether or not anyone heard them; rotation is
   transport. With `always_pick: false`, an artist the rotation just played is not in the
   guard until the picker itself plays it.
-- **Genres and popularity are station rules.** Genres decide what may play; popularity
-  is an optional band inside each artist, so a niche act is not filtered out for being
-  less played than a mainstream one.
+- **Filters are for finding rows, not for hiding rules.** Genres, years, duration,
+  popularity and predicted tags narrow the station table so the operator can include or
+  exclude what it finds. The saved line-up is always the rows that came back.
 
 ## Quick start
 
@@ -90,24 +91,25 @@ story: [`deploy/README.md`](deploy/README.md).
 
 ## Stations
 
-A station is a set of rules, not a playlist:
+A station is an explicit line-up, not a query:
 
 | rule | what it does |
 |---|---|
-| `include_genres` | a track needs one of these labels (an empty list means the whole library) |
-| `exclude_genres` | always wins over an include |
-| `include_artists` | always welcome, whatever their genres |
-| `exclude_artists` | never plays |
-| `year_from` / `year_to` | optional bounds on the release year |
-| `min_duration` / `max_duration` | optional bounds in seconds; empty means no bound |
+| `include_artists` / `exclude_artists` | the record artist: album artist first, track artist as fallback |
+| `include_albums` / `exclude_albums` | Navidrome album ids |
+| `include_tracks` / `exclude_tracks` | Navidrome track ids |
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
 | `pick_k` | how many candidates the sample chooses from (1–500, default 16) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 0.5) |
 | `always_pick` | program even when nobody is listening (default on) |
 | `penalize_genre` / `penalize_year` / `penalize_artist` | soft recency-weighted repeat penalties over the last 40 picks; year and artist default on for new stations |
-| `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
-| `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
 | `penalize_transition` | soft penalty on large energy/valence jumps from the last aired track |
+
+No include anywhere is the whole-library sentinel: the install-created **Everything**
+station starts this way and is on air immediately. Once anything is included, only
+included tracks play. Excludes subtract in both modes, and the most specific rule wins:
+track, then album, then artist. A non-empty line-up that resolves to nothing is refused
+by the console rather than silently falling back.
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -115,8 +117,7 @@ guard. The sample's seats are thinned to one track per artist and album first, t
 topped back up from the best remaining scores, so a single record cannot occupy the
 whole pool.
 
-If a station's rules match nothing, Spica lets it play the whole library rather than go
-silent — a typo in a genre list should not take a station off air.
+### Station identity
 
 A station also carries the identity a player or a directory can show: `tagline`
 (shown as the description in the console), `tags`, `language`, `country` and a `logo`. All are optional and edited in the console.
@@ -127,16 +128,18 @@ Changing the name, tagline or tags reconnects the mixer — a few seconds of sil
 on every station — because Icecast only advertises them when the source connects;
 language and country are read live and cost nothing.
 
-### Popularity
+### The station browser
 
-Off by default. `min_popularity` and `max_popularity` are percentiles inside the
-artist's own ListenBrainz figures: 0 is their least played track, 100 their most. The
-band is a station rule, so the fallback rotation obeys it too.
+The station pane is one table over the library, with a Tracks / Albums / Artists
+toggle. Search and range filters for genre, year, duration, popularity and the seven
+reliable tagger tags narrow it; they are not saved. The row buttons include or exclude
+one entity, and the bulk buttons do the same for everything the filters show. The
+artists/albums grouped views use the mean of each tag, so the value shown is the value
+the range matched.
 
-An artist is ignored by the band when fewer than five of their tracks have a figure,
-their ceiling is under 100 plays, or half their tracks are at zero. A band that would
-leave the station with nothing is ignored as well. A track with no figure at all (no
-recording MBID, or no ListenBrainz match) is unknown and passes.
+A track whose album or artist is excluded can still be included at track level, and a
+track-level exclusion removes one song from an otherwise included record. The global
+30-second floor still applies: a four-second gap is not music at any level.
 
 ### Repeat penalties
 
@@ -195,9 +198,10 @@ soft year penalty remains an optional nudge.
 
 ### Vibe filters
 
-`exclude_instrumental` is a hard filter on the tagger's `instrumentalness`:
-candidates at or above **0.8** are removed from the picker and from the fallback
-rotation. It is the tagger's own instrumentalness, not a separate classifier.
+The console exposes the tagger's seven reliable tags — valence, energy, danceability,
+instrumentalness, acousticness, speechiness and loudness — as table columns and range
+filters. Instrumentalness is therefore a line-up choice now (filter it, then exclude
+all), not a separate station switch.
 
 `penalize_transition` is a soft score penalty against hard energy/valence cuts. It
 takes the tags of the **track on air** (pick or rotation) and subtracts
@@ -205,8 +209,8 @@ takes the tags of the **track on air** (pick or rotation) and subtracts
 inside the deadband are free; a .4 flip pays about two logits. It uses the two most
 reliable tag axes and leaves the ranking otherwise untouched.
 
-Duration bounds are separate: they are hard filters on the station's candidate set,
-like the year bounds. An unknown duration is not a veto.
+Duration, year, popularity and tags are browser filters now. The only automatic
+duration rule left is the global 30-second floor: an unknown duration is not a veto.
 
 ## Streams
 
@@ -272,7 +276,7 @@ The analysis pass runs once per track and stores what the picker needs:
 3. **Spotify-style tags.** A small tagger predicts nine attributes from the same
    low-level vector: valence, energy, danceability, instrumentalness, acousticness,
    speechiness, liveness, tempo, loudness. `liveness` and `tempo` are weak and unused;
-   the rest drive the station's instrumental filter and transition smoothness.
+   the console exposes the other seven, and `penalize_transition` uses energy/valence.
 4. **The embedding.** The ranker's track encoder turns `377 + year` into one 256-d
    vector, stored beside the features. Only the low-level vector and the year are
    model inputs; the 71 AcousticBrainz high-level probabilities are not used.
@@ -351,10 +355,10 @@ the same frequency-and-share rule. What none of those can answer stays unknown.
 The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
 index, which is a disposable projection. Every track keeps two names: `artist`, the
 credit on the recording, and `album_artist`, the identity everything groups by — the
-station rules, the guards, counts and genres.
+station line-up, the guards, counts and genres.
 
 Popularity comes from ListenBrainz and is kept in the index. The ranker does not read it
-as a model input; stations use it as a relative band (see below).
+as a model input; the console uses it as a relative range filter in the station browser.
 
 ## Web UI
 

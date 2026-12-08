@@ -9,12 +9,15 @@ reaches Icecast, the mixer or a model. Config and state point at `tmp_path`.
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 from fastapi.testclient import TestClient
 
 from spica import app as application
-from spica import auth, config, genres, icecast, jobs, ledger, mixer, pool, queue, store
+from spica import auth, config, features, genres, icecast, jobs, ledger, mixer, pool, queue, store
+from spica import tags as tag_store
+from spica.queries import tags as tag_queries
 from tests.factories import configure_console, insert_track, insert_tracks
 
 PASSWORD = "let-me-in"
@@ -24,7 +27,6 @@ STATIONS = {
         {
             "id": "alt",
             "name": "Alternative",
-            "include_genres": ["Rock"],
         },
         {"id": "all", "name": "All of it"},
     ]
@@ -191,29 +193,55 @@ def test_editing_a_station_keeps_the_rest_of_the_rack(console):
     assert "all" in stations, "saving one station must not drop another"
 
 
-def test_editing_a_station_saves_repeat_penalties_and_durations(console):
+def test_editing_a_station_saves_the_picker_flags(console):
     client, cfg, _ = console
     login(client)
     client.post(
         "/admin/stations/alt",
         data={"name": "Alternative",
               "always_pick": "on",
-              "penalize_artist": "on", "exclude_instrumental": "on",
-              "penalize_transition": "on", "min_duration": "120",
-              "max_duration": "600", "min_popularity": "20",
-              "max_popularity": "90"},
+              "penalize_artist": "on",
+              "penalize_transition": "on"},
     )
     stations = {item["id"]: item for item in saved_stations(cfg)}
     alt = stations["alt"]
     assert alt["always_pick"] is True
     assert alt["penalize_artist"] is True
     assert alt["penalize_genre"] is False
-    assert alt["exclude_instrumental"] is True
     assert alt["penalize_transition"] is True
-    assert alt["min_duration"] == 120
-    assert alt["max_duration"] == 600
-    assert alt["min_popularity"] == 20
-    assert alt["max_popularity"] == 90
+
+
+def test_a_whole_library_station_can_be_saved(console):
+    client, cfg, _ = console
+    login(client)
+    response = client.post("/admin/stations/alt", data={"name": "Alternative"})
+    assert response.status_code == 200
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["include_artists"] == []
+    assert alt["include_albums"] == []
+    assert alt["include_tracks"] == []
+
+
+def test_the_lineup_lists_round_trip(console):
+    client, cfg, _ = console
+    login(client)
+    client.post(
+        "/admin/stations/alt",
+        data={"name": "Alternative",
+              "include_artists": json.dumps(["Giraffe"]),
+              "exclude_artists": json.dumps(["Porcupine Tree"]),
+              "include_albums": json.dumps(["al-1"]),
+              "exclude_albums": json.dumps(["al-2"]),
+              "include_tracks": json.dumps(["t-1"]),
+              "exclude_tracks": json.dumps(["t-2"])},
+    )
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["include_artists"] == ["Giraffe"]
+    assert alt["exclude_artists"] == ["Porcupine Tree"]
+    assert alt["include_albums"] == ["al-1"]
+    assert alt["exclude_albums"] == ["al-2"]
+    assert alt["include_tracks"] == ["t-1"]
+    assert alt["exclude_tracks"] == ["t-2"]
 
 
 def test_unchecking_always_programming_is_saved(console):
@@ -295,34 +323,41 @@ def _seed_artists(conn, count):
         )
 
 
-def test_the_station_artist_list_searches_and_pages(console):
-    client, _, _ = console
-    login(client)
-    _seed_artists(store.conn(), 35)
-
-    match = client.get("/admin/stations/alt/artists?q=artist%20035").text
-    assert "Artist 035" in match
-    assert "Artist 034" not in match
-
-    second = client.get("/admin/stations/alt/artists?page=2").text
-    assert "page 2 of 2" in second
-    assert "Artist 031" in second
-    assert "Artist 001" not in second
-
-
-def test_the_station_page_keeps_the_artist_dropdowns_and_shows_the_full_list(console):
+def test_the_station_page_is_the_library_browser(console):
     client, _, _ = console
     login(client)
     _seed_artists(store.conn(), 2)
 
     page = client.get("/admin/stations/alt").text
-    assert "data-multiselect" in page, "the include/exclude dropdowns stay"
-    assert "station-artist-results" in page
+    assert "station-library" in page
+    assert 'name="view"' in page
+    assert "data-multiselect" in page
     assert "Artist 001" in page and "Artist 002" in page
-    assert 'data-exclude-artist="Artist 001"' in page
+    assert "whole library" in page
 
 
-def test_the_station_artist_list_groups_by_album_artist(console):
+def test_the_artist_view_searches_and_pages(console):
+    client, _, _ = console
+    login(client)
+    _seed_artists(store.conn(), 75)
+
+    match = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "artists", "q": "artist 075"},
+    ).text
+    assert "Artist 075" in match
+    assert "Artist 074" not in match
+
+    second = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "artists", "page": "2"},
+    ).text
+    assert "page 2 of 2" in second
+    assert "Artist 051" in second
+    assert "Artist 001" not in second
+
+
+def test_the_artist_view_groups_by_album_artist(console):
     client, _, _ = console
     login(client)
     conn = store.conn()
@@ -334,12 +369,146 @@ def test_the_station_artist_list_groups_by_album_artist(console):
             album_artist="Artist 001",
         )
 
-    page = client.get("/admin/stations/alt/artists").text
+    page = client.post(
+        "/admin/stations/alt/library", data={"view": "artists"}
+    ).text
     assert "Artist 001" in page
     assert "Guest Credit" not in page
 
-    form = client.get("/admin/stations/alt").text
-    assert "Guest Credit" not in form
+
+def test_a_row_action_edits_the_draft_but_not_the_saved_station(console):
+    client, cfg, _ = console
+    login(client)
+    _seed_artists(store.conn(), 2)
+
+    page = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "artists", "action": "include",
+              "kind": "artist", "key": "Artist 001"},
+    ).text
+    assert "Artist 001" in page
+    assert "include_artists" in page
+    # The hidden input carries the new draft, but the file is untouched.
+    assert "Artist 001" in page
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt.get("include_artists", []) == []
+
+
+def test_the_oob_state_round_trips_into_the_save(console):
+    client, cfg, _ = console
+    login(client)
+    _seed_artists(store.conn(), 2)
+
+    fragment = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "artists", "action": "include",
+              "kind": "artist", "key": "Artist 002"},
+    ).text
+    match = re.search(r'name="include_artists" value=\'(.*?)\'', fragment, re.S)
+    assert match, "the OOB state carries the hidden include list"
+    draft = json.loads(match.group(1))
+    assert draft == ["Artist 002"]
+
+    client.post(
+        "/admin/stations/alt",
+        data={"name": "Alternative", "include_artists": json.dumps(draft)},
+    )
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["include_artists"] == ["Artist 002"]
+
+
+def test_a_lineup_that_matches_nothing_is_refused(console):
+    client, cfg, _ = console
+    login(client)
+    _seed_artists(store.conn(), 2)
+    before = saved_stations(cfg)
+    response = client.post(
+        "/admin/stations/alt",
+        data={"name": "Alternative",
+              "include_artists": json.dumps(["Nobody"])},
+    )
+    assert "Nothing would play" in response.text
+    assert saved_stations(cfg) == before
+
+
+def _seed_energy(conn, low=0.1, high=0.9):
+    insert_tracks(
+        conn,
+        [
+            ("low", "http://navidrome/low", "Low Energy", "Artist A", "Album A",
+             "al-a", 1, 1999, "", 200, "Artist A", "artist a"),
+            ("high", "http://navidrome/high", "High Energy", "Artist B", "Album B",
+             "al-b", 1, 2005, "", 200, "Artist B", "artist b"),
+            ("untagged", "http://navidrome/untagged", "No Tags", "Artist C", "Album C",
+             "al-c", 1, 2010, "", 200, "Artist C", "artist c"),
+        ],
+        columns=("id", "uri", "title", "artist", "album", "album_id", "track_no",
+                 "year", "genre", "duration", "album_artist", "album_artist_key"),
+    )
+    store_conn = features.connect(create=True)
+    try:
+        values = [0.0] * len(tag_store.TARGETS)
+        values[tag_store.TARGET["energy"]] = low
+        tag_queries.insert(store_conn, ("low", tag_store.VERSION, *values, 1))
+        values = [0.0] * len(tag_store.TARGETS)
+        values[tag_store.TARGET["energy"]] = high
+        tag_queries.insert(store_conn, ("high", tag_store.VERSION, *values, 1))
+    finally:
+        store_conn.close()
+
+
+def test_the_station_page_renders_the_tag_columns_and_ranges(console):
+    client, _, _ = console
+    login(client)
+    _seed_energy(store.conn())
+
+    page = client.get("/admin/stations/alt").text
+    for label in ("Valence", "Energy", "Dance", "Instr.", "Acoustic", "Speech", "Loudness"):
+        assert label in page, label
+    assert "0.90" in page
+    assert 'name="energy_min"' in page
+
+
+def test_the_tag_filter_matches_tagged_rows_and_hides_untagged(console):
+    client, _, _ = console
+    login(client)
+    _seed_energy(store.conn())
+
+    page = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "tracks", "energy_min": "0.8"},
+    ).text
+    assert "High Energy" in page
+    assert "Low Energy" not in page
+    assert "No Tags" not in page, "an active tag range hides untagged rows"
+
+
+def test_the_year_filter_uses_a_range(console):
+    client, _, _ = console
+    login(client)
+    _seed_energy(store.conn())
+
+    page = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "tracks", "year_min": "2000", "year_max": "2020"},
+    ).text
+    assert "High Energy" in page and "No Tags" in page
+    assert "Low Energy" not in page
+
+
+def test_include_all_persists_the_whole_filtered_view(console):
+    client, cfg, _ = console
+    login(client)
+    _seed_artists(store.conn(), 3)
+
+    page = client.post(
+        "/admin/stations/alt/library",
+        data={"view": "artists", "action": "include_all"},
+    ).text
+    assert "Artist 001" in page and "Artist 002" in page and "Artist 003" in page
+    # The draft is in the OOB hidden input, the file is still the whole library.
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt.get("include_artists", []) == []
 
 
 def test_an_unauthenticated_write_is_401_not_a_login_page(console):

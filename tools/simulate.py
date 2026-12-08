@@ -1,6 +1,6 @@
 """Simulate the picker autoregressively: pick one, append it, pick the next.
 
-This is the exact production path — the same station rules, the same live guards, the
+This is the exact production path — the same line-up, the same live guards, the
 same ranker and top-k — with two differences: the history is a list this program
 appends to instead of the play ledger, and nothing airs. That makes it the test for
 "does the station circle back to the same sound?", with the artist guard still doing
@@ -13,7 +13,7 @@ Run it against a real deployment (features must be backfilled):
 
 Useful comparisons: ``--mode topk --k 8`` (tight) vs ``--k 64`` (looser),
 ``--mode argmax`` (deterministic), ``--penalize-genre`` / ``--penalize-year`` /
-``--penalize-artist``, ``--exclude-instrumental`` and ``--penalize-transition``.
+``--penalize-artist`` and ``--penalize-transition``.
 The ``--min-p`` / ``--xtc-*`` switches prototype LLM-style samplers over the same
 pool; they are simulation-only and never touch the production path.
 ``--json`` prints the numbers for a notebook.
@@ -30,7 +30,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from spica import config, queue, store
+from spica import config, navidrome, queue, store
 from spica.picker import penalties, rank
 from spica.picker.library import Library
 from spica.queries import tracks as track_queries
@@ -153,7 +153,7 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
 
     ids = [pick.track.id for pick in picks]
     artists = lib.artists_by_ids(ids) if ids else {}
-    labels = lib.caches.labels_by_track()
+    labels = navidrome.labels_by_track(lib.conn)
 
     def primary(track_id: str) -> str:
         hit = labels.get(track_id) or []
@@ -242,7 +242,6 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         "cosine_to_first_tail": window(to_first, 50, len(to_first)),
         "cosine_to_first_last": round(to_first[-1], 3) if to_first else None,
         "penalties": (list(penalties.enabled(station))
-                      + (["instrumental"] if station.exclude_instrumental else [])
                       + (["transition"] if station.penalize_transition else [])),
         "penalized_picks": penalized,
         "repeat_window": penalties.REPEAT_WINDOW,
@@ -294,7 +293,6 @@ def main() -> int:
     parser.add_argument("--penalize-genre", action="store_true")
     parser.add_argument("--penalize-year", action="store_true")
     parser.add_argument("--penalize-artist", action="store_true")
-    parser.add_argument("--exclude-instrumental", action="store_true")
     parser.add_argument("--penalize-transition", action="store_true")
     parser.add_argument("--dwell", action="store_true",
                         help="apply the hard year-dwell escape")
@@ -323,8 +321,6 @@ def main() -> int:
         changes["penalize_year"] = True
     if args.penalize_artist:
         changes["penalize_artist"] = True
-    if args.exclude_instrumental:
-        changes["exclude_instrumental"] = True
     if args.penalize_transition:
         changes["penalize_transition"] = True
     if changes:

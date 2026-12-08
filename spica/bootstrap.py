@@ -101,18 +101,20 @@ STARTER_STATIONS = {
         {
             "id": "main",
             "name": "Everything",
-            "include_genres": [],
-            "exclude_genres": [],
+            # No includes anywhere is the whole-library sentinel: the default
+            # station can air as soon as the container comes up.
             "include_artists": [],
             "exclude_artists": [],
+            "include_albums": [],
+            "exclude_albums": [],
+            "include_tracks": [],
+            "exclude_tracks": [],
             "pick_mode": "topk",
             "pick_k": config.DEFAULT_PICK_K,
             "pick_temperature": config.DEFAULT_PICK_TEMPERATURE,
             "always_pick": True,
             "penalize_year": True,
             "penalize_artist": True,
-            "year_from": None,
-            "year_to": None,
         }
     ]
 }

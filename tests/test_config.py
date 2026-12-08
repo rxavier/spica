@@ -59,3 +59,27 @@ def test_the_include_genre_rule_is_not_advertised(tmp_path):
     )
 
     assert config.load_stations(path)[0].advertised_genres == ()
+
+
+def test_no_includes_is_the_whole_library_sentinel(tmp_path):
+    path = tmp_path / "stations.json"
+    path.write_text('{"stations": [{"id": "x", "name": "X"}]}', encoding="utf-8")
+    assert config.load_stations(path)[0].has_includes is False
+
+
+def test_the_lineup_lists_load_and_the_old_rule_keys_are_ignored(tmp_path):
+    path = tmp_path / "stations.json"
+    path.write_text(
+        '{"stations": [{"id": "x", "name": "X",'
+        ' "include_artists": ["Band"], "exclude_albums": ["al-1"],'
+        ' "include_tracks": ["t-1"], "include_genres": ["Rock"],'
+        ' "year_from": 1990}]}',
+        encoding="utf-8")
+    station = config.load_stations(path)[0]
+    assert station.include_artists == ("Band",)
+    assert station.exclude_albums == ("al-1",)
+    assert station.include_tracks == ("t-1",)
+    assert station.has_includes is True
+    assert station.advertised_genres == (), "an old genre rule is not advertised"
+    assert not hasattr(station, "genres")
+    assert not hasattr(station, "year_from")

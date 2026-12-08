@@ -18,6 +18,12 @@ VERSION = "rxavier/spica-tagger/1"
 INSTRUMENTAL_MAX = 0.8
 TARGETS = tag_queries.TARGETS
 TARGET = {name: index for index, name in enumerate(TARGETS)}
+# The seven axes the console exposes. liveness and tempo are the two the tagger
+# documents as weak; loudness is dB rather than a 0-1 score, but it is reliable.
+RELIABLE_TARGETS = (
+    "valence", "energy", "danceability", "instrumentalness",
+    "acousticness", "speechiness", "loudness",
+)
 
 
 def save(conn, track_id: str, values: np.ndarray, version: str = VERSION) -> None:
@@ -59,5 +65,5 @@ def ensure(conn, tagger, *, version: str = VERSION, limit: int | None = None,
     return done
 
 
-__all__ = ["VERSION", "INSTRUMENTAL_MAX", "TARGETS", "TARGET", "save",
-           "instrumental", "ensure"]
+__all__ = ["VERSION", "INSTRUMENTAL_MAX", "TARGETS", "TARGET", "RELIABLE_TARGETS",
+           "save", "instrumental", "ensure"]

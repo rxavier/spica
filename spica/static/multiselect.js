@@ -39,6 +39,8 @@
       clear.addEventListener("click", function () {
         box.querySelectorAll('input[type="checkbox"]').forEach(function (b) { b.checked = false; });
         refresh(box);
+        // A container with an htmx change trigger has to hear this too.
+        box.dispatchEvent(new Event("change", { bubbles: true }));
       });
     }
 

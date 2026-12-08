@@ -161,12 +161,6 @@ def test_a_station_description_and_tags_reach_icecast(station):
     assert "public=false" in script
 
 
-def test_a_station_without_tags_sends_no_genre(station):
-    ruled = config.Station(id="alt", name="Alt", genres=("jazz",))
-
-    assert "genre=" not in liqgen.render([ruled], "secret")
-
-
 def test_a_station_without_genres_does_not_send_an_empty_one(station):
     plain = config.Station(id="alt", name="Alt")
 

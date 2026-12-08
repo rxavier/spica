@@ -175,6 +175,17 @@ def playable_tracks(
     ).fetchall()
 
 
+LIBRARY_COLUMNS = (
+    "id, uri, title, artist, album_artist, album, album_id, track_no,"
+    " year, duration, genre"
+)
+
+
+def library_rows(conn: sqlite3.Connection) -> list[sqlite3.Row]:
+    """Everything the station line-up browser needs, in one pass."""
+    return playable_tracks(conn, LIBRARY_COLUMNS)
+
+
 def record_artists(conn: sqlite3.Connection) -> list[sqlite3.Row]:
     """Every track's id and record artist, playable or not."""
     return conn.execute(

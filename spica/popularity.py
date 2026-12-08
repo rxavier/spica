@@ -1,16 +1,14 @@
 """Relative popularity: a track's rank among its artist's own tracks.
 
-A station can set a percentile band (`min_popularity` .. `max_popularity`). The rank
-is computed inside the artist, not across the library, so a niche act's best song is
-not filtered out for being less played than a mainstream one.
+The console's library browser uses this as a selection filter. The rank is computed
+inside the artist, not across the library, so a niche act's best song is not hidden
+for being less played than a mainstream one.
 
 Some artists are not worth ranking: fewer than five figures, a ceiling below a
-hundred plays, or half the tracks at zero. Those are left alone — every track of
-that artist passes the band. The same happens when the band would empty the
-station: a filter that removes everything is worse than no filter.
+hundred plays, or half the tracks at zero. Those tracks have no percentile.
 
 ListenBrainz is the only source; a track with no figure (usually no recording MBID)
-is unknown and passes.
+is unknown.
 """
 
 from __future__ import annotations
@@ -63,26 +61,4 @@ def profiles(conn) -> dict[str, float]:
     return out
 
 
-def band(station) -> tuple[int, int] | None:
-    """The station's percentile band, or None when it is off or a no-op."""
-    low = 0 if station.min_popularity is None else int(station.min_popularity)
-    high = 100 if station.max_popularity is None else int(station.max_popularity)
-    return None if (low, high) == (0, 100) else (low, high)
-
-
-def filter_rows(conn, rows, station) -> list:
-    """Keep the rows inside the station's band; ignored artists and unknown tracks pass."""
-    limits = band(station)
-    if limits is None or not rows:
-        return rows
-    low, high = limits
-    rank = profiles(conn)
-    kept = []
-    for row in rows:
-        percentile = rank.get(row["id"])
-        if percentile is None or low <= percentile <= high:
-            kept.append(row)
-    return kept or rows
-
-
-__all__ = ["band", "filter_rows", "profiles"]
+__all__ = ["profiles"]

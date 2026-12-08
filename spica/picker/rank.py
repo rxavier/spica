@@ -14,8 +14,6 @@ import random
 import numpy as np
 
 from .. import config, navidrome
-from .. import tags as tag_store
-from ..queries import tracks as track_queries
 from . import memory, penalties, year_dwell
 from .schemas import Pick
 
@@ -37,13 +35,9 @@ def candidates(lib, station, *, log=None, recent=None, history=None,
     if recent is None:
         recent = memory.read_recent(station, history=history, queued=queued)
     rows = lib.station_rows(station)
-    if not rows:
-        # A station whose rules match nothing is on air with the whole library,
-        # rather than silent. navidrome.station_match already falls back locally;
-        # this covers a genuinely empty index edit.
-        rows = track_queries.playable_tracks(lib.conn)
-        if log:
-            log(f"picker: {station.id} matched nothing; using the whole library")
+    # No whole-library fallback: an explicit line-up that resolves to nothing
+    # stays empty, and the console refuses to save it. The empty line-up is the
+    # only sentinel for "everything", and it comes back from station_rows already.
     for track_picks, artist_picks, albums in LADDER:
         blocked = memory.guards(lib, station, track_picks=track_picks,
                                 artist_picks=artist_picks, albums=albums,
@@ -161,14 +155,7 @@ def pick_next(lib, station: config.Station, *,
         return None
 
     axes = penalties.enabled(station)
-    tag_map = (lib.caches.tags()
-               if station.exclude_instrumental or station.penalize_transition
-               else {})
-    if station.exclude_instrumental and tag_map:
-        kept = [row for row in rows
-                if not tag_store.instrumental(tag_map.get(row["id"]))]
-        if kept:
-            rows = kept
+    tag_map = lib.caches.tags() if station.penalize_transition else {}
 
     if (dwell is None and history is None) or dwell:
         rows = year_dwell.apply(lib, station, rows, recent)

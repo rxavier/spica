@@ -1,0 +1,45 @@
+<div id="lineup-state"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% set set_fields = ["include_artists", "exclude_artists",
+                       "include_albums", "exclude_albums",
+                       "include_tracks", "exclude_tracks"] %}
+  {% for field in set_fields %}
+    <input type="hidden" name="{{ field }}" value='{{ lineup[field]|tojson }}'>
+  {% endfor %}
+
+  <div class="lineup-summary">
+    {% if lineup.has_includes %}
+      <span class="chip on">{{ lineup.include_count }} included</span>
+      {% if lineup.include_artists %}<span class="sub">{{ lineup.include_artists|length }} artists</span>{% endif %}
+      {% if lineup.include_albums %}<span class="sub">{{ lineup.include_albums|length }} albums</span>{% endif %}
+      {% if lineup.include_tracks %}<span class="sub">{{ lineup.include_tracks|length }} tracks</span>{% endif %}
+    {% else %}
+      <span class="chip on">whole library</span>
+      <span class="sub">No includes: every playable track is in. Including anything switches this station to an explicit line-up.</span>
+    {% endif %}
+    {% if lineup.exclude_count %}
+      <span class="chip">{{ lineup.exclude_count }} excluded</span>
+    {% endif %}
+    {% if lineup.has_includes or lineup.exclude_count %}
+      <button type="button" class="link lineup-clear"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "clear_all"}|tojson }}'
+              hx-confirm="Clear the whole line-up? The station goes back to the whole library.">clear line-up</button>
+    {% endif %}
+  </div>
+
+  {% if library is defined and library.stale_rules %}
+    <div class="lineup-stale">
+      <span class="sub">Rules matching nothing:</span>
+      {% for rule in library.stale_rules %}
+        <span class="filter-chip">
+          {{ rule.key }}
+          <button type="button" class="link"
+                  hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+                  hx-target="#station-library" hx-swap="innerHTML"
+                  hx-vals='{{ {"action": "clear", "kind": rule.kind, "key": rule.key}|tojson }}'>remove</button>
+        </span>
+      {% endfor %}
+    </div>
+  {% endif %}
+</div>

@@ -140,15 +140,6 @@ def test_bucket_penalty_uses_the_stations_own_era_edges():
     assert got[1] == 0
 
 
-def test_station_duration_bounds_are_validated():
-    station = config.Station(id="x", name="X", min_duration=60, max_duration=600)
-    assert station.min_duration == 60
-    with pytest.raises(ValueError):
-        config.Station(id="x", name="X", min_duration=600, max_duration=60)
-    with pytest.raises(ValueError):
-        config.Station(id="x", name="X", min_duration=-1)
-
-
 def test_top_candidates_is_argmax_or_top_k():
     scores = np.array([5, 1, 4, 3, 2], dtype=np.float32)
     best = config.Station(id="x", name="X", pick_mode="argmax")

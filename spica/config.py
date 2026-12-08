@@ -109,9 +109,9 @@ REFRESH_CHECK_S = 900
 # One read costs ~200 ms of wall clock, so this is the only place it happens; the
 # page poll, /status and the picker all read the snapshot instead.
 ICECAST_POLL_S = 2.0
-# Shortest track a station will play. Silent gaps and interludes are tracks to the
-# index but not music, so they are not eligible anywhere. Stations can add their own
-# `min_duration`; this is the global floor.
+# Shortest track any station will play. Silent gaps and interludes are tracks to
+# the index but not music, so they are not eligible anywhere. The station browser
+# can filter by length, but this floor is never optional.
 MIN_TRACK_S = 30
 # How long a MusicBrainz answer (including a miss) stands before it is asked again.
 # One TTL for genres and years: both are upstream facts that change on the same scale.
@@ -152,24 +152,16 @@ class Station:
     language: str = ""
     country: str = ""
     logo: str = ""
-    # What may play. An empty genre list means "the whole library"; an empty
-    # artist list means "anyone". When both are given a track has to clear both,
-    # and the exclusions always win over everything.
-    genres: tuple[str, ...] = ()
-    artists: tuple[str, ...] = ()
-    exclude_genres: tuple[str, ...] = ()
+    # The station's explicit line-up. No include anywhere means "the whole
+    # library"; once anything is included, only included tracks play. Excludes
+    # subtract from either mode. Artists are the record artist (album artist when
+    # set, else track artist); albums and tracks are Navidrome ids.
+    include_artists: tuple[str, ...] = ()
     exclude_artists: tuple[str, ...] = ()
-    year_from: int | None = None
-    year_to: int | None = None
-    # Station-level duration bounds, in seconds. None means no bound; an unknown
-    # duration (0) is left alone, like the other no-data rules.
-    min_duration: int | None = None
-    max_duration: int | None = None
-    # Relative popularity band, as percentiles inside the artist's own tracks
-    # (0 = least played, 100 = most). None means no bound. Artists with too little
-    # data are ignored by the filter rather than starved.
-    min_popularity: int | None = None
-    max_popularity: int | None = None
+    include_albums: tuple[str, ...] = ()
+    exclude_albums: tuple[str, ...] = ()
+    include_tracks: tuple[str, ...] = ()
+    exclude_tracks: tuple[str, ...] = ()
     # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
     # How the ranker turns scores into a pick: "topk" samples from the k best,
@@ -189,8 +181,6 @@ class Station:
     penalize_genre: bool = False
     penalize_year: bool = True
     penalize_artist: bool = True
-    # Hard filter: drop candidates whose tagger instrumentalness clears 0.8.
-    exclude_instrumental: bool = False
     # Soft penalty: prefer a candidate whose energy/valence is near the last aired track.
     penalize_transition: bool = False
 
@@ -202,22 +192,11 @@ class Station:
         if not 0.05 <= self.pick_temperature <= 5.0:
             raise ValueError(
                 f"pick_temperature must be 0.05..5, got {self.pick_temperature}")
-        for name, value in (("min_duration", self.min_duration),
-                            ("max_duration", self.max_duration)):
-            if value is not None and value < 0:
-                raise ValueError(f"{name} must be >= 0, got {value}")
-        if (self.min_duration is not None and self.max_duration is not None
-                and self.min_duration > self.max_duration):
-            raise ValueError(
-                f"min_duration {self.min_duration} > max_duration {self.max_duration}")
-        for name, value in (("min_popularity", self.min_popularity),
-                            ("max_popularity", self.max_popularity)):
-            if value is not None and not 0 <= value <= 100:
-                raise ValueError(f"{name} must be 0..100, got {value}")
-        if (self.min_popularity is not None and self.max_popularity is not None
-                and self.min_popularity > self.max_popularity):
-            raise ValueError(
-                f"min_popularity {self.min_popularity} > max_popularity {self.max_popularity}")
+
+    @property
+    def has_includes(self) -> bool:
+        """False means the whole-library sentinel: nothing included, everything plays."""
+        return bool(self.include_artists or self.include_albums or self.include_tracks)
 
     @property
     def stream_set(self) -> tuple[str, ...]:
@@ -294,44 +273,68 @@ def parse_codecs(raw) -> tuple[str, ...]:
     return tuple(c for c in CODECS if c in wanted) or DEFAULT_CODECS
 
 
+def _names(values) -> tuple[str, ...]:
+    """Artist names as written, deduplicated by the same key the picker uses."""
+    from .names import name_key
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values or ():
+        name = str(value or "").strip()
+        key = name_key(name)
+        if key and key not in seen:
+            seen.add(key)
+            out.append(name)
+    return tuple(out)
+
+
+def _ids(values) -> tuple[str, ...]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values or ():
+        key = str(value or "").strip()
+        if key and key not in seen:
+            seen.add(key)
+            out.append(key)
+    return tuple(out)
+
+
+def station_from_dict(item: dict) -> Station:
+    """One stations.json entry as the frozen Station the picker uses.
+
+    The old genre/year/popularity keys are deliberately not read: the line-up is
+    explicit now, so an old file means "whole library" until it is rewritten.
+    """
+    return Station(
+        id=item["id"],
+        name=item["name"],
+        tagline=str(item.get("tagline") or "").strip(),
+        tags=parse_tags(item.get("tags")),
+        language=str(item.get("language") or "").strip(),
+        country=str(item.get("country") or "").strip().upper(),
+        logo=str(item.get("logo") or "").strip(),
+        include_artists=_names(item.get("include_artists", ())),
+        exclude_artists=_names(item.get("exclude_artists", ())),
+        include_albums=_ids(item.get("include_albums", ())),
+        exclude_albums=_ids(item.get("exclude_albums", ())),
+        include_tracks=_ids(item.get("include_tracks", ())),
+        exclude_tracks=_ids(item.get("exclude_tracks", ())),
+        streams=parse_codecs(item.get("streams")),
+        pick_mode=str(item.get("pick_mode") or "topk").lower(),
+        pick_k=int(item.get("pick_k") or DEFAULT_PICK_K),
+        pick_temperature=float(item.get("pick_temperature") or DEFAULT_PICK_TEMPERATURE),
+        always_pick=bool(item.get("always_pick", True)),
+        penalize_genre=bool(item.get("penalize_genre", False)),
+        penalize_year=bool(item.get("penalize_year", True)),
+        penalize_artist=bool(item.get("penalize_artist", True)),
+        penalize_transition=bool(item.get("penalize_transition", False)),
+    )
+
+
 def load_stations(path: Path | None = None) -> list[Station]:
     path = path or (CONFIG_DIR / "stations.json")
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    out: list[Station] = []
-    for item in raw["stations"]:
-        out.append(
-            Station(
-                id=item["id"],
-                name=item["name"],
-                tagline=str(item.get("tagline") or "").strip(),
-                tags=parse_tags(item.get("tags")),
-                language=str(item.get("language") or "").strip(),
-                country=str(item.get("country") or "").strip().upper(),
-                logo=str(item.get("logo") or "").strip(),
-                genres=tuple(item.get("include_genres", ()) or ()),
-                artists=tuple(item.get("include_artists", ()) or ()),
-                exclude_genres=tuple(item.get("exclude_genres", ()) or ()),
-                exclude_artists=tuple(item.get("exclude_artists", ()) or ()),
-                year_from=item.get("year_from"),
-                year_to=item.get("year_to"),
-                min_duration=item.get("min_duration"),
-                max_duration=item.get("max_duration"),
-                min_popularity=item.get("min_popularity"),
-                max_popularity=item.get("max_popularity"),
-                streams=parse_codecs(item.get("streams")),
-                pick_mode=str(item.get("pick_mode") or "topk").lower(),
-                pick_k=int(item.get("pick_k") or DEFAULT_PICK_K),
-                pick_temperature=float(item.get("pick_temperature") or DEFAULT_PICK_TEMPERATURE),
-                always_pick=bool(item.get("always_pick", True)),
-                penalize_genre=bool(item.get("penalize_genre", False)),
-                penalize_year=bool(item.get("penalize_year", True)),
-                penalize_artist=bool(item.get("penalize_artist", True)),
-                exclude_instrumental=bool(item.get("exclude_instrumental", False)),
-                penalize_transition=bool(item.get("penalize_transition", False)),
-            )
-        )
-    return out
-
+    return [station_from_dict(item) for item in raw["stations"]]
 
 def ensure_dirs() -> None:
     for sub in ("pools", "queue", "history", "logs", "now"):

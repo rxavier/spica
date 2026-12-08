@@ -72,6 +72,19 @@ def test_candidates_drop_the_last_forty_picks_on_air_and_queued(
     assert got == {f"t{i:02d}" for i in range(40, 44)}
 
 
+def test_candidates_follow_the_lineup(lib, station):
+    station = config.Station(id=station.id, name=station.name,
+                             include_artists=("A03",))
+    got = {row["id"] for row in rank.candidates(lib, station)}
+    assert got == {"t03"}
+
+
+def test_candidates_do_not_fall_back_when_a_lineup_matches_nothing(lib, station):
+    station = config.Station(id=station.id, name=station.name,
+                             include_artists=("Nobody",))
+    assert rank.candidates(lib, station) == []
+
+
 def test_the_artist_window_blocks_another_track_by_a_recent_artist(
         lib, station, monkeypatch):
     # t39 is the on-air track and by "Same"; t40..t44 are also "Same". The guard
@@ -359,21 +372,6 @@ def _tags(energy=0.5, valence=0.5, instrumental=0.0):
     return values
 
 
-def test_instrumental_filter_drops_tagged_candidates(lib, station, monkeypatch):
-    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
-    ids = [f"t{i:02d}" for i in range(45)]
-    lib.caches.embeddings = lambda: _embeddings(ids)
-    lib.caches.ranker = lambda: FakeRanker()
-    lib.caches.tags = lambda: {"t43": _tags(instrumental=0.1),
-                               "t44": _tags(instrumental=0.9)}
-    station = config.Station(id=station.id, name=station.name,
-                             pick_mode="argmax", exclude_instrumental=True)
-    pick = rank.pick_next(lib, station,
-                          history=[{"id": tid} for tid in ids[:40]],
-                          queued=[], rng=random.Random(0))
-    assert pick.track.id == "t43", pick.track.id
-
-
 def test_transition_penalty_moves_away_from_a_big_jump(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     ids = [f"t{i:02d}" for i in range(45)]
@@ -391,19 +389,6 @@ def test_transition_penalty_moves_away_from_a_big_jump(lib, station, monkeypatch
                           queued=[], rng=random.Random(0))
     assert pick.track.id == "t43", pick.track.id
     assert "transition" in pick.penalties
-
-
-def test_station_duration_bounds_filter_candidates(lib, station):
-    with lib.conn:
-        lib.conn.execute("UPDATE tracks SET duration = 100 WHERE id = 't00'")
-        lib.conn.execute("UPDATE tracks SET duration = 900 WHERE id = 't01'")
-    got = {row["id"] for row in rank.candidates(lib, station)}
-    assert {"t00", "t01"} <= got
-    bounded = config.Station(id=station.id, name=station.name,
-                             min_duration=150, max_duration=600)
-    got = {row["id"] for row in rank.candidates(lib, bounded)}
-    assert "t00" not in got and "t01" not in got
-    assert "t02" in got
 
 
 def test_the_context_stops_at_the_current_rotation(lib, station):

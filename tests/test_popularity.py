@@ -1,10 +1,10 @@
-"""Relative popularity: percentiles inside the artist, guards, and the band."""
+"""Relative popularity: percentiles inside the artist, and the guards."""
 
 from __future__ import annotations
 
 import pytest
 
-from spica import config, navidrome, popularity, rules
+from spica import navidrome, popularity
 from spica.queries import enrichment
 from tests.factories import insert_track
 
@@ -46,12 +46,8 @@ def test_tied_plays_share_the_average_position(conn):
 
 
 def test_too_few_figures_is_ignored(conn):
-    ids = _seed(conn, "Band", [0, 100, 200, 300])
+    _seed(conn, "Band", [0, 100, 200, 300])
     assert popularity.profiles(conn) == {}
-    assert popularity.filter_rows(
-        conn, [{"id": track_id} for track_id in ids],
-        config.Station(id="x", name="X", min_popularity=90)) == [
-        {"id": track_id} for track_id in ids]
 
 
 def test_a_low_ceiling_is_ignored(conn):
@@ -75,28 +71,3 @@ def test_other_sources_are_not_popularity(conn):
     assert rank[ids[4]] == 100.0
     assert rank[ids[0]] == 0.0
     assert "lfm-only" not in rank, "another source is not a popularity source"
-
-
-def test_the_band_keeps_the_ranked_rows_and_lets_guarded_artists_through(conn):
-    ranked = _seed(conn, "Ranked", [0, 100, 200, 300, 400])
-    guarded = _seed(conn, "Guarded", [0, 0, 0, 5, 9])
-    rows = [{"id": track_id} for track_id in ranked + guarded]
-    station = config.Station(id="x", name="X", min_popularity=50, max_popularity=100)
-
-    kept = {row["id"] for row in popularity.filter_rows(conn, rows, station)}
-
-    assert kept == {ranked[2], ranked[3], ranked[4], *guarded}
-
-
-def test_a_band_that_matches_nothing_is_ignored(conn):
-    ids = _seed(conn, "Band", [0, 100, 200, 300, 400])
-    rows = [{"id": track_id} for track_id in ids]
-    station = config.Station(id="x", name="X", min_popularity=90, max_popularity=90)
-    assert popularity.filter_rows(conn, rows, station) == rows
-
-
-def test_the_station_match_applies_the_band(conn, monkeypatch):
-    ranked = _seed(conn, "Ranked", [0, 100, 200, 300, 400])
-    station = config.Station(id="x", name="X", min_popularity=90)
-    rows = rules.rows_for_station(conn, station)
-    assert {row["id"] for row in rows} == {ranked[4]}

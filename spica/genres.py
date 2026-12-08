@@ -16,20 +16,20 @@ normalise them, cheapest first:
                   It WINS over BUILTIN, so an operator can always overrule a
                   builtin guess. Empty or missing is normal.
 
-Matching is one-directional: a track label may be more specific than the station
+Matching is one-directional: a track label may be more specific than the filter
 asked for, never broader.
 
-    station "Punk"      ← track "Punk Rock"        ✓ refines
-    station "Punk"      ← track "Pop Punk"         ✓ refines
-    station "Pop Punk"  ← track "Pop"              ✗ broader than asked
-    station "Rap"       ← track "Trap"             ✗ not a word boundary
+    filter "Punk"      ← track "Punk Rock"        ✓ refines
+    filter "Punk"      ← track "Pop Punk"         ✓ refines
+    filter "Pop Punk"  ← track "Pop"              ✗ broader than asked
+    filter "Rap"       ← track "Trap"             ✗ not a word boundary
 
 Two registers use these layers. The INDEX and the picker use layers 1-2 only
-(the fine vocabulary the library and MusicBrainz actually carry). STATION
-MATCHING and the admin console use all three: an operator alias like
-"nu disco -> Electronic" is how the operator ticks one rollup instead of twelve, and
-it is applied when a station is matched — never when a label is stored. Applying it
-at import is what made a "Nu Disco" filter answer with the whole Electronic rollup.
+(the fine vocabulary the library and MusicBrainz actually carry). The admin
+console uses all three: an operator alias like "nu disco -> Electronic" is how
+the operator ticks one rollup instead of twelve, and it is applied when the
+console filters the library — never when a label is stored. Applying it at import
+is what made a "Nu Disco" filter answer with the whole Electronic rollup.
 """
 
 from __future__ import annotations
@@ -275,7 +275,7 @@ def covers(label: object, target_words: list[str]) -> bool:
 
 
 def matches(labels, target_sets: list[list[str]]) -> bool:
-    """Any label covers any target — OR within a station's genre list."""
+    """Any label covers any target — OR within a filter's genre list."""
     return any(covers(label, t) for label in labels for t in target_sets)
 
 

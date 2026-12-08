@@ -1,0 +1,67 @@
+{% macro range_control(f) %}
+  <div class="range-pair{% if not f.enabled %} off{% endif %}" data-range
+       data-format="{{ f.format }}" data-unit="{{ f.unit }}">
+    <div class="range-head">
+      <span class="range-label">{{ f.label }}{% if f.unit %} <em>{{ f.unit }}</em>{% endif %}</span>
+      <span class="range-read"><output data-out-min>{{ f.lo_text }}</output><span>–</span><output data-out-max>{{ f.hi_text }}</output></span>
+      <button type="button" class="link range-reset" data-range-reset>reset</button>
+    </div>
+    <div class="range-track">
+      <input type="range" name="{{ f.key }}_min" min="{{ f.min }}" max="{{ f.max }}"
+             step="{{ f.step }}" value="{{ f.lo }}"{% if not f.enabled %} disabled{% endif %}
+             hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+      <input type="range" name="{{ f.key }}_max" min="{{ f.min }}" max="{{ f.max }}"
+             step="{{ f.step }}" value="{{ f.hi }}"{% if not f.enabled %} disabled{% endif %}
+             hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+    </div>
+  </div>
+{% endmacro %}
+
+<div class="lib-controls">
+  <div class="lib-topline">
+    <input type="search" class="lib-search" name="q" value="{{ library.q }}"
+           placeholder="search tracks, albums, artists" autocomplete="off"
+           hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+           hx-target="#station-library" hx-swap="innerHTML"
+           hx-trigger="input changed delay:300ms, search">
+
+    <details class="filters"{% if library.active_filters %} open{% endif %}>
+      <summary>Filters <span id="filter-count">{% if library.active_filters %}{{ library.active_filters|length }}{% endif %}</span></summary>
+      <div class="filter-body">
+        <div class="field">
+          <label>genres — a row matches if it carries any</label>
+          <div class="ms" data-multiselect data-empty="any genre"
+               hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+               hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+            <details>
+              <summary><span class="ms-count"></span></summary>
+              <div class="ms-panel">
+                <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
+                {% for g in library.genre_options %}
+                  <label><input type="checkbox" name="genre" value="{{ g.label }}"
+                                {% if g.label in library.genres %}checked{% endif %}>
+                    {{ g.label }} <span class="sub">· {{ g.tracks }}</span></label>
+                {% endfor %}
+                <button class="link ms-clear" type="button">Clear</button>
+              </div>
+            </details>
+          </div>
+        </div>
+
+        <div class="range-grid">
+          {{ range_control(library.year_filter) }}
+          {{ range_control(library.duration_filter) }}
+          {{ range_control(library.pop_filter) }}
+          {% for f in library.tag_filters %}
+            {{ range_control(f) }}
+          {% endfor %}
+        </div>
+        <p class="hint">Ranges are filters, not rules. Use “Include all” or “Exclude all”
+          above the table to persist the rows they find. Rows with no value for a filtered
+          axis (unknown year, duration, popularity or tag) are hidden while that range is active.</p>
+      </div>
+    </details>
+  </div>
+</div>

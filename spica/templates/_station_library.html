@@ -1,0 +1,239 @@
+{% macro sort_head(key, label, numeric=false) %}
+  {% set next_dir = "desc" if (library.sort == key and library.dir == "asc") or (library.sort != key and numeric) else "asc" %}
+  <button type="button" class="sorthead{% if library.sort == key %} on{% endif %}"
+          hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+          hx-target="#station-library" hx-swap="innerHTML"
+          hx-vals='{{ {"sort": key, "dir": next_dir, "page": 1}|tojson }}'>
+    {{ label }}{% if library.sort == key %}<span class="arrow">{{ "↑" if library.dir == "asc" else "↓" }}</span>{% endif %}
+  </button>
+{% endmacro %}
+
+{% macro row_actions(row, kind) %}
+  {% set key = row.action_key or row.key %}
+  <span class="row-acts">
+    {% if row.direct == "included" %}
+      <button type="button" class="row-act on" title="Remove the explicit include"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "clear", "kind": kind, "key": key, "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>unpin</button>
+      <button type="button" class="row-act" title="Exclude this row"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "exclude", "kind": kind, "key": key, "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>exclude</button>
+    {% elif row.direct == "excluded" %}
+      <button type="button" class="row-act" title="Include this row"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "include", "kind": kind, "key": key, "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>include</button>
+      <button type="button" class="row-act on" title="Remove the explicit exclusion"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "clear", "kind": kind, "key": key, "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>allow</button>
+    {% else %}
+      <button type="button" class="row-act" title="Include this row"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "include", "kind": kind, "key": key, "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>include</button>
+      <button type="button" class="row-act" title="Exclude this row"
+              hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+              hx-target="#station-library" hx-swap="innerHTML"
+              hx-vals='{{ {"action": "exclude", "kind": kind, "key": key, "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>exclude</button>
+    {% endif %}
+  </span>
+{% endmacro %}
+
+{% macro state_badge(row) %}
+  {% if library.view == "tracks" %}
+    {% if row.plays %}
+      {% if row.direct == "included" %}<span class="badge in">included</span>{% else %}<span class="badge">playing</span>{% endif %}
+    {% else %}
+      {% if row.direct == "excluded" %}<span class="badge out">excluded</span>{% else %}<span class="badge muted">not playing</span>{% endif %}
+    {% endif %}
+  {% elif row.status == "playing" %}
+    {% if row.direct == "excluded" %}<span class="badge out">excluded · all play</span>
+    {% elif row.direct == "included" %}<span class="badge in">included</span>
+    {% else %}<span class="badge">playing</span>{% endif %}
+  {% elif row.status == "partial" %}
+    {% if row.direct == "excluded" %}<span class="badge out">excluded · {{ row.playing }}/{{ row.total }}</span>
+    {% elif row.direct == "included" %}<span class="badge in">included · {{ row.playing }}/{{ row.total }}</span>
+    {% else %}<span class="badge">part playing</span>{% endif %}
+  {% else %}
+    {% if row.direct == "excluded" %}<span class="badge out">excluded</span>
+    {% elif row.direct == "included" %}<span class="badge in">included · off</span>
+    {% else %}<span class="badge muted">not playing</span>{% endif %}
+  {% endif %}
+{% endmacro %}
+
+{% if oob %}
+  {% include "_station_lineup_state.html" %}
+  <span id="filter-count" hx-swap-oob="true">{% if library.active_filters %}{{ library.active_filters|length }}{% endif %}</span>
+{% endif %}
+
+<div class="lib-viewbar">
+  <div class="seg" role="group" aria-label="view">
+    {% for value, label in [("tracks", "Tracks"), ("albums", "Albums"), ("artists", "Artists")] %}
+      <label class="seg-key">
+        <input type="radio" name="view" value="{{ value }}"
+               {% if library.view == value %}checked{% endif %}
+               hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+               hx-target="#station-library" hx-swap="innerHTML">
+        <span>{{ label }}</span>
+      </label>
+    {% endfor %}
+  </div>
+
+  <select name="status" class="lib-status" aria-label="status"
+          hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+          hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+    <option value="all" {% if library.status == "all" %}selected{% endif %}>all · {{ library.status_counts.all }}</option>
+    <option value="playing" {% if library.status == "playing" %}selected{% endif %}>playing · {{ library.status_counts.playing }}</option>
+    {% if library.view != "tracks" %}
+      <option value="partial" {% if library.status == "partial" %}selected{% endif %}>part playing · {{ library.status_counts.partial }}</option>
+    {% endif %}
+    <option value="not" {% if library.status == "not" %}selected{% endif %}>not playing · {{ library.status_counts.not }}</option>
+    <option value="pinned" {% if library.status == "pinned" %}selected{% endif %}>included · {{ library.status_counts.pinned }}</option>
+    <option value="excluded" {% if library.status == "excluded" %}selected{% endif %}>excluded · {{ library.status_counts.excluded }}</option>
+  </select>
+</div>
+
+<div class="lib-bar">
+  <div class="lib-count">
+    <strong>{{ "{:,}".format(library.total) }}</strong>
+    {% if library.view == "tracks" %}tracks{% elif library.view == "albums" %}albums{% else %}artists{% endif %}
+    in this view
+  </div>
+  <div class="lib-bulk">
+    <button type="button" class="primary small" {% if not library.total %}disabled{% endif %}
+            hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+            hx-target="#station-library" hx-swap="innerHTML"
+            hx-vals='{{ {"action": "include_all", "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>
+      Include all {{ "{:,}".format(library.total) }}
+    </button>
+    <button type="button" class="small" {% if not library.total %}disabled{% endif %}
+            hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+            hx-target="#station-library" hx-swap="innerHTML"
+            hx-vals='{{ {"action": "exclude_all", "page": library.page, "sort": library.sort, "dir": library.dir}|tojson }}'>
+      Exclude all {{ "{:,}".format(library.total) }}
+    </button>
+  </div>
+</div>
+
+{% if library.active_filters %}
+  <div class="active-filters">
+    {% for f in library.active_filters %}
+      <span class="filter-chip"><b>{{ f.label }}</b> {{ f.value }}</span>
+    {% endfor %}
+  </div>
+{% endif %}
+
+{% if not library.tag_coverage.enabled %}
+  <p class="hint">No tags yet: audio analysis has not produced tag rows for this
+    library. The tag filters stay disabled until it does; see
+    <a href="/admin/library">Library</a>.</p>
+{% else %}
+  <p class="hint">{{ library.tag_coverage.tagged }} of {{ library.tag_coverage.total }}
+    tracks tagged ({{ library.tag_coverage.percent }}%). Tag ranges only match tagged rows.</p>
+{% endif %}
+
+<div class="scroll-box lineup-scroll">
+  <table class="detail lineup-table">
+    <thead>
+      {% if library.view == "tracks" %}
+        <tr>
+          <th class="sorthead-cell">{{ sort_head("title", "title") }}</th>
+          <th>{{ sort_head("artist", "artist") }}</th>
+          <th>{{ sort_head("album", "album") }}</th>
+          <th class="num">{{ sort_head("year", "year", numeric=true) }}</th>
+          <th class="num">{{ sort_head("duration", "length") }}</th>
+          {% for c in library.tag_columns %}
+            <th class="num taghead" title="{{ c.label }}{% if c.unit %} ({{ c.unit }}){% endif %}">{{ sort_head(c.key, c.label, numeric=true) }}</th>
+          {% endfor %}
+          <th>genres</th>
+          <th>state</th>
+          <th></th>
+        </tr>
+      {% elif library.view == "albums" %}
+        <tr>
+          <th>{{ sort_head("name", "album") }}</th>
+          <th>{{ sort_head("artist", "artist") }}</th>
+          <th class="num">{{ sort_head("year", "year", numeric=true) }}</th>
+          <th class="num">{{ sort_head("playing", "tracks", numeric=true) }}</th>
+          {% for c in library.tag_columns %}
+            <th class="num taghead" title="{{ c.label }}{% if c.unit %} ({{ c.unit }}){% endif %}">{{ sort_head(c.key, c.label, numeric=true) }}</th>
+          {% endfor %}
+          <th>genres</th>
+          <th>state</th>
+          <th></th>
+        </tr>
+      {% else %}
+        <tr>
+          <th>{{ sort_head("name", "artist") }}</th>
+          <th class="num">{{ sort_head("albums", "albums", numeric=true) }}</th>
+          <th class="num">{{ sort_head("playing", "tracks", numeric=true) }}</th>
+          <th>years</th>
+          {% for c in library.tag_columns %}
+            <th class="num taghead" title="{{ c.label }}{% if c.unit %} ({{ c.unit }}){% endif %}">{{ sort_head(c.key, c.label, numeric=true) }}</th>
+          {% endfor %}
+          <th>genres</th>
+          <th>state</th>
+          <th></th>
+        </tr>
+      {% endif %}
+    </thead>
+    <tbody>
+      {% for row in library.rows %}
+        <tr class="{% if not row.plays and library.view == 'tracks' %}off{% elif library.view != 'tracks' and row.status == 'not' %}off{% endif %}">
+          {% if library.view == "tracks" %}
+            <td>{{ row.title }}</td>
+            <td>{{ row.artist }}</td>
+            <td class="sub">{{ row.album }}</td>
+            <td class="num sub">{{ row.year or '' }}</td>
+            <td class="num sub">{{ row.duration // 60 }}:{{ "%02d"|format(row.duration % 60) }}</td>
+          {% elif library.view == "albums" %}
+            <td>{{ row.name }}</td>
+            <td>{{ row.artist }}</td>
+            <td class="num sub">{{ row.year or '' }}</td>
+            <td class="num">{{ row.playing }}/{{ row.total }}</td>
+          {% else %}
+            <td>{{ row.name }}</td>
+            <td class="num">{{ row.albums|length }}</td>
+            <td class="num">{{ row.playing }}/{{ row.total }}</td>
+            <td class="sub">{% if row.year_lo %}{{ row.year_lo }}{% if row.year_hi != row.year_lo %}–{{ row.year_hi }}{% endif %}{% endif %}</td>
+          {% endif %}
+
+          {% for cell in row.tag_cells %}
+            <td class="num tagcell" title="{{ cell.text }}{% if cell.text %} {{ cell.key }}{% endif %}">
+              {% if cell.value is not none %}
+                <span class="tagbar" style="--v: {{ cell.pct }}%"></span>{{ cell.text }}
+              {% else %}
+                <span class="muted">—</span>
+              {% endif %}
+            </td>
+          {% endfor %}
+
+          <td class="sub genres" title="{{ row.genres|join(' · ') }}">{{ row.genre_text }}</td>
+          <td>{{ state_badge(row) }}</td>
+          <td class="acts">
+            {{ row_actions(row, "track" if library.view == "tracks" else ("album" if library.view == "albums" else "artist")) }}
+          </td>
+        </tr>
+      {% else %}
+        <tr><td colspan="20" class="muted">No rows match these filters.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+{% if library.pages > 1 %}
+  <div class="lib-pager">
+    <button type="button" class="link" {% if library.page <= 1 %}disabled{% endif %}
+            hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+            hx-target="#station-library" hx-swap="innerHTML"
+            hx-vals='{{ {"page": library.page - 1, "sort": library.sort, "dir": library.dir}|tojson }}'>previous</button>
+    <span class="sub">page {{ library.page }} of {{ library.pages }} · {{ "{:,}".format(library.total) }} rows</span>
+    <button type="button" class="link" {% if library.page >= library.pages %}disabled{% endif %}
+            hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+            hx-target="#station-library" hx-swap="innerHTML"
+            hx-vals='{{ {"page": library.page + 1, "sort": library.sort, "dir": library.dir}|tojson }}'>next</button>
+  </div>
+{% endif %}

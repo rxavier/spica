@@ -11,14 +11,12 @@ from pathlib import Path
 
 from .. import config, features, jobs, rules
 from ..atomic import atomic_write
-from .. import genres as genre_lib
 from .. import liqgen
 from .. import icecast
 from .. import ledger
 from .. import mixer
 from .. import queue
 from .. import store
-from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
 from fastapi import HTTPException, Request
 from fastapi.staticfiles import StaticFiles
@@ -364,7 +362,7 @@ def history_of(st, limit: int = 25, now: dict | None = None) -> list[dict]:
 
 
 def pool_preview(st) -> dict:
-    """What the station's rules actually select, so the admin can see the result."""
+    """What the station's line-up actually selects, so the admin can see the result."""
     conn = store.conn()
     rows = rules.rows_for_station(conn, st)
     artists = {(r["album_artist"] or r["artist"] or "?") for r in rows}
@@ -481,30 +479,3 @@ def _restart_mixer() -> str:
         return "The mixer was told to restart; every station returns in a few seconds."
     except Exception as exc:
         return f"mixer restart failed: {exc}"
-
-
-def known_labels(names: list[str]) -> list[str]:
-    """Only labels the library actually has; a typo would otherwise select nothing.
-
-    The console offers the operator's collapsed vocabulary ("Electronic"), while the
-    index stores the library's fine labels ("Nu Disco"), so a name counts as known when
-    any stored label canonicalises to it — otherwise saving a station quietly drops the
-    genre whose tracks are only stored fine.
-    """
-    conn = store.conn()
-    canonical_labels = {
-        genre_lib.fold(genre_lib.canonical(label))
-        for label in label_queries.known(conn)
-    }
-    seen, out = set(), []
-    for name in names:
-        name = str(name or "").strip()
-        if not name:
-            continue
-        # The console offers collapsed names ("Electronic"), the index stores the fine
-        # ones ("Nu Disco"). A name the operator can pick is one that resolves into the
-        # rollup, not one that appears verbatim in a column.
-        if genre_lib.fold(genre_lib.canonical(name)) in canonical_labels and name not in seen:
-            seen.add(name)
-            out.append(name)
-    return out

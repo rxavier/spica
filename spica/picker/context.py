@@ -1,8 +1,8 @@
-"""Caches for the picker: labels, station rows, the feature store and the ranker.
+"""Caches for the picker: station rows, the feature store and the ranker.
 
-Each has its own invalidation key. The index-backed caches key on the index mtime
-(or the station object for five seconds), the feature store is re-read on a 60-second
-interval, and the ranker is loaded once per process.
+Each has its own invalidation key. The station rows key on the station object for
+five seconds, the feature store is re-read on a 60-second interval, and the ranker
+is loaded once per process.
 
 The feature store is optional at every step: a missing file, an old schema or a
 missing checkpoint makes :meth:`embeddings` return None, and the picker falls back
@@ -14,8 +14,7 @@ from __future__ import annotations
 import sqlite3
 import time
 
-from .. import config, features, navidrome, rules
-from .. import genres as genres_module
+from .. import config, features, rules
 from .. import ranker as ranker_module
 from .. import tags as tag_store
 from ..queries import tags as tag_queries
@@ -35,8 +34,6 @@ def _warn(what: str, exc: Exception) -> None:
 class LibraryCaches:
     def __init__(self, conn: sqlite3.Connection) -> None:
         self.conn = conn
-        self._labels_cache = None
-        self._matcher_cache = None
         self._rows_cache = None
         self._era_cache = None
         self._feature_conn = None
@@ -56,26 +53,6 @@ class LibraryCaches:
         except OSError:
             return None
 
-    def labels_by_track(self) -> dict[str, list[str]]:
-        stamp = self.index_stamp()
-        if self._labels_cache is not None and self._labels_cache[0] == stamp:
-            return self._labels_cache[1]
-        data = navidrome.labels_by_track(self.conn)
-        self._labels_cache = (stamp, data)
-        return data
-
-    def matcher(self, station: config.Station):
-        try:
-            aliases = genres_module.alias_path().stat().st_mtime_ns
-        except OSError:
-            aliases = None
-        key = (station, self.index_stamp(), aliases)
-        if self._matcher_cache is not None and self._matcher_cache[0] == key:
-            return self._matcher_cache[1]
-        ok = rules.station_matcher(self.conn, station, self.labels_by_track())
-        self._matcher_cache = (key, ok)
-        return ok
-
     def station_state(self, station: config.Station | None) -> tuple[list, bool]:
         if station is None:
             return track_queries.playable_tracks(self.conn), False
@@ -83,8 +60,7 @@ class LibraryCaches:
         if (self._rows_cache is not None and self._rows_cache[0] is station
                 and now - self._rows_cache[1] < 5.0):
             return self._rows_cache[2], self._rows_cache[3]
-        rows, fallback = rules.station_match(
-            self.conn, station, matcher=self.matcher(station))
+        rows, fallback = rules.station_match(self.conn, station)
         self._rows_cache = (station, now, rows, fallback)
         return rows, fallback
 
