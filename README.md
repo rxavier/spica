@@ -118,6 +118,15 @@ whole pool.
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
 
+A station also carries the identity a player or a directory can show: `tagline`
+(shown as the description in the console), `tags`, `language`, `country` and a `logo`. All are optional and edited in the console.
+The tagline and tags are sent to Icecast at connect time (`icy-description` and
+`icy-genre`); an empty `tags` advertises the station's include-genre rule instead. The
+logo answers at `/logo/<station>.png`, and the same fields fill `streaminfo.json`.
+Changing the name, tagline or tags reconnects the mixer — a few seconds of silence
+on every station — because Icecast only advertises them when the source connects;
+language and country are read live and cost nothing.
+
 ### Popularity
 
 Off by default. `min_popularity` and `max_popularity` are percentiles inside the
@@ -224,6 +233,26 @@ The `/listen/` URLs are the ones to hand out: they open the mount if it is close
 relay the bytes, so a client sees an always-on stream instead of a 404. The bare
 `/<station>.<ext>` URLs only work while somebody already has that mount open. MP3 is the
 default whenever it is on.
+
+The relay is metadata-transparent: when a player asks for ICY metadata, the relay asks
+Icecast for it and passes `icy-metaint`, `icy-br`, `icy-description`, `icy-genre`,
+`icy-url` and `ice-audio-info` back, so `/listen/` and the mount show the same track.
+MP3 carries `StreamTitle` as `Artist - Title`; Opus and FLAC carry the same
+artist/title/album as Ogg comments. Metadata is UTF-8 on a fresh install: the
+generated `icecast.xml` sets `<charset>UTF-8</charset>` so an apostrophe or an accent
+is not turned into `*`. An existing install has to add that mount block (and the CORS
+headers) once by hand — see the upgrade notes in [`deploy/README.md`](deploy/README.md);
+until Icecast is restarted with it, it keeps its Latin-1 default and the relay forwards
+the mangled title.
+ICY header values are carried as Latin-1 — accents and the middle dot survive, anything
+outside Latin-1 becomes `?` — which is the encoding those headers have always used.
+
+Playlists are available in the shape each kind of player reads: `/stations.m3u` carries
+`tvg-logo`, `group-title` and `radio="true"` for Kodi and IPTV clients; `/<station>.m3u`
+and `/<station>.pls` are the simple one-station forms Transistor and VLC can name;
+`/<station>.xspf` carries the title, image and homepage. `/s/<station>/streaminfo.json`
+is the radio-browser stream-meta file, and `/api/nowplaying/<station>` is a read-only
+AzuraCast-shaped subset for dashboards and web players that expect one.
 
 Changing streams regenerates `spica.liq` and restarts the mixer: a few seconds of
 silence on every station, not just the edited one.
@@ -349,7 +378,7 @@ Everything the page does is also reachable without it:
 
 | method | path | what |
 |---|---|---|
-| GET | `/status` | every station: on air, listeners, streams, queue, presence |
+| GET | `/status` | every station: identity, on air, listeners, streams, timing, next, history, presence |
 | GET | `/health` | liveness, the station ids, whether analysis is on |
 | POST | `/pick/{station}` | force one pick, displacing what is waiting |
 | POST | `/rebuild` | re-index Navidrome and rewrite the pools |
@@ -358,6 +387,11 @@ Everything the page does is also reachable without it:
 | GET | `/genres`, `/aliases` | the vocabulary and the operator's aliases |
 | GET | `/coverage` | genres, years, popularity, features and embeddings |
 | GET/POST | `/jobs` | the job list, or queue a kind |
+| GET | `/api/nowplaying`, `/api/nowplaying/{station}` | read-only AzuraCast-shaped now-playing |
+| GET | `/s/{station}/streaminfo.json` | radio-browser stream-meta v2 station identity |
+| GET | `/stations.m3u`, `/stations.xspf` | every station as a playlist |
+| GET | `/{station}.m3u`, `/{station}.pls`, `/{station}.xspf` | one station as a playlist |
+| GET | `/logo/{station}.png` | the station picture (uploaded, external, or the Spica mark) |
 
 `/admin/*` routes back the console. `/listen/*` and `/<station>.<ext>` are the audio.
 
@@ -374,6 +408,7 @@ rack.
 | `ICECAST_ADMIN_PASSWORD` | generated | Icecast's own admin pages, first run |
 | `TZ` | `UTC` | container log timestamps; the console uses each browser's clock |
 | `SPICA_PUBLIC_URL` | — | the address in stream URLs and links; also the first-run Icecast hostname |
+| `SPICA_INDEXABLE` | `0` | allow directories to index the stations (streaminfo flags only) |
 | `MB_USER_AGENT` | the project default | MusicBrainz contact |
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |

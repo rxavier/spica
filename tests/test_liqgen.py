@@ -71,7 +71,7 @@ def test_a_name_with_quotes_renders_as_one_string(station):
     line = _source_line([named])
     assert '\\"' in line
     assert _read(_argument(line, "name")) == named.name
-    assert _read(_argument(line, "description")) == named.name + " · MP3 192k"
+    assert _read(_argument(line, "description")) == named.name + " - MP3 192k"
 
 
 def test_a_backslash_and_a_newline_do_not_escape_the_literal(station):
@@ -79,7 +79,7 @@ def test_a_backslash_and_a_newline_do_not_escape_the_literal(station):
     named = config.Station(id="alt", name=awkward)
     line = _source_line([named])
     assert _read(_argument(line, "name")) == awkward
-    assert _read(_argument(line, "description")) == awkward + " · MP3 192k"
+    assert _read(_argument(line, "description")) == awkward + " - MP3 192k"
 
 
 def test_interpolation_is_broken_out_of_the_literal(station):
@@ -89,14 +89,14 @@ def test_interpolation_is_broken_out_of_the_literal(station):
     line = _source_line([named])
     assert '^ "#{" ^' in line
     assert _read(_argument(line, "name")) == "costs #{1 + 1}"
-    assert _read(_argument(line, "description")) == "costs #{1 + 1} · MP3 192k"
+    assert _read(_argument(line, "description")) == "costs #{1 + 1} - MP3 192k"
 
 
 def test_the_station_name_is_escaped_too(station):
     named = config.Station(id="alt", name='The "Good" Station')
     line = _source_line([named])
     assert _read(_argument(line, "name")) == 'The "Good" Station'
-    assert _read(_argument(line, "description")) == 'The "Good" Station · MP3 192k'
+    assert _read(_argument(line, "description")) == 'The "Good" Station - MP3 192k'
 
 
 def test_the_streams_run_at_the_library_rate(monkeypatch):
@@ -144,3 +144,30 @@ def test_write_honours_the_target_env_and_replaces_the_file(tmp_path, monkeypatc
     assert written == target
     assert "source-password" in target.read_text(encoding="utf-8")
     assert not (tmp_path / "spica.liq.tmp").exists()
+
+
+def test_a_station_description_and_tags_reach_icecast(station):
+    named = config.Station(
+        id="alt",
+        name="Alt",
+        tagline="Leftfield guitar music",
+        tags=("indie", "post-punk"),
+    )
+    script = liqgen.render([named], "secret")
+    line = next(line for line in script.splitlines() if line.startswith("  name="))
+
+    assert _read(_argument(line, "description")) == "Leftfield guitar music"
+    assert 'genre="indie, post-punk"' in script
+    assert "public=false" in script
+
+
+def test_a_station_without_tags_advertises_its_genre_rule(station):
+    ruled = config.Station(id="alt", name="Alt", genres=("jazz",))
+
+    assert 'genre="jazz"' in liqgen.render([ruled], "secret")
+
+
+def test_a_station_without_genres_does_not_send_an_empty_one(station):
+    plain = config.Station(id="alt", name="Alt")
+
+    assert "genre=" not in liqgen.render([plain], "secret")

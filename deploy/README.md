@@ -118,6 +118,27 @@ first 0.20 start. `pick_k` and `pick_temperature` keep their old values because 
 bootstrap wrote them. Add `"penalize_year": false` and/or `"penalize_artist": false` to a
 station before upgrading if you want to keep either off.
 
+**Upgrading an existing install to the radio-metadata release:** the new UTF-8 and CORS
+blocks are written only by a fresh `init`. An existing `config/icecast.xml` keeps
+Icecast's Latin-1 default, so non-Latin-1 track titles still reach players as `*` and
+the relay forwards the mangled title; browser players that read ICY over CORS also stay
+blocked. Add these two blocks inside `<icecast>` (before `</icecast>`) and restart the
+Icecast container:
+
+```xml
+<mount type="default">
+    <charset>UTF-8</charset>
+</mount>
+<http-headers>
+    <header name="Access-Control-Allow-Origin" value="*" />
+    <header name="Access-Control-Allow-Headers" value="Icy-MetaData, Range" />
+    <header name="Access-Control-Expose-Headers" value="icy-metaint, icy-br, icy-description, icy-genre, icy-name, icy-url, icy-pub, ice-audio-info, content-type, content-length" />
+</http-headers>
+```
+
+The startup log warns while either block is missing. The station `tagline`, `tags`,
+`language`, `country` and `logo` fields are optional and need no migration.
+
 ## Building the image yourself
 
 `compose.yaml` runs `ghcr.io/rxavier/spica:0.20.1` for the picker and init, and

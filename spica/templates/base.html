@@ -5,12 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#e3d7bf">
   <title>Spica | {% block title %}Radio{% endblock %}</title>
-  <link rel="icon" href="/static/favicon-48.png" type="image/png">
+  {% block favicon %}<link rel="icon" href="/static/favicon-48.png" type="image/png">{% endblock %}
   <link rel="apple-touch-icon" href="/static/logo-128.png">
   <link rel="preload" href="/static/oswald-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js" defer></script>
   <script src="/static/player.js" defer></script>
+  {% block head %}{% endblock %}
 </head>
 <body>
   {% set here = request.url.path if request else "" %}

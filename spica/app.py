@@ -190,34 +190,70 @@ async def status(request: Request) -> dict:
     states = icecast.listen_states()
     # Behind Caddy the request arrives over http, so base_url would hand out http://
     # links on an https page. The public address, when configured, is the truth.
-    base = config.PUBLIC_URL or str(request.base_url).rstrip("/")
+    base = web.public_base(request)
     out = {}
     for st in store.stations():
         live = icecast.live_mount(states, st)
         mount = live[1] if live else None
         now = await asyncio.to_thread(web.now_playing, st, states)
-        art = ""
-        if now.get("album_id"):
-            art = f"{base}/art/{now['album_id']}"
-            if now.get("cover_tag"):
-                art += f"?v={now['cover_tag']}"
-        streams = web.stream_states(st, states)
+        timing = await asyncio.to_thread(web.now_timing, st, now)
+        history = await asyncio.to_thread(
+            web.history_items, st, 10,
+            current_track_id=now.get("track_id", ""),
+            current_started=timing["started_epoch"],
+        )
+        # now_playing already asked the mixer once; do not pay for a second telnet
+        # read just to name the next track.
+        queued = now.get("queued_track")
+        current = web.api_song(
+            {
+                "id": now.get("track_id", ""),
+                "artist": now.get("artist", ""),
+                "title": now.get("song", ""),
+                "album": now.get("album", ""),
+                "album_id": now.get("album_id", ""),
+                "duration": timing["duration"],
+            },
+            base,
+        )
+        streams = [
+            {
+                **row,
+                "url": web.station_stream_url(base, st, row["codec"]),
+            }
+            for row in web.stream_states(st, states)
+        ]
         out[st.id] = {
             "name": st.name,
+            "description": st.tagline,
+            "genres": list(st.advertised_genres),
+            "language": st.language,
+            "country": st.country,
             "mount": st.mount,
             "streams": streams,
             "listeners": mount.listeners if mount else 0,
             "on_air": mount.title if mount else "",
             # The same fields the page shows, for clients that are not the page.
-            "artist": now.get("artist", ""),
-            "title": now.get("song", ""),
-            "album": now.get("album", ""),
+            "artist": current["artist"],
+            "title": current["title"],
+            "album": current["album"],
             "source": now.get("source_label", ""),
-            "art": art,
-            # Per-station URL that answers with the station's picture; the Spica mark
-            # for everyone, since stations do not have their own yet.
-            "logo": f"{base}/logo/{st.id}.png",
-            "queued": queue.queued(st),
+            "art": current["art"],
+            # One stable address per station, with the uploaded logo when it has one.
+            "logo": web.station_logo_url(base, st),
+            "queued": now.get("queued", queue.queued(st)),
+            "next": web.api_song(queued, base) if queued else None,
+            "elapsed": timing["elapsed"],
+            "duration": timing["duration"],
+            "started_at": timing["started_at"],
+            "history": [
+                {
+                    **web.api_song(row, base),
+                    "played_at": row.get("played_at_iso", ""),
+                    "source": row.get("source_label", ""),
+                }
+                for row in history
+            ],
             "pool": web.pool_size(st),
             "last": LAST.get(st.id, {}),
             "presence": {

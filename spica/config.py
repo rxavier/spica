@@ -27,6 +27,13 @@ ICECAST_OUTPUT_PORT = int(os.environ.get("ICECAST_OUTPUT_PORT", "8000"))
 # without it the streams simply can't advertise a homepage in their icy-url header.
 PUBLIC_URL = os.environ.get("SPICA_PUBLIC_URL", "").rstrip("/")
 
+# Whether directories may index the stations. Off by default: a public URL is not
+# consent to be listed, and a Tailscale install should never leak into a directory.
+# This only sets the flags in streaminfo.json; Spica never submits a station anywhere.
+INDEXABLE = os.environ.get("SPICA_INDEXABLE", "0").strip().lower() not in (
+    "0", "false", "no", "off", ""
+)
+
 # MusicBrainz asks callers to identify themselves; the project's own name and URL are
 # an honest default, and an operator can point it at their address instead.
 MB_USER_AGENT = os.environ.get(
@@ -135,6 +142,16 @@ DEFAULT_PICK_TEMPERATURE = 0.5
 class Station:
     id: str
     name: str
+    # What players and directories can show beyond the name. Optional: a private
+    # station needs none of it, and an empty value simply omits the field. `logo` is
+    # either a path under the config directory (what an upload writes) or an absolute
+    # URL to an image the operator hosts elsewhere. `tags` is the display genre line;
+    # when it is empty the station's own include-genre rule is advertised instead.
+    tagline: str = ""
+    tags: tuple[str, ...] = ()
+    language: str = ""
+    country: str = ""
+    logo: str = ""
     # What may play. An empty genre list means "the whole library"; an empty
     # artist list means "anyone". When both are given a track has to clear both,
     # and the exclusions always win over everything.
@@ -222,6 +239,11 @@ class Station:
         return codec in self.stream_set
 
     @property
+    def advertised_genres(self) -> tuple[str, ...]:
+        """The genre line players see: explicit tags, or the include-genre rule."""
+        return self.tags or self.genres
+
+    @property
     def pool_file(self) -> Path:
         return STATE_DIR / "pools" / f"{self.id}.m3u"
 
@@ -237,6 +259,21 @@ class Station:
     def now_file(self) -> Path:
         """Where the mixer writes the track it has just started playing."""
         return STATE_DIR / "now" / f"{self.id}.txt"
+
+def parse_tags(values) -> tuple[str, ...]:
+    """Display tags as a clean, deduplicated list, from a list or a comma string."""
+    if isinstance(values, str):
+        values = values.replace(";", ",").split(",")
+    seen: set[str] = set()
+    out: list[str] = []
+    for value in values or ():
+        tag = " ".join(str(value or "").split())
+        key = tag.lower()
+        if tag and key not in seen:
+            seen.add(key)
+            out.append(tag)
+    return tuple(out)
+
 
 def parse_codecs(raw) -> tuple[str, ...]:
     """Read a station's stream list: codec names, in the order they were given.
@@ -266,6 +303,11 @@ def load_stations(path: Path | None = None) -> list[Station]:
             Station(
                 id=item["id"],
                 name=item["name"],
+                tagline=str(item.get("tagline") or "").strip(),
+                tags=parse_tags(item.get("tags")),
+                language=str(item.get("language") or "").strip(),
+                country=str(item.get("country") or "").strip().upper(),
+                logo=str(item.get("logo") or "").strip(),
                 genres=tuple(item.get("include_genres", ()) or ()),
                 artists=tuple(item.get("include_artists", ()) or ()),
                 exclude_genres=tuple(item.get("exclude_genres", ()) or ()),

@@ -29,11 +29,58 @@ from .shared import (
     history_of,
     station_context,
     stream_states,
+    public_base,
+    station_logo_url,
 )
 
 log = logging.getLogger("radio")
 
+# Headers a player expects back from the mount. Icecast only interleaves metadata
+# when the client asks for it, and the relay is an intermediary: both the request
+# header and these response headers have to be passed through, or the player sees a
+# title-less stream and has no way to know why.
+ICY_HEADERS = (
+    "icy-metaint",
+    "icy-br",
+    "icy-description",
+    "icy-genre",
+    "icy-url",
+    "icy-pub",
+    "ice-audio-info",
+)
+
+# Browser players that demux ICY themselves (icecast-metadata-player and the like)
+# need CORS on the relay, including permission to send Icy-MetaData and to read
+# icy-metaint. The stream is public by design, so this is not a new exposure.
+CORS_HEADERS = {
+    "access-control-allow-origin": "*",
+    "access-control-allow-methods": "GET, HEAD, OPTIONS",
+    "access-control-allow-headers": "Icy-MetaData, Range",
+    "access-control-expose-headers": ", ".join(
+        ICY_HEADERS + ("icy-name", "content-type", "content-length")
+    ),
+}
+
 router = APIRouter()
+
+
+def wants_icy(request: Request) -> bool:
+    """Whether the listener asked Icecast for in-band metadata."""
+    value = (request.headers.get("icy-metadata") or "").strip().lower()
+    return value not in ("", "0", "false", "no", "off")
+
+
+def header_text(value: str) -> str:
+    """An ICY header value in the encoding those headers have always carried.
+
+    ICY headers predate a charset declaration. Latin-1 keeps accents and the middle
+    dot that stations already use, replaces only what cannot be carried (CJK, for
+    example) and avoids the UnicodeEncodeError Starlette would otherwise raise deep
+    in the server. CR/LF are removed so a crafted value cannot split a header. The
+    in-band StreamTitle is UTF-8 and is not touched by this.
+    """
+    text = str(value).replace("\r", "").replace("\n", "")
+    return text.encode("latin-1", "replace").decode("latin-1")
 
 
 @router.get("/", response_class=HTMLResponse)
@@ -49,6 +96,24 @@ async def station_page(request: Request, station_id: str):
     # station_context reads the ledger, the index and the mixer; as a sync call in an
     # async handler that is the whole event loop waiting, page poll and relay included.
     context = await asyncio.to_thread(station_context, st)
+    base = public_base(request)
+    now = context["now"]
+    if now.get("artist") and now.get("song"):
+        og_description = f"{now['artist']} — {now['song']}"
+    else:
+        og_description = st.tagline or f"Listening to {st.name}"
+    og_image = station_logo_url(base, st)
+    if now.get("album_id"):
+        og_image = f"{base}/art/{now['album_id']}"
+        if now.get("cover_tag"):
+            og_image += f"?v={now['cover_tag']}"
+    context.update(
+        {
+            "og_description": og_description,
+            "og_url": f"{base}/s/{st.id}",
+            "og_image": og_image,
+        }
+    )
     return templates.TemplateResponse(request, "station.html", context)
 
 
@@ -68,6 +133,36 @@ async def station_live(request: Request, station_id: str):
     # endpoint; history and the request list are separate fragments.
     now = await asyncio.to_thread(now_playing, st)
     return templates.TemplateResponse(request, "_live.html", {"now": now})
+
+
+@router.get("/s/{station_id}/streaminfo.json")
+async def station_streaminfo(station_id: str, request: Request):
+    """Station identity in the radio-browser stream-meta v2 shape.
+
+    A directory derives the file's address from `icy-url`, so this lives at
+    `/s/<id>/streaminfo.json`. It carries station fields only — the current track
+    stays in ICY (MP3) or the Ogg comments (Opus/FLAC). The index flags keep a
+    private install private by default; `SPICA_INDEXABLE=1` opts in.
+    """
+    st = station_or_404(station_id)
+    base = public_base(request)
+    body: dict[str, object] = {
+        "icy-version": 2,
+        "icy-name": st.name,
+        "icy-main-stream-url": f"{base}/listen/{st.id}",
+        "icy-logo": station_logo_url(base, st),
+        "icy-index-metadata": 1 if config.INDEXABLE else 0,
+        "icy-do-not-index": 0 if config.INDEXABLE else 1,
+    }
+    if st.tagline:
+        body["icy-description"] = st.tagline
+    if st.advertised_genres:
+        body["icy-genre"] = ", ".join(st.advertised_genres)
+    if st.language:
+        body["icy-language-codes"] = st.language
+    if st.country:
+        body["icy-country-code"] = st.country
+    return JSONResponse(body, headers={"cache-control": "public, max-age=60"})
 
 
 @router.post("/s/{station_id}/hear", status_code=204)
@@ -99,8 +194,15 @@ async def _relay(st, codec, request: Request):
         await asyncio.sleep(0.25)
 
     client = httpx.AsyncClient(timeout=None)
+    # Ask Icecast for the same thing the listener asked for. Without this header the
+    # server does not interleave a metadata block into the bytes at all, so the
+    # relay would have nothing to pass on however carefully it copied headers.
+    upstream_headers = {"Icy-MetaData": "1"} if wants_icy(request) else {}
     upstream = await client.send(
-        client.build_request("GET", f"{config.ICECAST_URL}{mount}"), stream=True
+        client.build_request(
+            "GET", f"{config.ICECAST_URL}{mount}", headers=upstream_headers
+        ),
+        stream=True,
     )
     if upstream.status_code != 200:
         await upstream.aclose()
@@ -120,18 +222,41 @@ async def _relay(st, codec, request: Request):
             await client.aclose()
 
     icy = st.name if codec == st.stream_set[0] else f"{st.name} ({config.CODEC_LABEL[codec]})"
+    headers = {
+        "icy-name": header_text(icy),
+        "cache-control": "no-store",
+        "x-accel-buffering": "no",
+        # A live stream has no beginning to seek to. Without this, Chrome
+        # probes with Range requests and reconnects every twenty seconds.
+        "accept-ranges": "none",
+        **CORS_HEADERS,
+    }
+    # Pass the mount's own description of itself through unchanged. `icy-name` is
+    # ours (it carries the codec for a non-default stream); everything else —
+    # bitrate, genre, homepage, the metadata interval — is the encoder's truth.
+    for name in ICY_HEADERS:
+        value = upstream.headers.get(name)
+        if value:
+            headers[name] = header_text(value)
+
     return StreamingResponse(
         relay(),
         media_type=config.CODEC_MEDIA[codec],
-        headers={
-            "icy-name": icy,
-            "cache-control": "no-store",
-            "x-accel-buffering": "no",
-            # A live stream has no beginning to seek to. Without this, Chrome
-            # probes with Range requests and reconnects every twenty seconds.
-            "accept-ranges": "none",
-        },
+        headers=headers,
     )
+
+
+@router.options("/listen/{station_id}")
+async def listen_options(station_id: str):
+    """CORS preflight for a browser player that sends Icy-MetaData."""
+    station_or_404(station_id)
+    return Response(status_code=204, headers=CORS_HEADERS)
+
+
+@router.options("/listen/{station_id}/{codec}")
+async def listen_stream_options(station_id: str, codec: str):
+    station_or_404(station_id)
+    return Response(status_code=204, headers=CORS_HEADERS)
 
 
 @router.get("/listen/{station_id}")

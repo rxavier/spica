@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections import Counter
+from pathlib import Path
 from urllib.parse import quote
 
 from .. import config
@@ -19,11 +21,13 @@ from fastapi.responses import (
     HTMLResponse,
     RedirectResponse,
 )
+from starlette.datastructures import UploadFile
 
 from .shared import (
     templates,
     station_or_404,
     pool_preview,
+    public_base,
     write_stations,
     _raw_stations,
     _slug,
@@ -34,6 +38,10 @@ from .shared import (
 )
 
 router = APIRouter(dependencies=[Depends(auth.require_admin_page)])
+
+# A station picture is small. Two megabytes is generous for a 600–1200 px PNG and
+# small enough that an accidental 40 MB photo does not land in the config directory.
+MAX_LOGO_BYTES = 2 * 1024 * 1024
 
 STATION_ARTISTS_PER_PAGE = 30
 
@@ -88,7 +96,42 @@ async def admin_stations(request: Request):
     )
 
 
+def _image_ext(data: bytes) -> str:
+    """The extension for a real image, from its magic bytes rather than its name."""
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "jpg"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return ""
+
+
+def _write_logo(path: Path, data: bytes) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_bytes(data)
+    tmp.replace(path)
+
+
+def _prune_logos(raw: list[dict]) -> None:
+    """Delete uploaded pictures no station references any more."""
+    root = config.CONFIG_DIR / "logos"
+    if not root.is_dir():
+        return
+    keep = {str(item.get("logo") or "") for item in raw}
+    for path in root.iterdir():
+        if path.suffix == ".tmp":
+            continue
+        if path.is_file() and f"logos/{path.name}" not in keep:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+
+
 def _station_form_context(item: dict, station) -> dict:
+    item = {**item, "tags": list(config.parse_tags(item.get("tags")))}
     # Most-used first: the genre you want is nearly always near the top, and the
     # counts say how much a station is about to gain.
     labels = [(row["label"], row["c"]) for row in label_queries.counts_by_tracks(store.conn())]
@@ -122,6 +165,10 @@ async def admin_station_form(request: Request, station_id: str):
         raise HTTPException(404, "no such station")
     station = station_or_404(station_id)
     context = await asyncio.to_thread(_station_form_context, item, station)
+    context["base"] = public_base(request)
+    context["logo_tag"] = (
+        (item.get("logo") or "").rsplit("/", 1)[-1].split(".", 1)[0] or "brand"
+    )
     return templates.TemplateResponse(
         request,
         "admin_station.html",
@@ -187,6 +234,7 @@ def _percentile_band(minimum: str, maximum: str) -> tuple[int | None, int | None
 
 
 def _apply_form(item: dict, station_id: str, *, name: str,
+                tagline: str, tags: str, language: str, country: str,
                 genres: list[str], exclude_genres: list[str],
                 include_artists: list[str], exclude_artists: list[str],
                 pick_mode: str, pick_k: str, pick_temperature: str, always_pick: str,
@@ -195,18 +243,36 @@ def _apply_form(item: dict, station_id: str, *, name: str,
                 year_from: str, year_to: str, min_duration: str, max_duration: str,
                 min_popularity: str, max_popularity: str,
                 stream_codec: list[str]) -> bool:
-    """Write the form onto one station. True when its stream set changed."""
+    """Write the form onto one station. True when the mixer script must be rebuilt.
+
+    The name, tagline and tags are sent to Icecast at connect time, so a change
+    to any of them only reaches players after the mixer reconnects. Language and
+    country are read live from stations.json by streaminfo.json, so they do not cost
+    a restart.
+    """
     # Checkboxes: whatever arrived, in the canonical order, and never nothing.
     wanted_streams = config.parse_codecs(stream_codec) or config.DEFAULT_CODECS
-    before = config.parse_codecs(item.get("streams"))
+    before_streams = config.parse_codecs(item.get("streams"))
+    before_script = (
+        str(item.get("name") or ""),
+        str(item.get("tagline") or ""),
+        config.parse_tags(item.get("tags")),
+    )
     duration_min, duration_max = _durations(min_duration, max_duration)
     popularity_min, popularity_max = _percentile_band(min_popularity, max_popularity)
-    item.pop("description", None)
+    item.pop("description", None)  # the pre-#220 DJ brief, not this field
     item.pop("popularity", None)
+    clean_name = name.strip() or station_id
+    clean_tagline = tagline.strip()
+    clean_tags = list(config.parse_tags(tags))
     item.update(
         {
             "streams": list(wanted_streams),
-            "name": name.strip() or station_id,
+            "name": clean_name,
+            "tagline": clean_tagline,
+            "tags": clean_tags,
+            "language": language.strip(),
+            "country": country.strip().upper(),
             "include_genres": known_labels(genres),
             "exclude_genres": known_labels(exclude_genres),
             "include_artists": [a.strip() for a in include_artists if a.strip()],
@@ -228,7 +294,8 @@ def _apply_form(item: dict, station_id: str, *, name: str,
             "max_popularity": popularity_max,
         }
     )
-    return before != wanted_streams
+    after_script = (clean_name, clean_tagline, config.parse_tags(clean_tags))
+    return before_streams != wanted_streams or before_script != after_script
 
 
 def _rebuild_pools() -> dict[str, int]:
@@ -240,6 +307,10 @@ async def admin_station_save(
     request: Request,
     station_id: str,
     name: str = Form(...),
+    tagline: str = Form(""),
+    tags: str = Form(""),
+    language: str = Form(""),
+    country: str = Form(""),
     genres: list[str] = Form(default=[]),
     exclude_genres: list[str] = Form(default=[]),
     include_artists: list[str] = Form(default=[]),
@@ -268,12 +339,14 @@ async def admin_station_save(
         return templates.TemplateResponse(
             request, "_saved.html", {"message": error, "station_id": original_id}
         )
-    streams_changed = False
+    script_changed = False
     for item in raw:
         if item.get("id") == station_id:
-            streams_changed = _apply_form(
+            script_changed = _apply_form(
                 item, station_id,
-                name=name, genres=genres,
+                name=name, tagline=tagline, tags=tags,
+                language=language, country=country,
+                genres=genres,
                 exclude_genres=exclude_genres, include_artists=include_artists,
                 exclude_artists=exclude_artists, pick_mode=pick_mode,
                 pick_k=pick_k, pick_temperature=pick_temperature,
@@ -291,9 +364,10 @@ async def admin_station_save(
     write_stations(raw)
 
     counts = await asyncio.to_thread(_rebuild_pools)
-    if note or streams_changed:
-        # A new or changed stream is a new Liquidsoap output, so the mixer has to
-        # come back with a regenerated script.
+    if note or script_changed:
+        # A new or changed stream is a new Liquidsoap output, and a changed name,
+        # description or tag line is new Icecast metadata, so the mixer has to come
+        # back with a regenerated script.
         note += " " + await asyncio.to_thread(_apply_station_script)
     message = f"Saved. Rotation: {counts.get(station_id, 0)} tracks.{note}"
     response = templates.TemplateResponse(
@@ -331,6 +405,11 @@ async def admin_station_create(
         {
             "id": station_id,
             "name": name.strip() or station_id,
+            "tagline": "",
+            "tags": [],
+            "language": "",
+            "country": "",
+            "logo": "",
             "include_genres": [],
             "exclude_genres": [],
             "include_artists": [],
@@ -359,6 +438,54 @@ async def admin_station_create(
     return RedirectResponse(f"/admin/stations/{station_id}?made=1", status_code=303)
 
 
+@router.post("/admin/stations/{station_id}/logo")
+async def admin_station_logo(request: Request, station_id: str):
+    """Upload or remove a station picture.
+
+    Stored by content hash and referenced from `stations.json`; a station id can be
+    renamed without moving the file, and the old picture is pruned when nothing
+    references it. The form is separate from the main station form because it is
+    multipart, which the htmx save path deliberately is not.
+    """
+    raw = _raw_stations()
+    target = next((item for item in raw if item.get("id") == station_id), None)
+    if target is None:
+        raise HTTPException(404, "no such station")
+    form = await request.form()
+    action = str(form.get("action") or "upload")
+
+    def back(message: str, *, error: bool = False) -> RedirectResponse:
+        key = "error" if error else "saved"
+        return RedirectResponse(
+            f"/admin/stations/{station_id}?{key}=" + quote(message), status_code=303
+        )
+
+    if action == "delete":
+        target["logo"] = ""
+        note = "Logo removed."
+    else:
+        upload = form.get("logo")
+        if not isinstance(upload, UploadFile):
+            return back("Choose an image first.", error=True)
+        data = await upload.read(MAX_LOGO_BYTES + 1)
+        if not data:
+            return back("That file was empty.", error=True)
+        if len(data) > MAX_LOGO_BYTES:
+            return back("That image is over 2 MB.", error=True)
+        ext = _image_ext(data)
+        if not ext:
+            return back("Use a PNG, JPEG or WebP image.", error=True)
+        name = f"{hashlib.sha256(data).hexdigest()[:16]}.{ext}"
+        _write_logo(config.CONFIG_DIR / "logos" / name, data)
+        target["logo"] = f"logos/{name}"
+        note = "Logo updated."
+
+    write_stations(raw)
+    _prune_logos(raw)
+    store.reload_stations()
+    return back(note)
+
+
 @router.post("/admin/stations/{station_id}/delete", response_class=HTMLResponse)
 async def admin_station_delete(request: Request, station_id: str):
     """Remove a station. Its history stays on disk, so re-creating the id brings it back."""
@@ -376,6 +503,7 @@ async def admin_station_delete(request: Request, station_id: str):
     write_stations(raw)
     # The pool is derived, so it goes with the station; the history is not, so it
     # stays — re-creating the same id picks the ledger back up.
+    _prune_logos(raw)
     for stray in (config.STATE_DIR / "pools" / f"{station_id}.m3u",
                   config.STATE_DIR / "queue" / f"{station_id}.txt"):
         stray.unlink(missing_ok=True)
