@@ -181,6 +181,15 @@ def seed_saved_cuts(item: dict, params) -> MultiDict:
     return data
 
 
+def _rule_text(sets: dict[str, list[str]], prefix: str) -> str:
+    parts = []
+    for level, word in (("artists", "artist"), ("albums", "album"), ("tracks", "track")):
+        count = len(sets.get(f"{prefix}_{level}", []))
+        if count:
+            parts.append(f"{count} {word}{'' if count == 1 else 's'}")
+    return " · ".join(parts)
+
+
 def lineup_summary(sets: dict[str, list[str]]) -> dict:
     has_includes = any(sets.get(f"include_{level}") for level in LEVEL)
     return {
@@ -188,6 +197,8 @@ def lineup_summary(sets: dict[str, list[str]]) -> dict:
         "has_includes": has_includes,
         "include_count": sum(len(sets.get(f"include_{level}", [])) for level in LEVEL),
         "exclude_count": sum(len(sets.get(f"exclude_{level}", [])) for level in LEVEL),
+        "include_text": _rule_text(sets, "include"),
+        "exclude_text": _rule_text(sets, "exclude"),
     }
 
 

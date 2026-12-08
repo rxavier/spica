@@ -8,16 +8,13 @@
 
   <div class="lineup-summary">
     {% if lineup.has_includes %}
-      <span class="chip on">{{ lineup.include_count }} included</span>
-      {% if lineup.include_artists %}<span class="sub">{{ lineup.include_artists|length }} artists</span>{% endif %}
-      {% if lineup.include_albums %}<span class="sub">{{ lineup.include_albums|length }} albums</span>{% endif %}
-      {% if lineup.include_tracks %}<span class="sub">{{ lineup.include_tracks|length }} tracks</span>{% endif %}
+      <span class="chip on">{{ lineup.include_text }} included</span>
     {% else %}
       <span class="chip on">whole library</span>
       <span class="sub">No includes: every playable track is in. Including anything switches this station to an explicit line-up.</span>
     {% endif %}
-    {% if lineup.exclude_count %}
-      <span class="chip">{{ lineup.exclude_count }} excluded</span>
+    {% if lineup.exclude_text %}
+      <span class="chip">{{ lineup.exclude_text }} excluded</span>
     {% endif %}
     {% if lineup.has_includes or lineup.exclude_count %}
       <button type="button" class="danger lineup-clear"
