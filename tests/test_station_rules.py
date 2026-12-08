@@ -14,7 +14,7 @@ from tests.factories import insert_tracks
 
 
 def track(track_id: str, artist: str, *, album: str = "Record",
-          album_id: str = "", duration: int = 200,
+          album_id: str = "", duration: int = 200, year: int = 2000,
           album_artist: str | None = None) -> tuple:
     record_artist = album_artist if album_artist is not None else artist
     return (
@@ -25,7 +25,7 @@ def track(track_id: str, artist: str, *, album: str = "Record",
         album,
         album_id or f"al-{track_id}",
         1,
-        2000,
+        year,
         "",
         duration,
         record_artist,
@@ -136,3 +136,73 @@ def test_the_floor_can_be_turned_off(db, monkeypatch):
     monkeypatch.setattr(config, "MIN_TRACK_S", 0)
     station = config.Station(id="alt", name="Alt", include_tracks=("s" * 22,))
     assert ids(db, station) == {"s" * 22}
+
+
+def test_a_duration_cut_drops_an_included_track(db):
+    cut = config.Station(id="alt", name="Alt", include_artists=("Giraffe",),
+                         min_duration=250)
+    assert ids(db, cut) == set()
+
+    unknown = config.Station(id="alt", name="Alt", include_tracks=("z" * 22,),
+                             min_duration=250)
+    assert ids(db, unknown) == {"z" * 22}, "no duration is no data, not a veto"
+
+
+def test_a_year_cut_drops_an_included_track(db):
+    with db:
+        insert_tracks(db, [track("y" * 22, "Unknown Year", year=0,
+                                 album_id="al-y")])
+    old = config.Station(id="alt", name="Alt", include_artists=("Giraffe",),
+                         year_from=2010)
+    assert ids(db, old) == set()
+
+    unknown = config.Station(id="alt", name="Alt", include_tracks=("y" * 22,),
+                             year_from=2010)
+    assert ids(db, unknown) == {"y" * 22}, "an unknown year is not a veto"
+
+
+def test_an_explicit_include_still_obeys_the_duration_cut(db):
+    station = config.Station(id="alt", name="Alt", include_tracks=("g" * 22,),
+                             max_duration=150)
+    assert ids(db, station) == set()
+
+
+def test_the_instrumental_cut_drops_tagged_rows_and_passes_unknown(db):
+    from spica import features
+    from spica import tags as tag_store
+    from spica.queries import tags as tag_queries
+
+    store = features.connect(create=True)
+    try:
+        for track_id, value in (("g" * 22, 0.9), ("c" * 22, 0.1)):
+            values = [0.0] * len(tag_store.TARGETS)
+            values[tag_store.TARGET["instrumentalness"]] = value
+            tag_queries.insert(store, (track_id, tag_store.VERSION, *values, 1))
+    finally:
+        store.close()
+
+    station = config.Station(
+        id="alt", name="Alt",
+        include_tracks=("g" * 22, "c" * 22, "z" * 22),
+        exclude_instrumental=True,
+    )
+    assert ids(db, station) == {"c" * 22, "z" * 22}
+
+
+def test_the_popularity_cut_uses_the_artist_percentile(db):
+    from spica.queries import enrichment
+
+    rows = []
+    tracks = []
+    for i, plays in enumerate((0, 100, 200, 300, 400)):
+        track_id = f"pop-{i}"
+        tracks.append(track(track_id, "Popular", album=f"Album {i}",
+                            album_id=f"al-pop-{i}"))
+        rows.append((track_id, plays, 1, "listenbrainz", 1))
+    with db:
+        insert_tracks(db, tracks)
+        enrichment.replace_popularity(db, rows)
+
+    station = config.Station(id="alt", name="Alt", include_artists=("Popular",),
+                             min_popularity=50)
+    assert ids(db, station) == {"pop-2", "pop-3", "pop-4"}

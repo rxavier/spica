@@ -13,6 +13,8 @@ import math
 import sqlite3
 import time
 
+from starlette.datastructures import MultiDict
+
 from .. import config, features, navidrome, popularity, rules
 from .. import genres as genre_lib
 from .. import tags as tag_store
@@ -138,6 +140,52 @@ def item_with_sets(item: dict, sets: dict[str, list[str]]) -> dict:
     out = dict(item)
     out.update({field: list(sets.get(field, [])) for field in SET_FIELDS})
     return out
+
+
+CUT_FIELDS = (
+    ("year_min", "year_from", int),
+    ("year_max", "year_to", int),
+    ("duration_min", "min_duration", int),
+    ("duration_max", "max_duration", int),
+    ("pop_min", "min_popularity", int),
+    ("pop_max", "max_popularity", int),
+)
+
+
+def item_with_cuts(item: dict, params) -> dict:
+    """The station as the form's range controls currently define it.
+
+    The ranges are the station's hard cuts, so the table's play state has to see
+    the draft values, not only the saved ones. Called on the page (with the saved
+    cuts seeded in) and on every table request (with the form's values).
+    """
+    out = dict(item)
+    for form_key, field, cast in CUT_FIELDS:
+        value = params.get(form_key) if hasattr(params, "get") else None
+        if value in (None, ""):
+            continue
+        try:
+            out[field] = cast(float(value))
+        except (TypeError, ValueError):
+            continue
+    if str(params.get("exclude_instrumental") or "").strip().lower() not in (
+            "", "0", "false", "no", "off"):
+        out["exclude_instrumental"] = True
+    else:
+        out["exclude_instrumental"] = False
+    return out
+
+
+def seed_saved_cuts(item: dict, params) -> MultiDict:
+    """The page's initial controls: saved cuts fill keys the URL did not set."""
+    data = MultiDict(params)
+    for form_key, field, _cast in CUT_FIELDS:
+        value = item.get(field)
+        if value is not None and not data.get(form_key):
+            data[form_key] = str(value)
+    if item.get("exclude_instrumental"):
+        data["exclude_instrumental"] = "on"
+    return data
 
 
 def lineup_summary(sets: dict[str, list[str]]) -> dict:
@@ -274,33 +322,9 @@ def _index_maps(conn: sqlite3.Connection) -> tuple[dict, dict, list[dict]]:
     return labels, pops, options
 
 
-_TAG_CACHE: tuple[tuple[str, int], float, dict] | None = None
-
-
 def _tag_maps() -> dict[str, object]:
-    """The current tagger's rows, cached briefly so a search keystroke is cheap."""
-    global _TAG_CACHE
-    if not config.ANALYSIS:
-        return {}
-    path = features.store_path()
-    try:
-        key = (str(path), path.stat().st_mtime_ns)
-    except OSError:
-        return {}
-    now = time.monotonic()
-    if _TAG_CACHE is not None and _TAG_CACHE[0] == key and now - _TAG_CACHE[1] < 10:
-        return _TAG_CACHE[2]
-    store = features.connect(readonly=True)
-    if store is None:
-        return {}
-    try:
-        data = tag_queries.by_track(store, tag_store.VERSION)
-    except Exception:  # noqa: BLE001 - an old or absent store means no tags
-        return {}
-    finally:
-        store.close()
-    _TAG_CACHE = (key, now, data)
-    return data
+    """The current tagger's rows, shared with the picker's own cache."""
+    return tag_store.current_map()
 
 
 def _tag_values(vector) -> dict[str, float] | None:
@@ -518,10 +542,11 @@ def build(conn: sqlite3.Connection, item: dict, params,
     if status not in STATUSES:
         status = "all"
 
-    station = config.station_from_dict(item_with_sets(item, sets))
-    lineup = rules.Lineup(station)
     labels, pops, genre_options = _index_maps(conn)
     tags = _tag_maps()
+    item = item_with_cuts(item_with_sets(item, sets), params)
+    station = config.station_from_dict(item)
+    lineup = rules.Lineup(station, tags=tags, pops=pops)
 
     raw = track_queries.library_rows(conn)
     usable = [row for row in raw if rules.usable(row)]
@@ -675,6 +700,7 @@ def build(conn: sqlite3.Connection, item: dict, params,
     return {
         "view": view,
         "rows": rows,
+        "exclude_instrumental": bool(station.exclude_instrumental),
         # Pre-pagination rows, the scope of a bulk include/exclude. Not sent to
         # the template on normal renders; the action handler uses it.
         "matching_rows": filtered,

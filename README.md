@@ -55,9 +55,10 @@ sits at roughly 190 MB and a few percent of one core.
   Picks are what the picker programmed, whether or not anyone heard them; rotation is
   transport. With `always_pick: false`, an artist the rotation just played is not in the
   guard until the picker itself plays it.
-- **Filters are for finding rows, not for hiding rules.** Genres, years, duration,
-  popularity and predicted tags narrow the station table so the operator can include or
-  exclude what it finds. The saved line-up is always the rows that came back.
+- **Browse filters and saved cuts.** Search, genre and the seven predicted tag ranges
+  narrow the station table so the operator can include or exclude what it finds. Year,
+  duration, popularity and the instrumental toggle are saved station cuts applied after
+  the line-up, so filler never needs an explicit exclude rule.
 
 ## Quick start
 
@@ -98,6 +99,10 @@ A station is an explicit line-up, not a query:
 | `include_artists` / `exclude_artists` | the record artist: album artist first, track artist as fallback |
 | `include_albums` / `exclude_albums` | Navidrome album ids |
 | `include_tracks` / `exclude_tracks` | Navidrome track ids |
+| `year_from` / `year_to` | optional saved cut on the release year |
+| `min_duration` / `max_duration` | optional saved cut in seconds; empty means no bound |
+| `min_popularity` / `max_popularity` | saved percentile band inside each artist |
+| `exclude_instrumental` | saved cut: tagger instrumentalness ≥ 0.8 |
 | `pick_mode` | `topk` samples from the best k; `argmax` takes the single best |
 | `pick_k` | how many candidates the sample chooses from (1–500, default 16) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 0.5) |
@@ -108,8 +113,9 @@ A station is an explicit line-up, not a query:
 No include anywhere is the whole-library sentinel: the install-created **Everything**
 station starts this way and is on air immediately. Once anything is included, only
 included tracks play. Excludes subtract in both modes, and the most specific rule wins:
-track, then album, then artist. A non-empty line-up that resolves to nothing is refused
-by the console rather than silently falling back.
+track, then album, then artist. The saved cuts then remove anything outside the year,
+duration, popularity or instrumental bounds; unknown values pass. A non-empty line-up
+that resolves to nothing is refused by the console rather than silently falling back.
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -131,11 +137,11 @@ language and country are read live and cost nothing.
 ### The station browser
 
 The station pane is one table over the library, with a Tracks / Albums / Artists
-toggle. Search and range filters for genre, year, duration, popularity and the seven
-reliable tagger tags narrow it; they are not saved. The row buttons include or exclude
-one entity, and the bulk buttons do the same for everything the filters show. The
-artists/albums grouped views use the mean of each tag, so the value shown is the value
-the range matched.
+toggle. Search, genre and the seven reliable tagger ranges narrow the table without
+being saved; the row and bulk buttons edit the line-up. Year, duration, popularity and
+the no-instrumentals toggle are saved station cuts: the table shows what survives them,
+and the picker and fallback rotation obey them. The artists/albums grouped views use the
+mean of each tag, so the value shown is the value the range matched.
 
 A track whose album or artist is excluded can still be included at track level, and a
 track-level exclusion removes one song from an otherwise included record. The global
@@ -200,8 +206,8 @@ soft year penalty remains an optional nudge.
 
 The console exposes the tagger's seven reliable tags — valence, energy, danceability,
 instrumentalness, acousticness, speechiness and loudness — as table columns and range
-filters. Instrumentalness is therefore a line-up choice now (filter it, then exclude
-all), not a separate station switch.
+filters. Instrumentalness has a dedicated saved station cut, so it does not need an
+exclude rule; the instrumentalness range itself remains a table filter.
 
 `penalize_transition` is a soft score penalty against hard energy/valence cuts. It
 takes the tags of the **track on air** (pick or rotation) and subtracts

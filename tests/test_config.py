@@ -82,4 +82,4 @@ def test_the_lineup_lists_load_and_the_old_rule_keys_are_ignored(tmp_path):
     assert station.has_includes is True
     assert station.advertised_genres == (), "an old genre rule is not advertised"
     assert not hasattr(station, "genres")
-    assert not hasattr(station, "year_from")
+    assert station.year_from == 1990, "year is a station cut now, not an ignored key"

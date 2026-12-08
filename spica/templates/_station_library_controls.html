@@ -50,6 +50,16 @@
           </div>
         </div>
 
+        <div class="toggles guard-toggles">
+          <label class="toggle">
+            <input type="checkbox" name="exclude_instrumental" value="on"
+                   {% if library.exclude_instrumental %}checked{% endif %}
+                   hx-post="/admin/stations/{{ item.id }}/library" hx-include="closest form"
+                   hx-target="#station-library" hx-swap="innerHTML">
+            <span>no instrumentals</span><em>tag ≥ 0.80</em>
+          </label>
+        </div>
+
         <div class="range-grid">
           {{ range_control(library.year_filter) }}
           {{ range_control(library.duration_filter) }}
@@ -58,9 +68,9 @@
             {{ range_control(f) }}
           {% endfor %}
         </div>
-        <p class="hint">Ranges are filters, not rules. Use “Include all” or “Exclude all”
-          above the table to persist the rows they find. Rows with no value for a filtered
-          axis (unknown year, duration, popularity or tag) are hidden while that range is active.</p>
+        <p class="hint"><strong>No instrumentals, year, length and popularity are saved
+          cuts</strong> applied after the line-up. Tags, genre, search and status only shape
+          the table. Rows with no value for a filtered axis are hidden while that range is active.</p>
       </div>
     </details>
   </div>

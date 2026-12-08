@@ -84,6 +84,7 @@ def _prune_logos(raw: list[dict]) -> None:
 def _library_context(item: dict, station, params) -> dict:
     sets = station_library.parse_sets(item)
     item = station_library.item_with_sets(item, sets)
+    params = station_library.seed_saved_cuts(item, params)
     library = station_library.build(store.conn(), item, params, sets=sets)
     return {
         "item": item,
@@ -119,6 +120,7 @@ def _station_form_context(item: dict, station, params) -> dict:
     sets = station_library.parse_sets(item)
     item = station_library.item_with_sets(item, sets)
     item = {**item, "tags": list(config.parse_tags(item.get("tags")))}
+    params = station_library.seed_saved_cuts(item, params)
     library = station_library.build(store.conn(), item, params, sets=sets)
     return {
         "item": item,
@@ -196,10 +198,11 @@ def _int_or_none(value: str) -> int | None:
 
 def _apply_form(item: dict, station_id: str, *, name: str,
                 tagline: str, tags: str, language: str, country: str,
-                sets: dict[str, list[str]], pick_mode: str, pick_k: str,
+                sets: dict[str, list[str]], cuts: dict, pick_mode: str, pick_k: str,
                 pick_temperature: str, always_pick: str,
                 penalize_genre: str, penalize_year: str, penalize_artist: str,
-                penalize_transition: str, stream_codec: list[str]) -> bool:
+                exclude_instrumental: str, penalize_transition: str,
+                stream_codec: list[str]) -> bool:
     """Write the form onto one station. True when the mixer script must be rebuilt.
 
     The name, tagline and tags are sent to Icecast at connect time, so a change
@@ -218,7 +221,7 @@ def _apply_form(item: dict, station_id: str, *, name: str,
     for legacy in (
         "description", "popularity", "include_genres", "exclude_genres",
         "year_from", "year_to", "min_duration", "max_duration",
-        "min_popularity", "max_popularity", "exclude_instrumental",
+        "min_popularity", "max_popularity", "exclude_instrumental", "tag_cuts",
     ):
         item.pop(legacy, None)
     clean_name = name.strip() or station_id
@@ -233,6 +236,7 @@ def _apply_form(item: dict, station_id: str, *, name: str,
             "language": language.strip(),
             "country": country.strip().upper(),
             **{field: list(sets.get(field, [])) for field in station_library.SET_FIELDS},
+            **cuts,
             "pick_mode": _pick_mode(pick_mode),
             "pick_k": _pick_k(pick_k),
             "pick_temperature": _pick_temperature(pick_temperature),
@@ -240,6 +244,7 @@ def _apply_form(item: dict, station_id: str, *, name: str,
             "penalize_genre": _flag(penalize_genre),
             "penalize_year": _flag(penalize_year),
             "penalize_artist": _flag(penalize_artist),
+            "exclude_instrumental": _flag(exclude_instrumental),
             "penalize_transition": _flag(penalize_transition),
         }
     )
@@ -295,13 +300,55 @@ async def admin_station_save(request: Request, station_id: str):
     new_id = str(form.get("new_id") or "")
     stream_codec = [str(codec) for codec in form.getlist("stream_codec")]
 
-    # Validate the line-up before a rename can move state files. A station that
-    # resolves to nothing would go silent; the one exception is a fresh install
-    # whose index is still empty, where the config itself is valid.
     base = _raw_item(station_id)
     if base is None:
         raise HTTPException(404, "no such station")
-    candidate = config.station_from_dict(station_library.item_with_sets(base, sets))
+
+    # The active range filters are the station's saved hard cuts. build() already
+    # knows the library's own bounds, so it is the one place that decides which
+    # sides are real cut values and which are simply the full range.
+    cut_context = await asyncio.to_thread(
+        lambda: station_library.build(
+            store.conn(),
+            station_library.item_with_sets(base, sets),
+            form,
+            sets=sets,
+        )
+    )
+    def cut_side(flt: dict, side: str):
+        """The chosen edge, or None when it is still the library's full range.
+
+        A one-sided cut must not store the current far edge as a future cut: the
+        max-length slider at the library's longest track is not a policy.
+        """
+        value = flt[side]
+        bound = flt["min"] if side == "lo" else flt["max"]
+        if side == "lo":
+            return value if value > bound else None
+        return value if value < bound else None
+
+    def whole(value):
+        return None if value is None else int(round(value))
+
+    year, duration, pop = (
+        cut_context["year_filter"],
+        cut_context["duration_filter"],
+        cut_context["pop_filter"],
+    )
+    cuts = {
+        "year_from": whole(cut_side(year, "lo")),
+        "year_to": whole(cut_side(year, "hi")),
+        "min_duration": whole(cut_side(duration, "lo")),
+        "max_duration": whole(cut_side(duration, "hi")),
+        "min_popularity": whole(cut_side(pop, "lo")),
+        "max_popularity": whole(cut_side(pop, "hi")),
+    }
+    # Validate the line-up before a rename can move state files. A station that
+    # resolves to nothing would go silent; the one exception is a fresh install
+    # whose index is still empty, where the config itself is valid.
+    candidate = config.station_from_dict(
+        station_library.item_with_cuts(
+            station_library.item_with_sets(base, sets), form))
     conn = store.conn()
 
     def _validate() -> tuple[int, bool]:
@@ -331,7 +378,7 @@ async def admin_station_save(request: Request, station_id: str):
             script_changed = _apply_form(
                 item, station_id,
                 name=name, tagline=tagline, tags=tags,
-                language=language, country=country, sets=sets,
+                language=language, country=country, sets=sets, cuts=cuts,
                 pick_mode=str(form.get("pick_mode") or "topk"),
                 pick_k=str(form.get("pick_k") or ""),
                 pick_temperature=str(form.get("pick_temperature") or ""),
@@ -339,6 +386,7 @@ async def admin_station_save(request: Request, station_id: str):
                 penalize_genre=str(form.get("penalize_genre") or ""),
                 penalize_year=str(form.get("penalize_year") or ""),
                 penalize_artist=str(form.get("penalize_artist") or ""),
+                exclude_instrumental=str(form.get("exclude_instrumental") or ""),
                 penalize_transition=str(form.get("penalize_transition") or ""),
                 stream_codec=stream_codec,
             )
@@ -392,6 +440,13 @@ async def admin_station_create(request: Request):
             "exclude_albums": [],
             "include_tracks": [],
             "exclude_tracks": [],
+            "year_from": None,
+            "year_to": None,
+            "min_duration": None,
+            "max_duration": None,
+            "min_popularity": None,
+            "max_popularity": None,
+            "exclude_instrumental": False,
             "pick_mode": "topk",
             "pick_k": config.DEFAULT_PICK_K,
             "pick_temperature": config.DEFAULT_PICK_TEMPERATURE,

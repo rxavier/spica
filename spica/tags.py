@@ -11,6 +11,7 @@ import time
 
 import numpy as np
 
+from . import config, features
 from .queries import features as feature_queries
 from .queries import tags as tag_queries
 
@@ -32,6 +33,35 @@ def save(conn, track_id: str, values: np.ndarray, version: str = VERSION) -> Non
         raise ValueError(f"expected {len(TARGETS)} tags, got {len(tags)}")
     tag_queries.insert(conn, (track_id, version, *[float(v) for v in tags],
                               int(time.time())))
+
+
+_CURRENT: tuple[tuple[str, int], float, dict] | None = None
+
+
+def current_map() -> dict:
+    """Every current tagger row, cached briefly across the picker and the console."""
+    global _CURRENT
+    if not config.ANALYSIS:
+        return {}
+    path = features.store_path()
+    try:
+        key = (str(path), path.stat().st_mtime_ns)
+    except OSError:
+        return {}
+    now = time.monotonic()
+    if _CURRENT is not None and _CURRENT[0] == key and now - _CURRENT[1] < 10:
+        return _CURRENT[2]
+    store = features.connect(readonly=True)
+    if store is None:
+        return {}
+    try:
+        data = tag_queries.by_track(store, VERSION)
+    except Exception:  # noqa: BLE001 - an old or absent store means no tags
+        return {}
+    finally:
+        store.close()
+    _CURRENT = (key, now, data)
+    return data
 
 
 def instrumental(values: np.ndarray | None) -> bool:
@@ -66,4 +96,4 @@ def ensure(conn, tagger, *, version: str = VERSION, limit: int | None = None,
 
 
 __all__ = ["VERSION", "INSTRUMENTAL_MAX", "TARGETS", "TARGET", "RELIABLE_TARGETS",
-           "save", "instrumental", "ensure"]
+           "save", "current_map", "instrumental", "ensure"]

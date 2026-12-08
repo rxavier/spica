@@ -211,6 +211,33 @@ def test_editing_a_station_saves_the_picker_flags(console):
     assert alt["penalize_transition"] is True
 
 
+def test_the_range_filters_are_saved_as_station_cuts(console):
+    client, cfg, _ = console
+    login(client)
+    _seed_energy(store.conn())
+
+    client.post(
+        "/admin/stations/alt",
+        data={"name": "Alternative",
+              "year_min": "2000", "year_max": "2010",
+              "duration_min": "150", "duration_max": "250",
+              "exclude_instrumental": "on",
+              "energy_min": "0.8"},
+    )
+
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["year_from"] == 2000
+    assert alt["year_to"] is None
+    assert alt["min_duration"] == 150
+    assert alt["max_duration"] is None
+    assert alt["exclude_instrumental"] is True
+    assert "tag_cuts" not in alt
+
+    page = client.get("/admin/stations/alt").text
+    assert 'name="year_min"' in page and 'value="2000.0"' in page
+    assert "no instrumentals" in page
+
+
 def test_a_whole_library_station_can_be_saved(console):
     client, cfg, _ = console
     login(client)

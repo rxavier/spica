@@ -162,6 +162,17 @@ class Station:
     exclude_albums: tuple[str, ...] = ()
     include_tracks: tuple[str, ...] = ()
     exclude_tracks: tuple[str, ...] = ()
+    # Hard cuts applied after the line-up is resolved. They keep filler out even
+    # when an included artist or album contains it. Unknown values are not a veto.
+    year_from: int | None = None
+    year_to: int | None = None
+    min_duration: int | None = None
+    max_duration: int | None = None
+    min_popularity: int | None = None
+    max_popularity: int | None = None
+    # Hard cut on the tagger's instrumentalness. The tag ranges themselves are
+    # table filters; this is the one tag that is also a station policy.
+    exclude_instrumental: bool = False
     # Which streams the station publishes, as codec names. Empty means mp3 only.
     streams: tuple[str, ...] = ()
     # How the ranker turns scores into a pick: "topk" samples from the k best,
@@ -192,6 +203,22 @@ class Station:
         if not 0.05 <= self.pick_temperature <= 5.0:
             raise ValueError(
                 f"pick_temperature must be 0.05..5, got {self.pick_temperature}")
+        for name, value in (("min_duration", self.min_duration),
+                            ("max_duration", self.max_duration)):
+            if value is not None and value < 0:
+                raise ValueError(f"{name} must be >= 0, got {value}")
+        if (self.min_duration is not None and self.max_duration is not None
+                and self.min_duration > self.max_duration):
+            raise ValueError(
+                f"min_duration {self.min_duration} > max_duration {self.max_duration}")
+        for name, value in (("min_popularity", self.min_popularity),
+                            ("max_popularity", self.max_popularity)):
+            if value is not None and not 0 <= value <= 100:
+                raise ValueError(f"{name} must be 0..100, got {value}")
+        if (self.min_popularity is not None and self.max_popularity is not None
+                and self.min_popularity > self.max_popularity):
+            raise ValueError(
+                f"min_popularity {self.min_popularity} > max_popularity {self.max_popularity}")
 
     @property
     def has_includes(self) -> bool:
@@ -299,6 +326,13 @@ def _ids(values) -> tuple[str, ...]:
     return tuple(out)
 
 
+def _int_or_none(value) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
 def station_from_dict(item: dict) -> Station:
     """One stations.json entry as the frozen Station the picker uses.
 
@@ -319,6 +353,13 @@ def station_from_dict(item: dict) -> Station:
         exclude_albums=_ids(item.get("exclude_albums", ())),
         include_tracks=_ids(item.get("include_tracks", ())),
         exclude_tracks=_ids(item.get("exclude_tracks", ())),
+        year_from=_int_or_none(item.get("year_from")),
+        year_to=_int_or_none(item.get("year_to")),
+        min_duration=_int_or_none(item.get("min_duration")),
+        max_duration=_int_or_none(item.get("max_duration")),
+        min_popularity=_int_or_none(item.get("min_popularity")),
+        max_popularity=_int_or_none(item.get("max_popularity")),
+        exclude_instrumental=bool(item.get("exclude_instrumental", False)),
         streams=parse_codecs(item.get("streams")),
         pick_mode=str(item.get("pick_mode") or "topk").lower(),
         pick_k=int(item.get("pick_k") or DEFAULT_PICK_K),
