@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import hashlib
 import time
+import xml.sax.saxutils as saxutils
 from pathlib import Path
 
+from .. import config
 from .. import store
 from .. import subsonic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import (
     FileResponse,
+    RedirectResponse,
     Response,
 )
 
@@ -19,7 +22,10 @@ from .shared import (
     COVER_SIZE,
     ALBUM_ID,
     ART_DIR,
+    public_base,
+    station_logo_url,
     station_or_404,
+    station_stream_url,
 )
 
 router = APIRouter()
@@ -33,22 +39,34 @@ PLACEHOLDER_MD5 = "83d193cefca2810f217cffd533241508"
 MISSING_TTL_S = 3600
 
 
-def _playlist(request: Request, stations: list) -> Response:
-    """An M3U, because it is the only format a player will read a logo out of.
+def _one_line(value: str) -> str:
+    """Playlist fields are one line; a newline would end the entry."""
+    return " ".join(str(value or "").split())
 
-    Kodi, TiviMate and the rest read tvg-logo straight from the playlist, so importing
-    one file gives them the station's name, its picture and its stream. The logo URL is
-    /logo/<id>.png, which answers with the Spica mark until a station has its own.
+
+def _m3u(base: str, stations: list, *, extended: bool) -> Response:
+    """An M3U in two shapes, because players disagree about attributes.
+
+    The extended form is what Kodi's PVR IPTV Simple Client reads: `tvg-logo` for
+    the channel picture, `group-title` for the group and `radio="true"` so the
+    channel is treated as radio. Transistor reads only `#EXTINF:-1,Name`, so the
+    single-station file stays in that simple shape: importing it gives the station
+    a real name instead of the URL.
     """
-    base = str(request.base_url).rstrip("/")
     lines = ["#EXTM3U"]
     for st in stations:
-        name = st.name.replace('"', "")
-        lines.append(
-            f'#EXTINF:-1 tvg-id="{st.id}" tvg-name="{name}" '
-            f'tvg-logo="{base}/logo/{st.id}.png" group-title="Spica",{name}'
-        )
-        lines.append(f"{base}/listen/{st.id}")
+        name = _one_line(st.name).replace('"', "")
+        if extended:
+            group = _one_line(st.advertised_genres[0] if st.advertised_genres else "Spica")
+            group = group.replace('"', "")
+            lines.append(
+                f'#EXTINF:-1 tvg-id="{st.id}" tvg-name="{name}" '
+                f'tvg-logo="{station_logo_url(base, st)}" group-title="{group}" '
+                f"radio=\"true\",{name}"
+            )
+        else:
+            lines.append(f"#EXTINF:-1,{name}")
+        lines.append(station_stream_url(base, st))
     return Response(
         "\n".join(lines) + "\n",
         media_type="audio/x-mpegurl",
@@ -56,30 +74,122 @@ def _playlist(request: Request, stations: list) -> Response:
     )
 
 
+def _pls(base: str, station) -> Response:
+    """A one-station PLS. Transistor reads `Title1`/`File1` natively."""
+    name = _one_line(station.name)
+    body = "\n".join(
+        [
+            "[playlist]",
+            "Version=2",
+            "NumberOfEntries=1",
+            f"File1={station_stream_url(base, station)}",
+            f"Title1={name}",
+            "Length1=-1",
+        ]
+    )
+    return Response(
+        body + "\n",
+        media_type="audio/x-scpls",
+        headers={"cache-control": "public, max-age=60"},
+    )
+
+
+def _xspf(base: str, stations: list) -> Response:
+    """XSPF carries a title, an image and a homepage, so some players prefer it."""
+    tracks = []
+    for st in stations:
+        title = saxutils.escape(_one_line(st.name))
+        image = saxutils.escape(station_logo_url(base, st))
+        info = saxutils.escape(f"{base}/s/{st.id}")
+        annotation = (
+            f"<annotation>{saxutils.escape(_one_line(st.tagline))}</annotation>"
+            if st.tagline
+            else ""
+        )
+        tracks.append(
+            "<track>"
+            f"<location>{saxutils.escape(station_stream_url(base, st))}</location>"
+            f"<title>{title}</title>"
+            f"<image>{image}</image>"
+            f"<info>{info}</info>"
+            f"{annotation}"
+            "</track>"
+        )
+    body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<playlist version="1" xmlns="http://xspf.org/ns/0/">\n'
+        "<title>Spica</title>\n"
+        f"<trackList>{''.join(tracks)}</trackList>\n"
+        "</playlist>\n"
+    )
+    return Response(
+        body,
+        media_type="application/xspf+xml",
+        headers={"cache-control": "public, max-age=60"},
+    )
+
+
 @router.get("/stations.m3u")
 def all_playlist(request: Request):
-    """Every station in one playlist."""
-    return _playlist(request, store.stations())
+    """Every station in one playlist, with logos and groups, for Kodi/IPTV."""
+    return _m3u(public_base(request), store.stations(), extended=True)
 
 
 @router.get("/{station_id}.m3u")
 def station_playlist(station_id: str, request: Request):
-    """One station, for pasting into a player that wants a single favourite."""
+    """One station, in the simple shape Transistor and VLC can name."""
     st = station_or_404(station_id)
-    return _playlist(request, [st])
+    return _m3u(public_base(request), [st], extended=False)
+
+
+@router.get("/{station_id}.pls")
+def station_playlist_pls(station_id: str, request: Request):
+    """One station as PLS: the format Transistor reads most reliably."""
+    st = station_or_404(station_id)
+    return _pls(public_base(request), st)
+
+
+@router.get("/stations.xspf")
+def all_playlist_xspf(request: Request):
+    return _xspf(public_base(request), store.stations())
+
+
+@router.get("/{station_id}.xspf")
+def station_playlist_xspf(station_id: str, request: Request):
+    st = station_or_404(station_id)
+    return _xspf(public_base(request), [st])
+
+
+def _image_type(path: Path) -> str:
+    return {
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".webp": "image/webp",
+    }.get(path.suffix.lower(), "image/png")
 
 
 @router.get("/logo/{station_id}.png")
 def station_logo(station_id: str):
     """The station's own picture, for anything that wants one.
 
-    Stations do not carry artwork of their own yet, so every station answers with the
-    Spica mark. The point is the shape: one stable URL per station that a directory, a
-    client or a Sonos favourite can keep, without anyone having to know where the brand
-    file lives.
+    A station may carry an uploaded image (stored under the config directory) or an
+    absolute URL to one it hosts elsewhere. Without either, it answers with the
+    Spica mark, so the URL is always valid and a directory never sees a broken icon.
     """
-    if station_id not in {s.id for s in store.stations()}:
-        raise HTTPException(404, "no such station")
+    st = station_or_404(station_id)
+    logo = (st.logo or "").strip()
+    if logo.startswith(("http://", "https://")):
+        return RedirectResponse(logo, status_code=302)
+    if logo:
+        target = (config.CONFIG_DIR / logo).resolve()
+        root = config.CONFIG_DIR.resolve()
+        if target.is_relative_to(root) and target.is_file():
+            return FileResponse(
+                target,
+                media_type=_image_type(target),
+                headers={"cache-control": "public, max-age=300"},
+            )
     return FileResponse(
         PACKAGE / "static" / "logo-300.png",
         media_type="image/png",

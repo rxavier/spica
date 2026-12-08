@@ -187,7 +187,7 @@ def test_editing_a_station_keeps_the_rest_of_the_rack(console):
     login(client)
     client.post("/admin/stations/alt", data={"name": "Alternative"})
     stations = {item["id"]: item for item in saved_stations(cfg)}
-    assert "description" not in stations["alt"]
+    assert stations["alt"]["tagline"] == ""
     assert "all" in stations, "saving one station must not drop another"
 
 
@@ -364,3 +364,91 @@ def test_the_library_shows_years_without_pausing_analysis(console, monkeypatch):
     assert "Fetch years" in library
     assert "Automatic audio analysis is paused" not in library
     assert "Automatic audio analysis is paused" not in client.get("/admin/stations").text
+
+
+def test_the_station_form_saves_identity_fields(console):
+    client, cfg, _ = console
+    login(client)
+    client.post(
+        "/admin/stations/alt",
+        data={
+            "name": "Alternative",
+            "tagline": "Leftfield guitar music",
+            "tags": "indie, post-punk",
+            "language": "en",
+            "country": "uy",
+        },
+    )
+
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["tagline"] == "Leftfield guitar music"
+    assert alt["tags"] == ["indie", "post-punk"]
+    assert alt["language"] == "en"
+    assert alt["country"] == "UY"
+
+
+def test_a_station_logo_is_uploaded_served_and_removed(console):
+    client, cfg, _ = console
+    login(client)
+    image = b"\x89PNG\r\n\x1a\n" + b"0" * 24
+
+    response = client.post(
+        "/admin/stations/alt/logo",
+        files={"logo": ("logo.png", image, "image/png")},
+        data={"action": "upload"},
+        follow_redirects=False,
+    )
+
+    assert response.status_code == 303
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["logo"].startswith("logos/")
+    served = client.get("/logo/alt.png")
+    assert served.status_code == 200
+    assert served.content == image
+
+    client.post(
+        "/admin/stations/alt/logo",
+        data={"action": "delete"},
+        follow_redirects=False,
+    )
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt["logo"] == ""
+    assert not any((cfg / "logos").glob("*.png"))
+
+
+def test_a_station_logo_must_be_an_image(console):
+    client, cfg, _ = console
+    login(client)
+
+    client.post(
+        "/admin/stations/alt/logo",
+        files={"logo": ("notes.txt", b"not an image", "text/plain")},
+        data={"action": "upload"},
+        follow_redirects=False,
+    )
+
+    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
+    assert alt.get("logo", "") == ""
+
+
+def test_the_station_form_exposes_identity_and_listen_links(console):
+    client, _, _ = console
+    login(client)
+
+    page = client.get("/admin/stations/alt").text
+
+    assert 'name="tagline"' in page
+    assert 'name="tags"' in page
+    assert 'name="language"' in page
+    assert 'name="country"' in page
+    assert "/alt.pls" in page
+    assert "All stations (M3U)" in page
+
+
+def test_the_station_page_has_open_graph_and_a_station_favicon(console):
+    client, _, _ = console
+    page = client.get("/s/alt").text
+
+    assert 'property="og:title"' in page
+    assert 'property="og:url"' in page
+    assert 'href="/logo/alt.png"' in page

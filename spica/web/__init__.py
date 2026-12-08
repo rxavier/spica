@@ -19,15 +19,23 @@ from . import (
     admin_home,
     admin_queue,
     admin_stations,
+    compat,
     listen,
     login,
     media,
 )
 from .shared import (
+    api_song,
     coverage_context,
+    history_items,
+    next_track,
     now_playing,
+    now_timing,
     pool_size,
+    public_base,
+    station_logo_url,
     station_or_404,
+    station_stream_url,
     static,
     stream_states,
     templates,
@@ -38,6 +46,7 @@ for part in (
     listen,
     media,
     login,
+    compat,
     admin_home,
     admin_queue,
     admin_stations,
@@ -46,6 +55,7 @@ for part in (
     router.include_router(part.router)
 
 __all__ = [
-    "coverage_context", "now_playing", "pool_size", "router", "station_or_404",
-    "static", "stream_states", "templates",
+    "api_song", "coverage_context", "history_items", "next_track", "now_playing",
+    "now_timing", "pool_size", "public_base", "router", "station_logo_url",
+    "station_or_404", "station_stream_url", "static", "stream_states", "templates",
 ]

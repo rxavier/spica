@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from datetime import timezone, datetime
 from pathlib import Path
 
@@ -19,7 +20,7 @@ from .. import queue
 from .. import store
 from ..queries import labels as label_queries
 from ..queries import tracks as track_queries
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -56,23 +57,176 @@ def station_or_404(station_id: str) -> config.Station:
     raise HTTPException(404, f"unknown station {station_id}")
 
 
-def next_up(st) -> str:
-    """The next track by name, read from the mixer rather than the slot file.
+def public_base(request: Request) -> str:
+    """The address listeners use, never the proxy's http:// view of it."""
+    return config.PUBLIC_URL or str(request.base_url).rstrip("/")
 
-    The slot file exists only between the picker writing it and the mixer taking it
-    a second later, so it is not a stable answer. What Liquidsoap is holding is the
-    real answer and it holds it for the length of the track on air. The slot label
-    stays as the fallback for a mixer that cannot be reached.
+
+def station_logo_url(base: str, station) -> str:
+    """One stable address per station for playlists, directories and link previews."""
+    return f"{base}/logo/{station.id}.png"
+
+
+def station_stream_url(base: str, station, codec: str | None = None) -> str:
+    """The always-on relay URL, with the codec suffix only when it is not the default."""
+    url = f"{base}/listen/{station.id}"
+    if codec and codec != station.stream_set[0]:
+        url += f"/{codec}"
+    return url
+
+
+def next_track(st) -> dict | None:
+    """The track waiting for the mixer, with the fields an API wants.
+
+    The queue label is a display string; the id behind it is the same one the
+    picker wrote, so the index can answer with real metadata and a cover.
     """
     try:
         waiting = mixer.queued_ids(st)
     except Exception:
         waiting = []
-    if waiting:
-        row = track_queries.track_by_id(store.conn(), waiting[0], "artist, title")
-        if row:
-            return f"{row['artist']} — {row['title']}"
-    return queue.queued(st)
+    if not waiting:
+        return None
+    row = track_queries.track_by_id(
+        store.conn(), waiting[0], "id, artist, title, album, duration"
+    )
+    if not row:
+        return None
+    return {
+        "id": row["id"],
+        "artist": row["artist"] or "",
+        "title": row["title"] or "",
+        "album": row["album"] or "",
+        "album_id": store.album_for(row["id"]),
+        "duration": int(row["duration"] or 0),
+    }
+
+
+def now_timing(st, now: dict) -> dict:
+    """When the current track started, and how long it runs.
+
+    The mixer appends to `now_file` at track start, so its mtime is the start of the
+    track on air — not the 20-second ledger tick, which is written late and still
+    points at the previous track in the window after a change. The ledger is the
+    fallback for a station whose mixer has not stamped a file. The duration comes
+    from the index; an unknown track keeps an open-ended elapsed time rather than a
+    guessed duration.
+    """
+    started: float | None = None
+    try:
+        started = st.now_file.stat().st_mtime
+    except OSError:
+        started = None
+    if started is None:
+        played = queue.recent(st, 1)
+        last = played[-1] if played else {}
+        started = ledger.parse_stamp(last.get("t")) if last else None
+    duration = 0
+    track_id = str(now.get("track_id") or "")
+    if track_id:
+        row = track_queries.track_by_id(store.conn(), track_id, "duration")
+        duration = int(row["duration"] or 0) if row else 0
+    elapsed = None
+    if started is not None:
+        elapsed = max(0, int(time.time() - started))
+        if duration:
+            elapsed = min(elapsed, duration)
+    return {
+        "started_at": ledger.utc_stamp(started) if started is not None else "",
+        "started_epoch": int(started) if started is not None else None,
+        "elapsed": elapsed,
+        "duration": duration,
+    }
+
+
+def history_items(
+    st,
+    limit: int = 10,
+    *,
+    current_track_id: str = "",
+    current_started: float | None = None,
+) -> list[dict]:
+    """Recent airings, newest first, shaped for an API rather than a page.
+
+    The ledger writes on its own 20-second tick, so the row for the track on air can
+    be that much later than the mixer's `now_file` mtime. When the caller knows the
+    current track and its real start, that row is corrected rather than making
+    `started_at` and `history[0].played_at` disagree for the same airing.
+    """
+    rows = list(reversed(queue.recent(st, max(1, limit))))
+    ids = [row.get("id") for row in rows if row.get("id")]
+    known = (
+        {
+            row["id"]: row
+            for row in track_queries.tracks_by_ids(
+                store.conn(), ids, "id, album, album_id, duration"
+            )
+        }
+        if ids
+        else {}
+    )
+    out: list[dict] = []
+    for row in rows:
+        data = known.get(row.get("id", ""))
+        artist, title = row.get("artist", ""), row.get("title", "")
+        album_id = (data["album_id"] if data else "") or store.album_for(row.get("id", ""))
+        album = (data["album"] if data else "") or ""
+        duration = int(data["duration"] or 0) if data else 0
+        if not album_id:
+            found = store.find_track(artist, title)
+            if found:
+                album_id = found["album_id"]
+                artist, title = found["artist"], found["title"]
+        if not album and album_id:
+            album = track_queries.album_name(store.conn(), album_id) or ""
+        if not duration and row.get("id"):
+            tr = track_queries.track_by_id(store.conn(), row["id"], "duration")
+            duration = int(tr["duration"] or 0) if tr else 0
+        played_at = ledger.parse_stamp(row.get("t"))
+        if data and data["id"] == current_track_id and current_started is not None:
+            played_at = float(current_started)
+        out.append(
+            {
+                "id": row.get("id", ""),
+                "artist": artist,
+                "title": title,
+                "album": album,
+                "album_id": album_id,
+                "duration": duration,
+                "played_at": played_at,
+                "played_at_iso": ledger.utc_stamp(played_at) if played_at else "",
+                "source": row.get("source", ""),
+                "source_label": SOURCE_LABELS.get(row.get("source", ""), row.get("source", "")),
+            }
+        )
+    covers = store.cover_tags(row["album_id"] for row in out)
+    for row in out:
+        row["cover_tag"] = covers.get(row["album_id"], "0")
+    return out
+
+
+def api_song(row: dict, base: str) -> dict:
+    """One track in the shape the JSON surfaces use, with an absolute cover URL."""
+    album_id = str(row.get("album_id") or "")
+    artist = str(row.get("artist") or "")
+    title = str(row.get("title") or "")
+    art = ""
+    if album_id:
+        art = f"{base}/art/{album_id}"
+        tag = row.get("cover_tag")
+        if tag is None:
+            tag = store.cover_tag(album_id)
+        if tag:
+            art += f"?v={tag}"
+    return {
+        "id": str(row.get("id") or ""),
+        "title": title,
+        "artist": artist,
+        "album": str(row.get("album") or ""),
+        "text": " - ".join(part for part in (artist, title) if part),
+        "art": art,
+        "duration": int(row.get("duration") or 0),
+    }
 
 
 def now_playing(st, states: dict | None = None) -> dict:
@@ -142,13 +296,17 @@ def now_playing(st, states: dict | None = None) -> dict:
             album = ""
 
     source = str(entry.get("source") or "")
+    queued = next_track(st)
     return {
         "listeners": state.listeners if state else 0,
         "title": raw,
         "artist": artist,
         "song": song,
         "album": album,
-        "queued": next_up(st),
+        "queued": (
+            f"{queued['artist']} — {queued['title']}" if queued else queue.queued(st)
+        ),
+        "queued_track": queued,
         "why": entry.get("why", ""),
         "source": source,
         "source_label": SOURCE_LABELS.get(source, source),

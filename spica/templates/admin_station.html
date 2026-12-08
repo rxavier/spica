@@ -15,6 +15,30 @@
   <div class="sub">{{ preview.artists }} artists · {{ preview.albums }} albums{% if preview.years[0] %} · {{ preview.years[0] }}–{{ preview.years[1] }}{% endif %} under the saved rules</div>
 </div>
 
+<section class="panel">
+  <h2>Artwork</h2>
+  <div class="grid2">
+    <div class="field">
+      <img src="/logo/{{ item.id }}.png?v={{ logo_tag }}" alt=""
+           style="width:180px;height:180px;object-fit:cover;border-radius:12px">
+      <p class="hint">The station picture used by M3U/XSPF, <code>streaminfo.json</code>
+        and link previews. PNG, JPEG or WebP; square, 300 px or more. The public URL
+        always ends in <code>.png</code>; the Content-Type follows the uploaded file.</p>
+    </div>
+    <form method="post" action="/admin/stations/{{ item.id }}/logo"
+          enctype="multipart/form-data" class="field">
+      <label for="logo">upload a logo</label>
+      <input type="file" id="logo" name="logo" accept="image/png,image/jpeg,image/webp">
+      <div class="form-actions">
+        <button class="primary" type="submit" name="action" value="upload">Upload</button>
+        {% if item.get('logo') %}
+          <button class="danger" type="submit" name="action" value="delete">Remove</button>
+        {% endif %}
+      </div>
+    </form>
+  </div>
+</section>
+
 <form hx-post="/admin/stations/{{ item.id }}" hx-target="#save-result" hx-swap="innerHTML">
   <div class="merge-bar">
     <button class="primary" type="submit">Save and rebuild rotation</button>
@@ -33,6 +57,31 @@
         <input type="text" id="new_id" name="new_id" value="{{ item.id }}"
                pattern="[a-z0-9-]+" title="lowercase letters, digits and dashes">
         <p class="hint">Changing this moves the station’s rotation, history and queue with it.</p>
+      </div>
+      <div class="field" style="grid-column: 1 / -1">
+        <label for="tagline">description — what players and directories show</label>
+        <input type="text" id="tagline" name="tagline"
+               value="{{ item.get('tagline') or '' }}"
+               placeholder="Jazz, soul and funk from the sixties and seventies">
+        <p class="hint">Sent as the stream description and used by <code>streaminfo.json</code>.</p>
+      </div>
+      <div class="field">
+        <label for="tags">genre tags — comma separated</label>
+        <input type="text" id="tags" name="tags"
+               value="{{ item.get('tags')|join(', ') if item.get('tags') else '' }}"
+               placeholder="jazz, soul, funk">
+        <p class="hint">Exported as <code>icy-genre</code> and the Kodi group title.
+          Empty uses the station’s genre rule.</p>
+      </div>
+      <div class="field">
+        <label for="language">language — ISO codes</label>
+        <input type="text" id="language" name="language"
+               value="{{ item.get('language') or '' }}" placeholder="en, es">
+      </div>
+      <div class="field">
+        <label for="country">country — ISO 3166-1 alpha-2</label>
+        <input type="text" id="country" name="country" maxlength="2"
+               value="{{ item.get('country') or '' }}" placeholder="UY">
       </div>
     </div>
   </section>
@@ -240,6 +289,23 @@
       {% endfor %}
     </div>
     <p class="hint" id="streams-note" hidden>At least one stream has to stay on.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Listen links</h2>
+    <p class="hint">Give a player the stream URL, or import a playlist so it gets the
+      station name and — where the player reads it — the logo.</p>
+    <p><code>{{ base }}/listen/{{ item.id }}</code> <span class="sub">stream</span></p>
+    <p><a href="{{ base }}/{{ item.id }}.m3u">M3U</a>
+      <span class="sub">simple — Transistor, VLC</span></p>
+    <p><a href="{{ base }}/{{ item.id }}.pls">PLS</a>
+      <span class="sub">Transistor reads this most reliably</span></p>
+    <p><a href="{{ base }}/{{ item.id }}.xspf">XSPF</a>
+      <span class="sub">title, image and homepage</span></p>
+    <p><a href="{{ base }}/stations.m3u">All stations (M3U)</a>
+      <span class="sub">logos and groups — Kodi, IPTV</span></p>
+    <p class="hint">Transistor names a raw stream address after the URL. Import the
+      PLS or M3U instead to get the station name.</p>
   </section>
 
   <div class="form-actions">

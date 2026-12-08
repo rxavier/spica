@@ -59,8 +59,42 @@ ICECAST_XML = """<?xml version="1.0" encoding="UTF-8"?>
         <errorlog>error.log</errorlog>
         <loglevel>3</loglevel>
     </logging>
+
+    <!-- Metadata is UTF-8 end to end. Without this Icecast converts a source's
+         UTF-8 metadata to Latin-1 (its default for non-Ogg mounts), and every
+         character outside Latin-1 becomes "*" in the title a player displays. -->
+    <mount type="default">
+        <charset>UTF-8</charset>
+    </mount>
+
+    <!-- Browser players that demux ICY themselves (icecast-metadata-player and
+         friends) need to send Icy-MetaData and read the icy-* response headers.
+         The streams are public by design; this does not open the admin pages. -->
+    <http-headers>
+        <header name="Access-Control-Allow-Origin" value="*" />
+        <header name="Access-Control-Allow-Headers" value="Icy-MetaData, Range" />
+        <header name="Access-Control-Expose-Headers" value="icy-metaint, icy-br, icy-description, icy-genre, icy-name, icy-url, icy-pub, ice-audio-info, content-type, content-length" />
+    </http-headers>
 </icecast>
 """
+
+def missing_mount_defaults(path) -> list[str]:
+    """The global blocks a current icecast.xml needs, without touching the file.
+
+    Fresh installs write both. An operator-edited file is left alone; this only says
+    what is missing so the startup log can point at the upgrade notes.
+    """
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return []
+    missing: list[str] = []
+    if "<charset>" not in text:
+        missing.append("UTF-8 metadata charset")
+    if "<http-headers>" not in text:
+        missing.append("CORS headers")
+    return missing
+
 
 STARTER_STATIONS = {
     "stations": [
@@ -117,6 +151,17 @@ def ensure(verbose: bool = True) -> list[str]:
                 "spica: generated an Icecast source password — set "
                 f"ICECAST_SOURCE_PASSWORD={source_password} in your .env and restart,\n"
                 "       or keep it here and give the mixer the same value.",
+                flush=True,
+            )
+
+    if verbose:
+        missing = missing_mount_defaults(icecast)
+        if missing:
+            print(
+                f"spica: config/{icecast.name} is missing {', '.join(missing)}. "
+                "An existing install needs the one-time edit in deploy/README.md; "
+                "until Icecast is restarted with it, non-Latin-1 titles are mangled "
+                "and browser ICY players may fail.",
                 flush=True,
             )
 

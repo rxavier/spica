@@ -56,7 +56,8 @@ def outputs_for(st: config.Station, password: str) -> list[str]:
     """One Icecast output per stream: one encoder each, one mount each."""
     lines: list[str] = []
     for codec in st.stream_set:
-        description_line = f"{st.name} · {config.CODEC_LABEL[codec]}"
+        description_line = st.tagline or f"{st.name} - {config.CODEC_LABEL[codec]}"
+        genre_line = ", ".join(st.advertised_genres)
         lines += [
             f"output.icecast({encoder(codec)},",
             f'  id="out_{st.id}_{codec}", start=false,',
@@ -65,6 +66,11 @@ def outputs_for(st: config.Station, password: str) -> list[str]:
             f'  host="{config.ICECAST_OUTPUT_HOST}", port={config.ICECAST_OUTPUT_PORT}, '
             f'password="{password}", mount="{st.mount_for(codec)}",',
             f'  name={quoted(st.name)}, description={quoted(description_line)},',
+            *([f"  genre={quoted(genre_line)},"] if genre_line else []),
+            # Directories are opt-in (streaminfo.json carries the flags); a source
+            # that announces itself as public is the one thing we must not do by
+            # default, because enabling a YP directory would then list every station.
+            "  public=false,",
             # icy-url is the one place a stream can point at its own page. Some players
             # fetch that page and use its favicon as the station picture.
             *([f'  url="{config.PUBLIC_URL}/s/{st.id}",'] if config.PUBLIC_URL else []),
