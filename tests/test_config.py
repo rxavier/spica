@@ -50,7 +50,7 @@ def test_station_identity_is_optional_and_normalised(tmp_path):
     assert station.logo == "logos/abc.png"
 
 
-def test_a_tag_line_falls_back_to_the_genre_rule(tmp_path):
+def test_the_include_genre_rule_is_not_advertised(tmp_path):
     path = tmp_path / "stations.json"
     path.write_text(
         '{"stations": [{"id": "alt", "name": "Alt",'
@@ -58,4 +58,4 @@ def test_a_tag_line_falls_back_to_the_genre_rule(tmp_path):
         encoding="utf-8",
     )
 
-    assert config.load_stations(path)[0].advertised_genres == ("Jazz", "Soul")
+    assert config.load_stations(path)[0].advertised_genres == ()

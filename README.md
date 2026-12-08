@@ -121,7 +121,7 @@ silent — a typo in a genre list should not take a station off air.
 A station also carries the identity a player or a directory can show: `tagline`
 (shown as the description in the console), `tags`, `language`, `country` and a `logo`. All are optional and edited in the console.
 The tagline and tags are sent to Icecast at connect time (`icy-description` and
-`icy-genre`); an empty `tags` advertises the station's include-genre rule instead. The
+`icy-genre`); tags are optional, and an empty line simply omits the genre. The
 logo answers at `/logo/<station>.png`, and the same fields fill `streaminfo.json`.
 Changing the name, tagline or tags reconnects the mixer — a few seconds of silence
 on every station — because Icecast only advertises them when the source connects;

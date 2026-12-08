@@ -71,16 +71,16 @@ def wants_icy(request: Request) -> bool:
 
 
 def header_text(value: str) -> str:
-    """An ICY header value in the encoding those headers have always carried.
+    """The header string ASGI needs to emit the source's UTF-8 bytes unchanged.
 
-    ICY headers predate a charset declaration. Latin-1 keeps accents and the middle
-    dot that stations already use, replaces only what cannot be carried (CJK, for
-    example) and avoids the UnicodeEncodeError Starlette would otherwise raise deep
-    in the server. CR/LF are removed so a crafted value cannot split a header. The
-    in-band StreamTitle is UTF-8 and is not touched by this.
+    Icecast and Liquidsoap send UTF-8 header values, while ASGI servers encode
+    response headers as Latin-1. Decoding the UTF-8 bytes as Latin-1 gives the server
+    a string it writes back byte-for-byte, so the client's UTF-8 decoder (ffmpeg,
+    ExoPlayer, MPD) sees the original text. CR/LF are removed so a crafted value
+    cannot split a header. The in-band StreamTitle is UTF-8 and is untouched.
     """
     text = str(value).replace("\r", "").replace("\n", "")
-    return text.encode("latin-1", "replace").decode("latin-1")
+    return text.encode("utf-8", "replace").decode("latin-1")
 
 
 @router.get("/", response_class=HTMLResponse)

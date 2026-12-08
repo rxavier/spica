@@ -146,7 +146,7 @@ class Station:
     # station needs none of it, and an empty value simply omits the field. `logo` is
     # either a path under the config directory (what an upload writes) or an absolute
     # URL to an image the operator hosts elsewhere. `tags` is the display genre line;
-    # when it is empty the station's own include-genre rule is advertised instead.
+    # an empty value simply omits the genre.
     tagline: str = ""
     tags: tuple[str, ...] = ()
     language: str = ""
@@ -240,8 +240,8 @@ class Station:
 
     @property
     def advertised_genres(self) -> tuple[str, ...]:
-        """The genre line players see: explicit tags, or the include-genre rule."""
-        return self.tags or self.genres
+        """The genre line players see: explicit tags, never the rule list."""
+        return self.tags
 
     @property
     def pool_file(self) -> Path:

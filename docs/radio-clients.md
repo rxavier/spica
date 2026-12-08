@@ -255,8 +255,8 @@ and the status JSON shows the same string, plus `genre: "various"` and
 ### P1 — station identity (medium)
 
 4. **Give a station a description, tags, language, country and logo.** `stations.json`
-   currently has only `id` and `name`. Optional fields; the tag line falls back to the
-   station's include-genre rule when it is empty.
+   currently has only `id` and `name`. Optional fields; the tag line is explicit and
+   an empty one omits the genre.
 5. **Use them on the wire.** `output.icecast` already supports `genre`, `description`,
    `url` and `public`; set `genre`/`description` from the station, keep `url` at
    `/s/<id>`, and set `public=false` unless a directory is deliberately enabled.
@@ -332,7 +332,7 @@ and the status JSON shows the same string, plus `genre: "various"` and
   `/{station}.xspf` and `/stations.xspf` carry title, image and homepage.
 - Stations accept `tagline` (the console calls it the description), `tags`,
   `language`, `country` and a logo (uploaded or an absolute URL). `output.icecast`
-  sends `genre` (tags, or the include-genre rule when empty) and `description`, and
+  sends `genre` (from tags; empty omits it) and `description`, and
   sets `public=false`;
   `/logo/{station}.png` serves the picture (or the Spica mark; the URL always ends
   in `.png`, the Content-Type follows the uploaded file);

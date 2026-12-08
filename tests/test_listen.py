@@ -139,22 +139,6 @@ def test_a_client_that_asks_for_zero_metadata_is_left_alone(relay):
     assert FakeClient.request["headers"] == {}
 
 
-def test_icy_headers_keep_latin1_and_replace_the_rest(relay):
-    FakeClient.upstream = FakeUpstream(
-        headers={
-            b"icy-description": b"Leftfield \xe4\xb8\xad guitar",
-            b"icy-genre": b"indie",
-        },
-        chunks=[b"audio"],
-    )
-
-    response = relay.get("/listen/alt", headers={"Icy-MetaData": "1"})
-
-    assert response.headers["icy-description"] == "Leftfield ? guitar"
-    assert response.headers["icy-genre"] == "indie"
-
-
-def test_icy_header_text_keeps_what_latin1_can_carry():
-    assert listen.header_text("Café · MP3") == "Café · MP3"
-    assert listen.header_text("中") == "?"
-    assert listen.header_text("one\r\ntwo") == "onetwo"
+def test_icy_header_text_is_byte_preserving():
+    assert listen.header_text("Café · 中").encode("latin-1") == "Café · 中".encode("utf-8")
+    assert listen.header_text("one\r\ntwo").encode("latin-1") == b"onetwo"
