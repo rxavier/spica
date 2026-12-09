@@ -65,7 +65,7 @@ def _source_line(stations: list[config.Station]) -> str:
 
 def test_a_name_with_quotes_renders_as_one_string(station):
     named = config.Station(
-        id="alt",
+        id="example",
         name='A station that makes you go "ooohhh what a great song".',
     )
     line = _source_line([named])
@@ -76,7 +76,7 @@ def test_a_name_with_quotes_renders_as_one_string(station):
 
 def test_a_backslash_and_a_newline_do_not_escape_the_literal(station):
     awkward = "C:\\music\nsecond line"
-    named = config.Station(id="alt", name=awkward)
+    named = config.Station(id="example", name=awkward)
     line = _source_line([named])
     assert _read(_argument(line, "name")) == awkward
     assert _read(_argument(line, "description")) == awkward + " - MP3 192k"
@@ -85,7 +85,7 @@ def test_a_backslash_and_a_newline_do_not_escape_the_literal(station):
 def test_interpolation_is_broken_out_of_the_literal(station):
     # `#{...}` opens string interpolation and cannot be backslash-escaped in 2.4,
     # so the literal has to be closed and reopened around it.
-    named = config.Station(id="alt", name="costs #{1 + 1}")
+    named = config.Station(id="example", name="costs #{1 + 1}")
     line = _source_line([named])
     assert '^ "#{" ^' in line
     assert _read(_argument(line, "name")) == "costs #{1 + 1}"
@@ -93,7 +93,7 @@ def test_interpolation_is_broken_out_of_the_literal(station):
 
 
 def test_the_station_name_is_escaped_too(station):
-    named = config.Station(id="alt", name='The "Good" Station')
+    named = config.Station(id="example", name='The "Good" Station')
     line = _source_line([named])
     assert _read(_argument(line, "name")) == 'The "Good" Station'
     assert _read(_argument(line, "description")) == 'The "Good" Station - MP3 192k'
@@ -135,7 +135,7 @@ def test_main_refuses_to_default_the_source_password(tmp_path, monkeypatch, caps
 def test_write_honours_the_target_env_and_replaces_the_file(tmp_path, monkeypatch):
     from spica import liqgen
 
-    station = config.Station(id="alt", name="Alt")
+    station = config.Station(id="example", name="Example")
     target = tmp_path / "spica.liq"
     monkeypatch.setenv("SPICA_LIQ", str(target))
 
@@ -148,26 +148,26 @@ def test_write_honours_the_target_env_and_replaces_the_file(tmp_path, monkeypatc
 
 def test_a_station_description_and_tags_reach_icecast(station):
     named = config.Station(
-        id="alt",
-        name="Alt",
-        tagline="Leftfield guitar music",
+        id="example",
+        name="Example",
+        tagline="Example radio",
         tags=("indie", "post-punk"),
     )
     script = liqgen.render([named], "secret")
     line = next(line for line in script.splitlines() if line.startswith("  name="))
 
-    assert _read(_argument(line, "description")) == "Leftfield guitar music"
+    assert _read(_argument(line, "description")) == "Example radio"
     assert 'genre="indie, post-punk"' in script
     assert "public=false" in script
 
 
 def test_a_station_without_tags_sends_no_genre(station):
-    ruled = config.Station(id="alt", name="Alt", genres=("jazz",))
+    ruled = config.Station(id="example", name="Example", genres=("jazz",))
 
     assert "genre=" not in liqgen.render([ruled], "secret")
 
 
 def test_a_station_without_genres_does_not_send_an_empty_one(station):
-    plain = config.Station(id="alt", name="Alt")
+    plain = config.Station(id="example", name="Example")
 
     assert "genre=" not in liqgen.render([plain], "secret")

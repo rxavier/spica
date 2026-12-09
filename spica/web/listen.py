@@ -268,7 +268,7 @@ async def listen(station_id: str, request: Request):
 
 @router.get("/listen/{station_id}/{codec}")
 async def listen_stream(station_id: str, codec: str, request: Request):
-    """A specific stream: /listen/alt/opus, /listen/alt/flac."""
+    """A specific stream: /listen/example/opus, /listen/example/flac."""
     st = station_or_404(station_id)
     codec = codec.strip().lower()
     if not st.has_codec(codec):

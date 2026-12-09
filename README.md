@@ -118,6 +118,13 @@ whole pool.
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
 
+A soft chain penalty is always on: a candidate in the station's shortest 10% of
+durations pays a logit penalty when the track on air is in that same tail. Because the
+tail is the station's own, a short-form station's two-minute songs are not fragments
+while a long-form station's two-minute interlude is. The shortest tenth is always the
+tail, whatever the absolute lengths: in a narrow library the very shortest tracks still
+pay, but at half weight rather than a ban. Nothing is removed; the ranker still decides.
+
 A station also carries the identity a player or a directory can show: `tagline`
 (shown as the description in the console), `tags`, `language`, `country` and a `logo`. All are optional and edited in the console.
 The tagline and tags are sent to Icecast at connect time (`icy-description` and
@@ -224,9 +231,9 @@ at its native 48 kHz.
 | FLAC | `/<station>.flac` | ~12% of a core, ~700 kbit/s per listener |
 
 ```text
-https://host/listen/alt              the default stream, opened on demand
-https://host/listen/alt/opus         a specific one, by codec
-https://host/listen/alt/flac
+https://host/listen/example           the default stream, opened on demand
+https://host/listen/example/opus      a specific one, by codec
+https://host/listen/example/flac
 ```
 
 The `/listen/` URLs are the ones to hand out: they open the mount if it is closed and
@@ -305,12 +312,12 @@ shows both percentages and has the **Analyze** button; `POST /jobs` with
 **Before trusting the picker**, simulate it against the analysed store:
 
 ```sh
-python -m tools.simulate --station alt --steps 200
-python -m tools.simulate --station alt --steps 200 --mode argmax
-python -m tools.simulate --station alt --steps 200 --k 8 --temperature 0.5
-python -m tools.simulate --station alt --steps 200 --penalize-artist
-python -m tools.simulate --station alt --steps 200 --penalize-genre --penalize-year
-python -m tools.simulate --station alt --steps 200 --dwell
+python -m tools.simulate --station example --steps 200
+python -m tools.simulate --station example --steps 200 --mode argmax
+python -m tools.simulate --station example --steps 200 --k 8 --temperature 0.5
+python -m tools.simulate --station example --steps 200 --penalize-artist
+python -m tools.simulate --station example --steps 200 --penalize-genre --penalize-year
+python -m tools.simulate --station example --steps 200 --dwell
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports

@@ -25,6 +25,19 @@ class FakeRanker:
         return np.arange(len(candidates), dtype=np.float32)
 
 
+class FirstComponentRanker:
+    """Scores by the id index stored in the fixture embedding's first component.
+
+    Unlike FakeRanker this does not depend on the order the station query returns,
+    so a test that needs "t44 is the raw top" says exactly that.
+    """
+
+    config = {"lowlevel_columns": []}
+
+    def score(self, context, candidates, chunk=8192):
+        return candidates[:, 0].astype(np.float32)
+
+
 def _embeddings(track_ids):
     rows = {track_id: i for i, track_id in enumerate(track_ids)}
     vectors = np.stack([np.full(D, i, np.float16) for i in range(len(track_ids))])
@@ -284,10 +297,10 @@ def test_recent_counts_keys_the_album_artist_through_the_index(lib):
     # notices, while every pure `effective_artist` test keeps passing.
     with lib.conn:
         lib.conn.execute(
-            "UPDATE tracks SET artist = 'Bajofondo feat. Elvis Costello',"
-            " album_artist = 'Bajofondo' WHERE id = 't00'")
+            "UPDATE tracks SET artist = 'Northwind feat. June Vale',"
+            " album_artist = 'Northwind' WHERE id = 't00'")
     counts = penalties.recent_counts(lib, ["t00"], penalties.EraBuckets())
-    assert dict(counts["artist"]) == {navidrome.name_key("Bajofondo"): 1}
+    assert dict(counts["artist"]) == {navidrome.name_key("Northwind"): 1}
 
 
 def test_recent_counts_weight_newer_picks_more_heavily(lib):
@@ -503,3 +516,49 @@ def test_a_simulated_history_has_no_sources_and_all_counts(lib, station):
         lib, station, _embeddings(ids),
         history=[{"id": track_id} for track_id in ids[:3]], queued=[])
     assert [int(vector[0]) for vector in context] == [0, 1, 2]
+
+
+def test_the_chain_penalty_moves_the_pick_off_a_fragment(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    with lib.conn:
+        lib.conn.execute(
+            "UPDATE tracks SET duration = 100 WHERE id IN ('t39', 't44')")
+        lib.conn.execute(
+            "UPDATE tracks SET duration = 300 WHERE id NOT IN ('t39', 't44')")
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FirstComponentRanker()
+    station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
+
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+
+    # t44 has the highest raw score and is short, but t39 on air is short too:
+    # the long alternative wins.
+    assert pick.track.id == "t43", pick.track.id
+    assert pick.penalties[-1] == "chain", "the pick says the chain rule fired"
+
+    raw = rank.pick_next(lib, station,
+                         history=[{"id": tid} for tid in ids[:40]],
+                         queued=[], rng=random.Random(0), chain=False)
+    assert raw.track.id == "t44", "without the rule the raw top wins"
+
+
+def test_a_fragment_after_a_long_track_is_still_allowed(lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(45)]
+    with lib.conn:
+        lib.conn.execute("UPDATE tracks SET duration = 100 WHERE id = 't44'")
+        lib.conn.execute(
+            "UPDATE tracks SET duration = 300 WHERE id != 't44'")
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FirstComponentRanker()
+    station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
+
+    pick = rank.pick_next(lib, station,
+                          history=[{"id": tid} for tid in ids[:40]],
+                          queued=[], rng=random.Random(0))
+
+    assert pick.track.id == "t44", pick.track.id
+    assert "chain" not in pick.penalties

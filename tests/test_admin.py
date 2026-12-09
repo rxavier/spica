@@ -22,11 +22,11 @@ PASSWORD = "let-me-in"
 STATIONS = {
     "stations": [
         {
-            "id": "alt",
-            "name": "Alternative",
+            "id": "example",
+            "name": "Example",
             "include_genres": ["Rock"],
         },
-        {"id": "all", "name": "All of it"},
+        {"id": "library", "name": "Everything"},
     ]
 }
 
@@ -102,14 +102,14 @@ def test_logging_out_closes_the_door(console):
     "url",
     [
         "/",
-        "/s/alt",
-        "/s/alt/history",
+        "/s/example",
+        "/s/example/history",
         "/admin",
         "/admin/queue",
         "/admin/library",
         "/admin/genres",
         "/admin/stations",
-        "/admin/stations/alt",
+        "/admin/stations/example",
     ],
 )
 def test_every_page_renders(console, url):
@@ -130,7 +130,7 @@ def test_the_coverage_endpoint_answers(console):
 
 def test_the_ledger_is_one_row_per_airing(console):
     client, _, state = console
-    history = state / "history" / "alt.jsonl"
+    history = state / "history" / "example.jsonl"
     history.parent.mkdir(parents=True, exist_ok=True)
     rows = [
         {"t": "2026-11-24T18:00:00Z", "id": "c", "title": "Rotation", "artist": "C",
@@ -140,7 +140,7 @@ def test_the_ledger_is_one_row_per_airing(console):
     ]
     history.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
 
-    page = client.get("/s/alt").text
+    page = client.get("/s/example").text
     assert "Rotation" in page
     assert "One" in page
     assert "Pick" in page
@@ -185,52 +185,52 @@ def test_a_new_station_needs_an_id_it_can_use(console):
 def test_editing_a_station_keeps_the_rest_of_the_rack(console):
     client, cfg, _ = console
     login(client)
-    client.post("/admin/stations/alt", data={"name": "Alternative"})
+    client.post("/admin/stations/example", data={"name": "Example"})
     stations = {item["id"]: item for item in saved_stations(cfg)}
-    assert stations["alt"]["tagline"] == ""
-    assert "all" in stations, "saving one station must not drop another"
+    assert stations["example"]["tagline"] == ""
+    assert "library" in stations, "saving one station must not drop another"
 
 
 def test_editing_a_station_saves_repeat_penalties_and_durations(console):
     client, cfg, _ = console
     login(client)
     client.post(
-        "/admin/stations/alt",
-        data={"name": "Alternative",
+        "/admin/stations/example",
+        data={"name": "Example",
               "always_pick": "on",
               "penalize_artist": "on", "exclude_instrumental": "on",
-              "penalize_transition": "on", "min_duration": "120",
-              "max_duration": "600", "min_popularity": "20",
+              "penalize_transition": "on", "min_duration": "90",
+              "max_duration": "600", "min_popularity": "10",
               "max_popularity": "90"},
     )
     stations = {item["id"]: item for item in saved_stations(cfg)}
-    alt = stations["alt"]
-    assert alt["always_pick"] is True
-    assert alt["penalize_artist"] is True
-    assert alt["penalize_genre"] is False
-    assert alt["exclude_instrumental"] is True
-    assert alt["penalize_transition"] is True
-    assert alt["min_duration"] == 120
-    assert alt["max_duration"] == 600
-    assert alt["min_popularity"] == 20
-    assert alt["max_popularity"] == 90
+    example = stations["example"]
+    assert example["always_pick"] is True
+    assert example["penalize_artist"] is True
+    assert example["penalize_genre"] is False
+    assert example["exclude_instrumental"] is True
+    assert example["penalize_transition"] is True
+    assert example["min_duration"] == 90
+    assert example["max_duration"] == 600
+    assert example["min_popularity"] == 10
+    assert example["max_popularity"] == 90
 
 
 def test_unchecking_always_programming_is_saved(console):
     client, cfg, _ = console
     login(client)
-    client.post("/admin/stations/alt", data={"name": "Alternative"})
-    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
-    assert alt["always_pick"] is False
+    client.post("/admin/stations/example", data={"name": "Example"})
+    example = {item["id"]: item for item in saved_stations(cfg)}["example"]
+    assert example["always_pick"] is False
 
 
 def test_deleting_a_station_removes_it_and_only_it(console):
     client, cfg, _ = console
     login(client)
-    client.post("/admin/stations/alt/delete")
+    client.post("/admin/stations/example/delete")
     ids = [item["id"] for item in saved_stations(cfg)]
-    assert "alt" not in ids
-    assert "all" in ids
+    assert "example" not in ids
+    assert "library" in ids
 
 
 
@@ -254,11 +254,11 @@ def test_admin_lands_on_stations(console):
 def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     client, _, state = console
     login(client)
-    _write_pick(state, "alt", strategy="topk", penalties=["genre", "transition"],
+    _write_pick(state, "example", strategy="topk", penalties=["genre", "transition"],
                 top=[{"id": "t1", "artist": "Artist", "title": "Title",
                       "score": 1.5}])
-    page = client.get("/admin/queue?station=alt").text
-    assert "?station=all" in page and "?station=alt" in page
+    page = client.get("/admin/queue?station=example").text
+    assert "?station=library" in page and "?station=example" in page
     assert "2026-11-17" in page
     assert "selection: topk" in page
     assert "1.500" in page
@@ -300,11 +300,11 @@ def test_the_station_artist_list_searches_and_pages(console):
     login(client)
     _seed_artists(store.conn(), 35)
 
-    match = client.get("/admin/stations/alt/artists?q=artist%20035").text
+    match = client.get("/admin/stations/example/artists?q=artist%20035").text
     assert "Artist 035" in match
     assert "Artist 034" not in match
 
-    second = client.get("/admin/stations/alt/artists?page=2").text
+    second = client.get("/admin/stations/example/artists?page=2").text
     assert "page 2 of 2" in second
     assert "Artist 031" in second
     assert "Artist 001" not in second
@@ -315,7 +315,7 @@ def test_the_station_page_keeps_the_artist_dropdowns_and_shows_the_full_list(con
     login(client)
     _seed_artists(store.conn(), 2)
 
-    page = client.get("/admin/stations/alt").text
+    page = client.get("/admin/stations/example").text
     assert "data-multiselect" in page, "the include/exclude dropdowns stay"
     assert "station-artist-results" in page
     assert "Artist 001" in page and "Artist 002" in page
@@ -334,11 +334,11 @@ def test_the_station_artist_list_groups_by_album_artist(console):
             album_artist="Artist 001",
         )
 
-    page = client.get("/admin/stations/alt/artists").text
+    page = client.get("/admin/stations/example/artists").text
     assert "Artist 001" in page
     assert "Guest Credit" not in page
 
-    form = client.get("/admin/stations/alt").text
+    form = client.get("/admin/stations/example").text
     assert "Guest Credit" not in form
 
 
@@ -370,21 +370,21 @@ def test_the_station_form_saves_identity_fields(console):
     client, cfg, _ = console
     login(client)
     client.post(
-        "/admin/stations/alt",
+        "/admin/stations/example",
         data={
-            "name": "Alternative",
-            "tagline": "Leftfield guitar music",
+            "name": "Example",
+            "tagline": "Example radio",
             "tags": "indie, post-punk",
             "language": "en",
-            "country": "uy",
+            "country": "gb",
         },
     )
 
-    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
-    assert alt["tagline"] == "Leftfield guitar music"
-    assert alt["tags"] == ["indie", "post-punk"]
-    assert alt["language"] == "en"
-    assert alt["country"] == "UY"
+    example = {item["id"]: item for item in saved_stations(cfg)}["example"]
+    assert example["tagline"] == "Example radio"
+    assert example["tags"] == ["indie", "post-punk"]
+    assert example["language"] == "en"
+    assert example["country"] == "GB"
 
 
 def test_a_station_logo_is_uploaded_served_and_removed(console):
@@ -393,26 +393,26 @@ def test_a_station_logo_is_uploaded_served_and_removed(console):
     image = b"\x89PNG\r\n\x1a\n" + b"0" * 24
 
     response = client.post(
-        "/admin/stations/alt/logo",
+        "/admin/stations/example/logo",
         files={"logo": ("logo.png", image, "image/png")},
         data={"action": "upload"},
         follow_redirects=False,
     )
 
     assert response.status_code == 303
-    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
-    assert alt["logo"].startswith("logos/")
-    served = client.get("/logo/alt.png")
+    example = {item["id"]: item for item in saved_stations(cfg)}["example"]
+    assert example["logo"].startswith("logos/")
+    served = client.get("/logo/example.png")
     assert served.status_code == 200
     assert served.content == image
 
     client.post(
-        "/admin/stations/alt/logo",
+        "/admin/stations/example/logo",
         data={"action": "delete"},
         follow_redirects=False,
     )
-    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
-    assert alt["logo"] == ""
+    example = {item["id"]: item for item in saved_stations(cfg)}["example"]
+    assert example["logo"] == ""
     assert not any((cfg / "logos").glob("*.png"))
 
 
@@ -421,34 +421,34 @@ def test_a_station_logo_must_be_an_image(console):
     login(client)
 
     client.post(
-        "/admin/stations/alt/logo",
+        "/admin/stations/example/logo",
         files={"logo": ("notes.txt", b"not an image", "text/plain")},
         data={"action": "upload"},
         follow_redirects=False,
     )
 
-    alt = {item["id"]: item for item in saved_stations(cfg)}["alt"]
-    assert alt.get("logo", "") == ""
+    example = {item["id"]: item for item in saved_stations(cfg)}["example"]
+    assert example.get("logo", "") == ""
 
 
 def test_the_station_form_exposes_identity_and_listen_links(console):
     client, _, _ = console
     login(client)
 
-    page = client.get("/admin/stations/alt").text
+    page = client.get("/admin/stations/example").text
 
     assert 'name="tagline"' in page
     assert 'name="tags"' in page
     assert 'name="language"' in page
     assert 'name="country"' in page
-    assert "/alt.pls" in page
+    assert "/example.pls" in page
     assert "All stations (M3U)" in page
 
 
 def test_the_station_page_has_open_graph_and_a_station_favicon(console):
     client, _, _ = console
-    page = client.get("/s/alt").text
+    page = client.get("/s/example").text
 
     assert 'property="og:title"' in page
     assert 'property="og:url"' in page
-    assert 'href="/logo/alt.png"' in page
+    assert 'href="/logo/example.png"' in page

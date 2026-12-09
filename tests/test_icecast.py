@@ -21,7 +21,7 @@ def test_a_bad_listener_count_does_not_drop_the_snapshot(monkeypatch):
         icecast.httpx, "get",
         lambda url, timeout=5.0: _Response({
             "icestats": {"source": [
-                {"listenurl": "http://mixer:8000/alt", "listeners": "not-a-number",
+                {"listenurl": "http://mixer:8000/example", "listeners": "not-a-number",
                  "title": "Artist - Song"},
                 {"listenurl": "http://mixer:8000/all", "listeners": "3"},
             ]}
@@ -30,8 +30,8 @@ def test_a_bad_listener_count_does_not_drop_the_snapshot(monkeypatch):
 
     states = icecast.refresh()
 
-    assert states["/alt"].listeners == 0
-    assert states["/alt"].title == "Artist - Song"
+    assert states["/example"].listeners == 0
+    assert states["/example"].title == "Artist - Song"
     assert states["/all"].listeners == 3
 
 

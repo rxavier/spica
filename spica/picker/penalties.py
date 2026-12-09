@@ -33,6 +33,11 @@ hard guards (the current track plus the last 40 picks, the current artist plus t
 11 picked artists, album adjacency) are unchanged.
 The year axis uses equal-population buckets of the station's own years, not
 calendar decades, so a small or narrow library still gets meaningful slices.
+
+The chain rule is not a station toggle: a candidate in the station's shortest
+duration decile pays a logit penalty when the track on air is in that tail. Two
+fragments do not chain, but a short-form station's ordinary two-minute songs are not
+fragments just because they are short.
 """
 
 from __future__ import annotations
@@ -72,6 +77,15 @@ BUCKETS = 10
 # pipeline.
 TRANSITION_WEIGHT = 8.0
 TRANSITION_DEADBAND = 0.15
+
+# The soft chain rule. "Short" is a station-relative tail, not a fixed number of
+# seconds: a short-form station's 130s songs are normal, a long-form station's 140s
+# interlude is not. A candidate in the station's bottom CHAIN_QUANTILE of durations
+# pays a penalty when the track on air is in the same tail. Eight is the transition
+# penalty's scale: enough to move a fragment off the top of a normal ranking without
+# swamping a candidate that is clearly better.
+CHAIN_QUANTILE = 0.10
+CHAIN_WEIGHT = 8.0
 
 
 def effective_year(row) -> int:
@@ -129,6 +143,44 @@ def era_buckets(rows, count: int = BUCKETS) -> EraBuckets:
         index = min(len(years) - 1, max(0, int(round(i * len(years) / count)) - 1))
         edges.append(years[index])
     return EraBuckets(tuple(sorted(set(edges))))
+
+
+@dataclass(frozen=True)
+class DurationCDF:
+    """The sorted durations of a station's eligible tracks."""
+
+    durations: tuple[int, ...] = ()
+
+    def percentile(self, duration) -> float:
+        """Where a duration sits in the station, ties counted at their midpoint.
+
+        A block of identical durations larger than the decile has its midpoint past
+        Q, so none of them is short: nothing is shorter than anything.
+        """
+        value = int(duration or 0)
+        if value <= 0 or not self.durations:
+            return 1.0
+        left = bisect.bisect_left(self.durations, value)
+        right = bisect.bisect_right(self.durations, value)
+        return (left + right) / (2 * len(self.durations))
+
+    def shortness(self, duration) -> float:
+        """How far into the station's shortest tail: 1 at the bottom, 0 at Q."""
+        rank = self.percentile(duration)
+        return max(0.0, (CHAIN_QUANTILE - rank) / CHAIN_QUANTILE)
+
+    def __bool__(self) -> bool:
+        return bool(self.durations)
+
+
+def duration_cdf(rows) -> DurationCDF:
+    """The station's own duration distribution; unknown durations are ignored."""
+    values = []
+    for row in rows:
+        value = int(row["duration"] or 0)
+        if value > 0:
+            values.append(value)
+    return DurationCDF(tuple(sorted(values)))
 
 
 def enabled(station) -> tuple[str, ...]:
@@ -205,6 +257,20 @@ def penalty_for_rows(rows, counts: dict[str, Counter], buckets: EraBuckets,
     return penalty
 
 
+def chain_penalty(rows, cdf: DurationCDF, last_duration, *,
+                  weight: float = CHAIN_WEIGHT) -> np.ndarray:
+    """One additive logit penalty per row for a short track after a short one."""
+    penalty = np.zeros(len(rows), dtype=np.float64)
+    if not cdf:
+        return penalty
+    previous = cdf.shortness(last_duration)
+    if previous <= 0.0:
+        return penalty
+    for i, row in enumerate(rows):
+        penalty[i] = weight * previous * cdf.shortness(row["duration"])
+    return penalty
+
+
 def transition_penalty(rows, tag_map, recent_ids, *, weight: float = TRANSITION_WEIGHT,
                        deadband: float = TRANSITION_DEADBAND) -> np.ndarray:
     """One additive logit penalty per row for a jump from the last aired track."""
@@ -230,6 +296,8 @@ def transition_penalty(rows, tag_map, recent_ids, *, weight: float = TRANSITION_
     return penalty
 
 
-__all__ = ["CAP", "RAMP", "REPEAT_WINDOW", "RECENCY_HALF_LIFE", "EraBuckets",
-           "effective_artist", "axis_penalty", "effective_year", "era_buckets",
-           "enabled", "recent_counts", "penalty_for_rows", "transition_penalty"]
+__all__ = ["CAP", "CHAIN_QUANTILE", "CHAIN_WEIGHT", "DurationCDF", "RAMP",
+           "REPEAT_WINDOW", "RECENCY_HALF_LIFE", "EraBuckets", "chain_penalty",
+           "duration_cdf", "effective_artist", "axis_penalty", "effective_year",
+           "era_buckets", "enabled", "recent_counts", "penalty_for_rows",
+           "transition_penalty"]

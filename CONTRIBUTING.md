@@ -30,8 +30,8 @@ Add artist shortlists to stations
 ```
 
 The body says *why*, and quotes numbers when there are numbers to quote ("prog 2,210,
-prog + Bloc Party 2,248"). Documentation is part of the change: if behaviour moves,
-the README moves in the same PR.
+prog + guest 2,248"). Documentation is part of the change: if behaviour moves, the
+README moves in the same PR.
 
 ## Tests
 

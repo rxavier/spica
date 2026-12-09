@@ -19,7 +19,7 @@ PASSWORD = "let-me-in"
 
 STATIONS = {
     "stations": [
-        {"id": "alt", "name": "Alternative", "include_genres": ["Rock"]},
+        {"id": "example", "name": "Example", "include_genres": ["Rock"]},
     ]
 }
 
@@ -27,7 +27,7 @@ STATIONS = {
 @pytest.fixture
 def console(monkeypatch, tmp_path):
     cfg, state = configure_console(
-        monkeypatch, tmp_path, STATIONS, pool_counts={"alt": 2}, password=PASSWORD
+        monkeypatch, tmp_path, STATIONS, pool_counts={"example": 2}, password=PASSWORD
     )
     seed(store.conn())
     client = TestClient(application.app)
