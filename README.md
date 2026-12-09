@@ -231,9 +231,9 @@ at its native 48 kHz.
 | FLAC | `/<station>.flac` | ~12% of a core, ~700 kbit/s per listener |
 
 ```text
-https://host/listen/alt              the default stream, opened on demand
-https://host/listen/alt/opus         a specific one, by codec
-https://host/listen/alt/flac
+https://host/listen/example           the default stream, opened on demand
+https://host/listen/example/opus      a specific one, by codec
+https://host/listen/example/flac
 ```
 
 The `/listen/` URLs are the ones to hand out: they open the mount if it is closed and
@@ -312,12 +312,12 @@ shows both percentages and has the **Analyze** button; `POST /jobs` with
 **Before trusting the picker**, simulate it against the analysed store:
 
 ```sh
-python -m tools.simulate --station alt --steps 200
-python -m tools.simulate --station alt --steps 200 --mode argmax
-python -m tools.simulate --station alt --steps 200 --k 8 --temperature 0.5
-python -m tools.simulate --station alt --steps 200 --penalize-artist
-python -m tools.simulate --station alt --steps 200 --penalize-genre --penalize-year
-python -m tools.simulate --station alt --steps 200 --dwell
+python -m tools.simulate --station example --steps 200
+python -m tools.simulate --station example --steps 200 --mode argmax
+python -m tools.simulate --station example --steps 200 --k 8 --temperature 0.5
+python -m tools.simulate --station example --steps 200 --penalize-artist
+python -m tools.simulate --station example --steps 200 --penalize-genre --penalize-year
+python -m tools.simulate --station example --steps 200 --dwell
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports

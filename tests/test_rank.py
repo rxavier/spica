@@ -297,10 +297,10 @@ def test_recent_counts_keys_the_album_artist_through_the_index(lib):
     # notices, while every pure `effective_artist` test keeps passing.
     with lib.conn:
         lib.conn.execute(
-            "UPDATE tracks SET artist = 'Bajofondo feat. Elvis Costello',"
-            " album_artist = 'Bajofondo' WHERE id = 't00'")
+            "UPDATE tracks SET artist = 'Northwind feat. June Vale',"
+            " album_artist = 'Northwind' WHERE id = 't00'")
     counts = penalties.recent_counts(lib, ["t00"], penalties.EraBuckets())
-    assert dict(counts["artist"]) == {navidrome.name_key("Bajofondo"): 1}
+    assert dict(counts["artist"]) == {navidrome.name_key("Northwind"): 1}
 
 
 def test_recent_counts_weight_newer_picks_more_heavily(lib):

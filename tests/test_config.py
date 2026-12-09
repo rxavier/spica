@@ -34,26 +34,26 @@ def test_a_station_inherits_the_new_picker_defaults(tmp_path):
 def test_station_identity_is_optional_and_normalised(tmp_path):
     path = tmp_path / "stations.json"
     path.write_text(
-        '{"stations": [{"id": "alt", "name": "Alt",'
-        ' "tagline": "  Leftfield guitar music  ",'
+        '{"stations": [{"id": "example", "name": "Example",'
+        ' "tagline": "  Example radio  ",'
         ' "tags": " Indie, indie, post punk ",'
-        ' "language": " en ", "country": "uy", "logo": "logos/abc.png"}]}',
+        ' "language": " en ", "country": "gb", "logo": "logos/abc.png"}]}',
         encoding="utf-8",
     )
     station = config.load_stations(path)[0]
 
-    assert station.tagline == "Leftfield guitar music"
+    assert station.tagline == "Example radio"
     assert station.tags == ("Indie", "post punk")
     assert station.advertised_genres == ("Indie", "post punk")
     assert station.language == "en"
-    assert station.country == "UY"
+    assert station.country == "GB"
     assert station.logo == "logos/abc.png"
 
 
 def test_the_include_genre_rule_is_not_advertised(tmp_path):
     path = tmp_path / "stations.json"
     path.write_text(
-        '{"stations": [{"id": "alt", "name": "Alt",'
+        '{"stations": [{"id": "example", "name": "Example",'
         ' "include_genres": ["Jazz", "Soul"]}]}',
         encoding="utf-8",
     )

@@ -18,6 +18,6 @@ def test_name_key_is_identity_not_title_mangling():
 
 
 def test_title_keys_keep_the_punctuation_out():
-    assert names.norm("Jane’s Addiction") == "janesaddiction"
+    assert names.norm("Dara’s Echo") == "darasecho"
     assert names.norm_loose("Fikołek") == "fikolek"
     assert names.wildcard_match("Fiko*ek", "Fikołek")

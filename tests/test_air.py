@@ -21,7 +21,7 @@ def make_pick(track_id: str = "t1") -> Pick:
 
 @pytest.fixture
 def station():
-    return config.Station(id="alt", name="Alternative")
+    return config.Station(id="example", name="Example")
 
 
 @pytest.fixture

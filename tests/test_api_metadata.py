@@ -16,12 +16,12 @@ from tests.factories import TRACK_COLUMNS, configure_console, insert_tracks
 STATIONS = {
     "stations": [
         {
-            "id": "alt",
-            "name": "Alternative",
-            "tagline": "Leftfield guitar music",
+            "id": "example",
+            "name": "Example",
+            "tagline": "Example radio",
             "tags": ["indie", "post-punk"],
             "language": "en",
-            "country": "UY",
+            "country": "GB",
         }
     ]
 }
@@ -46,12 +46,12 @@ def api(monkeypatch, tmp_path):
     # unlike the 20-second ledger tick. The history is relative to now so the test
     # does not depend on the wall clock.
     fired = time.time() - 120
-    now_file = state / "now" / "alt.txt"
+    now_file = state / "now" / "example.txt"
     now_file.parent.mkdir(parents=True, exist_ok=True)
     now_file.write_text("B - Two\n", encoding="utf-8")
     os.utime(now_file, (fired, fired))
 
-    history = state / "history" / "alt.jsonl"
+    history = state / "history" / "example.jsonl"
     history.parent.mkdir(parents=True, exist_ok=True)
     history.write_text(
         "".join(
@@ -72,18 +72,18 @@ def api(monkeypatch, tmp_path):
 
 
 def test_status_carries_identity_timing_and_history(api):
-    station = api.get("/status").json()["stations"]["alt"]
+    station = api.get("/status").json()["stations"]["example"]
 
-    assert station["description"] == "Leftfield guitar music"
+    assert station["description"] == "Example radio"
     assert station["genres"] == ["indie", "post-punk"]
     assert station["language"] == "en"
-    assert station["country"] == "UY"
+    assert station["country"] == "GB"
     assert station["artist"] == "B"
     assert station["title"] == "Two"
     assert station["duration"] == 240
     assert abs(station["elapsed"] - 120) <= 2
     assert abs(ledger.parse_stamp(station["started_at"]) - (time.time() - 120)) <= 3
-    assert station["streams"][0]["url"] == "https://radio.example/listen/alt"
+    assert station["streams"][0]["url"] == "https://radio.example/listen/example"
     assert station["next"]["title"] == "Three"
     assert station["history"][0]["title"] == "Two"
     # The current row is corrected to the mixer start, not the late ledger stamp.
@@ -92,9 +92,9 @@ def test_status_carries_identity_timing_and_history(api):
 
 
 def test_timing_falls_back_to_the_ledger_without_a_now_file(api):
-    (config.STATE_DIR / "now" / "alt.txt").unlink()
+    (config.STATE_DIR / "now" / "example.txt").unlink()
 
-    station = api.get("/status").json()["stations"]["alt"]
+    station = api.get("/status").json()["stations"]["example"]
 
     # Without the now file the ledger is the only witness, and it is 20 s late.
     assert abs(station["elapsed"] - 100) <= 2
@@ -102,14 +102,14 @@ def test_timing_falls_back_to_the_ledger_without_a_now_file(api):
 
 
 def test_the_compat_route_has_the_fields_azuracast_clients_read(api):
-    body = api.get("/api/nowplaying/alt").json()
+    body = api.get("/api/nowplaying/example").json()
 
-    assert body["station"]["listen_url"] == "https://radio.example/listen/alt"
-    assert body["station"]["playlist_pls_url"] == "https://radio.example/alt.pls"
-    assert body["station"]["playlist_m3u_url"] == "https://radio.example/alt.m3u"
+    assert body["station"]["listen_url"] == "https://radio.example/listen/example"
+    assert body["station"]["playlist_pls_url"] == "https://radio.example/example.pls"
+    assert body["station"]["playlist_m3u_url"] == "https://radio.example/example.m3u"
     assert body["station"]["is_public"] is True
-    assert body["station"]["mounts"][0]["url"] == "https://radio.example/listen/alt"
-    assert body["station"]["mounts"][0]["path"] == "/alt.mp3"
+    assert body["station"]["mounts"][0]["url"] == "https://radio.example/listen/example"
+    assert body["station"]["mounts"][0]["path"] == "/example.mp3"
     assert body["station"]["mounts"][0]["listeners"] == 0
     assert body["live"]["art"] is None
     assert body["now_playing"]["song"]["title"] == "Two"
@@ -133,4 +133,4 @@ def test_the_compat_collection_returns_one_entry_per_station(api):
     body = api.get("/api/nowplaying").json()
 
     assert isinstance(body, list)
-    assert [entry["station"]["id"] for entry in body] == ["alt"]
+    assert [entry["station"]["id"] for entry in body] == ["example"]

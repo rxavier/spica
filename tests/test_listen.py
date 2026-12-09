@@ -21,12 +21,12 @@ from tests.factories import configure_console
 STATIONS = {
     "stations": [
         {
-            "id": "alt",
-            "name": "Alternative",
-            "tagline": "Leftfield guitar music",
+            "id": "example",
+            "name": "Example",
+            "tagline": "Example radio",
             "tags": ["indie", "alternative"],
             "language": "en",
-            "country": "UY",
+            "country": "GB",
         }
     ]
 }
@@ -72,7 +72,7 @@ def relay(monkeypatch, tmp_path):
     monkeypatch.setattr(mixer, "start", lambda st, codec: None)
     monkeypatch.setattr(
         icecast, "refresh",
-        lambda: {"/alt.mp3": icecast.MountState("/alt.mp3", 0, "")},
+        lambda: {"/example.mp3": icecast.MountState("/example.mp3", 0, "")},
     )
     monkeypatch.setattr(presence, "relay_open", lambda *a, **k: "token")
     monkeypatch.setattr(presence, "relay_tick", lambda *a, **k: None)
@@ -88,24 +88,24 @@ def test_the_relay_asks_icecast_for_metadata_and_returns_it(relay):
         headers={
             "icy-metaint": "16000",
             "icy-br": "192",
-            "icy-description": "Leftfield guitar music",
+            "icy-description": "Example radio",
             "icy-genre": "indie, alternative",
-            "icy-url": "https://radio.example/s/alt",
+            "icy-url": "https://radio.example/s/example",
             "ice-audio-info": "channels=2;samplerate=48000;bitrate=192",
         },
         chunks=[b"abc", b"def"],
     )
 
-    response = relay.get("/listen/alt", headers={"Icy-MetaData": "1"})
+    response = relay.get("/listen/example", headers={"Icy-MetaData": "1"})
 
     assert response.status_code == 200
     assert response.content == b"abcdef"
     assert FakeClient.request["headers"] == {"Icy-MetaData": "1"}
     assert response.headers["icy-metaint"] == "16000"
     assert response.headers["icy-br"] == "192"
-    assert response.headers["icy-description"] == "Leftfield guitar music"
+    assert response.headers["icy-description"] == "Example radio"
     assert response.headers["icy-genre"] == "indie, alternative"
-    assert response.headers["icy-url"] == "https://radio.example/s/alt"
+    assert response.headers["icy-url"] == "https://radio.example/s/example"
     assert response.headers["ice-audio-info"].startswith("channels=2")
     assert response.headers["access-control-allow-origin"] == "*"
 
@@ -115,7 +115,7 @@ def test_the_relay_does_not_ask_for_metadata_the_client_did_not_want(relay):
         headers={"ice-audio-info": "channels=2;bitrate=192"}, chunks=[b"audio"]
     )
 
-    response = relay.get("/listen/alt")
+    response = relay.get("/listen/example")
 
     assert FakeClient.request["headers"] == {}
     assert "icy-metaint" not in response.headers
@@ -124,7 +124,7 @@ def test_the_relay_does_not_ask_for_metadata_the_client_did_not_want(relay):
 
 
 def test_the_relay_preflight_allows_icy_headers(relay):
-    response = relay.options("/listen/alt")
+    response = relay.options("/listen/example")
 
     assert response.status_code == 204
     assert response.headers["access-control-allow-origin"] == "*"
@@ -134,7 +134,7 @@ def test_the_relay_preflight_allows_icy_headers(relay):
 def test_a_client_that_asks_for_zero_metadata_is_left_alone(relay):
     FakeClient.upstream = FakeUpstream(chunks=[b"audio"])
 
-    relay.get("/listen/alt", headers={"Icy-MetaData": "0"})
+    relay.get("/listen/example", headers={"Icy-MetaData": "0"})
 
     assert FakeClient.request["headers"] == {}
 

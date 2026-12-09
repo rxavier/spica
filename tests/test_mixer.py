@@ -15,9 +15,9 @@ def test_now_tail_returns_a_whole_line(tmp_path):
 
 
 def test_pending_uris_unwraps_the_escaping_around_the_gain_annotation(monkeypatch):
-    station = type("S", (), {"id": "alt"})()
+    station = type("S", (), {"id": "example"})()
     replies = {
-        "q_alt.queue": "28",
+        "q_example.queue": "28",
         "request.metadata 28": (
             'status="ready"\n'
             'initial_uri="annotate:liq_amplify=\\"-10.9 dB\\":http://host/rest/stream?id=abc123"\n'
