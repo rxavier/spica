@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .. import navidrome
 
@@ -16,12 +16,21 @@ class Pick:
     strategy: str = ""
     coverage: float | None = None
     score: float | None = None
+    # The chosen track's score after the soft penalties, and what each axis cost.
+    post: float | None = None
     # The best raw score before repeat penalties, to see what they cost.
     ceiling: float | None = None
+    # The effective year the model saw: MusicBrainz first, then the album.
+    year: int | None = None
+    # Per-axis logit cost on the chosen track, e.g. {"year": 2.6, "artist": 0.0}.
+    penalty_detail: dict[str, float] = field(default_factory=dict)
+    # The year-escape guard fired for this pick. A hard guard, not a penalty.
+    year_escape: bool = False
     candidates: int = 0
     # The repeat-penalty toggles that were on, e.g. ("genre", "artist").
     penalties: tuple[str, ...] = ()
-    # The ranked candidates behind the choice: {"id", "artist", "title", "score"}.
+    # The ranked candidates behind the choice: {"id", "artist", "title", "year",
+    # "raw", "score"}.
     top: tuple[dict[str, object], ...] = ()
 
     def detail(self) -> dict:
@@ -29,7 +38,11 @@ class Pick:
             "strategy": self.strategy,
             "coverage": self.coverage,
             "score": self.score,
+            "post": self.post,
             "ceiling": self.ceiling,
+            "year": self.year,
+            "penalty_detail": self.penalty_detail or None,
+            "year_escape": self.year_escape or None,
             "candidates": self.candidates,
             "penalties": list(self.penalties),
             "top": list(self.top),

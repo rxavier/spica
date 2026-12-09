@@ -303,6 +303,7 @@ def now_playing(st, states: dict | None = None) -> dict:
         "artist": artist,
         "song": song,
         "album": album,
+        "year": (found["year"] if found and "year" in found.keys() else "") or "",
         "queued": (
             f"{queued['artist']} — {queued['title']}" if queued else queue.queued(st)
         ),

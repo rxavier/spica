@@ -19,7 +19,7 @@ import numpy as np
 from .. import config, navidrome
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
-from . import memory, penalties, year_dwell
+from . import memory, penalties, year_escape
 from .schemas import Pick
 
 CONTEXT = 6
@@ -149,12 +149,12 @@ def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
 
 def pick_next(lib, station: config.Station, *,
               rng: random.Random | None = None,
-              history=None, queued=None, dwell: bool | None = None,
+              history=None, queued=None, escape: bool | None = None,
               chain: bool = True) -> Pick | None:
     """One track for the station, or None when the library has nothing playable.
 
     ``history`` and ``queued`` override the live ledger for a simulation; normal
-    calls leave them None and read the station's own state. ``dwell`` defaults to
+    calls leave them None and read the station's own state. ``escape`` defaults to
     on for live calls and off for simulations; pass True to exercise the year
     guard against a synthetic history. ``chain`` turns the soft chain rule off for
     an A/B simulation.
@@ -175,8 +175,10 @@ def pick_next(lib, station: config.Station, *,
         if kept:
             rows = kept
 
-    if (dwell is None and history is None) or dwell:
-        rows = year_dwell.apply(lib, station, rows, recent)
+    escape_fired = False
+    if (escape is None and history is None) or escape:
+        rows = year_escape.apply(lib, station, rows, recent)
+        escape_fired = year_escape.fired(station.id)
 
     labels = axes + (("transition",) if station.penalize_transition else ())
 
@@ -199,8 +201,9 @@ def pick_next(lib, station: config.Station, *,
         else:
             strategy, reason = "random-partial", "Random"
         return Pick(track=lib.full(row), reason=reason, strategy=strategy,
-                    coverage=round(coverage, 3), candidates=len(rows),
-                    penalties=labels)
+                    coverage=round(coverage, 3),
+                    year=penalties.effective_year(row), year_escape=escape_fired,
+                    candidates=len(rows), penalties=labels)
 
     matrix = embeddings.vectors[[embeddings.rows[row["id"]] for row in analysed]]
     raw = ranker.score(np.stack(context), matrix, chunk=config.RANKER_CHUNK)
@@ -208,16 +211,20 @@ def pick_next(lib, station: config.Station, *,
         row = rng.choice(analysed)
         return Pick(track=lib.full(row), reason="Random",
                     strategy="random", coverage=round(coverage, 3),
+                    year=penalties.effective_year(row), year_escape=escape_fired,
                     candidates=len(rows), penalties=labels)
 
     ceiling = float(np.max(raw))
     scores = raw.copy()
     pick_ids = [str(entry.get("id") or "") for entry in recent.picks]
+    counts = None
+    buckets = None
     if axes:
         buckets = lib.caches.era_buckets(station)
         counts = penalties.recent_counts(
             lib, pick_ids[-penalties.REPEAT_WINDOW:], buckets)
         scores = scores - penalties.penalty_for_rows(analysed, counts, buckets, axes)
+    current_ids = []
     if station.penalize_transition and tag_map:
         # The jump is measured from what is on air, not from the last pick: someone
         # may have joined mid-song and the rotation may be what they hear.
@@ -243,7 +250,30 @@ def pick_next(lib, station: config.Station, *,
     index = _draw(scores, pool, station, rng)
     row = analysed[index]
     if chain_active:
-        labels = labels + ("chain",)
+        labels = labels + ("fragment chain",)
+
+    penalty_detail: dict[str, float] = {}
+    if counts is not None and buckets is not None:
+        if "genre" in axes:
+            genre = str(row["genre"] or "")
+            penalty_detail["genre"] = round(
+                penalties.axis_penalty("genre", counts["genre"].get(genre, 0))
+                if genre else 0.0, 3)
+        if "year" in axes:
+            era = buckets.of(penalties.effective_year(row))
+            penalty_detail["year"] = round(
+                penalties.axis_penalty("year", counts["year"].get(era, 0))
+                if era is not None else 0.0, 3)
+        if "artist" in axes:
+            artist = penalties.effective_artist(row)
+            penalty_detail["artist"] = round(
+                penalties.axis_penalty("artist", counts["artist"].get(artist, 0))
+                if artist else 0.0, 3)
+    if station.penalize_transition and tag_map:
+        penalty_detail["transition"] = round(
+            float(penalties.transition_penalty([row], tag_map, current_ids)[0]), 3)
+    if chain_active:
+        penalty_detail["fragment chain"] = round(float(chain_scores[index]), 3)
 
     if station.pick_mode == "argmax":
         shown = _diverse(scores, analysed, min(8, len(scores)))
@@ -253,17 +283,23 @@ def pick_next(lib, station: config.Station, *,
         "id": analysed[i]["id"],
         "artist": analysed[i]["artist"] or "",
         "title": analysed[i]["title"] or "",
+        "year": penalties.effective_year(analysed[i]),
+        "raw": round(float(raw[i]), 3),
         "score": round(float(scores[i]), 3),
     } for i in shown]
     if all(entry["id"] != row["id"] for entry in top):
         # A pool wider than the log window can still draw the long shot; show it.
         entry = {"id": row["id"], "artist": row["artist"] or "",
                  "title": row["title"] or "",
+                 "year": penalties.effective_year(row),
+                 "raw": round(float(raw[index]), 3),
                  "score": round(float(scores[index]), 3)}
         top[-1:] = [entry]
     return Pick(track=lib.full(row), reason="Ranker",
                 strategy=station.pick_mode, coverage=round(coverage, 3),
-                score=round(float(raw[index]), 3), ceiling=round(ceiling, 3),
+                score=round(float(raw[index]), 3), post=round(float(scores[index]), 3),
+                ceiling=round(ceiling, 3), year=penalties.effective_year(row),
+                penalty_detail=penalty_detail, year_escape=escape_fired,
                 candidates=len(rows), penalties=labels, top=tuple(top))
 
 

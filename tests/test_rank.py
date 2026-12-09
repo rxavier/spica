@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from spica import config, features, mixer, navidrome, tags as tag_store
-from spica.picker import memory, penalties, rank, year_dwell
+from spica.picker import memory, penalties, rank, year_escape
 from spica.picker.library import Library
 from tests.factories import insert_track
 
@@ -329,7 +329,7 @@ def test_recent_counts_weight_newer_picks_more_heavily(lib):
     assert sum(counts["year"].values()) == pytest.approx(40.0)
 
 
-def test_year_dwell_moves_the_pick_out_of_a_tight_era(lib, station, monkeypatch):
+def test_year_escape_moves_the_pick_out_of_a_tight_era(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     ids = [f"t{i:02d}" for i in range(45)]
     with lib.conn:
@@ -342,26 +342,30 @@ def test_year_dwell_moves_the_pick_out_of_a_tight_era(lib, station, monkeypatch)
     lib.caches.embeddings = lambda: _embeddings(ids)
     lib.caches.ranker = lambda: FakeRanker()
     station = config.Station(id=station.id, name=station.name, pick_mode="argmax")
-    year_dwell.reset(station.id)
+    year_escape.reset(station.id)
     pick = rank.pick_next(
         lib, station,
         history=[{"id": f"t{i:02d}"} for i in range(8)],
-        queued=[], dwell=True, rng=random.Random(0),
+        queued=[], escape=True, rng=random.Random(0),
     )
     assert pick.track.year == 2020, pick.track.year
+    assert pick.year == 2020
+    assert pick.year_escape is True
+    assert pick.post is not None
+    assert "year" in pick.penalty_detail and "artist" in pick.penalty_detail
 
 
-def test_live_calls_apply_the_year_dwell_guard(lib, station, monkeypatch):
+def test_live_calls_apply_the_year_escape_guard(lib, station, monkeypatch):
     called = {}
     def fake_apply(lib_, station_, rows, recent, **kwargs):
         called["yes"] = True
         return rows
-    monkeypatch.setattr(year_dwell, "apply", fake_apply)
+    monkeypatch.setattr(year_escape, "apply", fake_apply)
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     _ten(lib)
     pick = rank.pick_next(lib, station, rng=random.Random(0))
     assert pick is not None
-    assert called.get("yes"), "live pick_next must pass through the dwell guard"
+    assert called.get("yes"), "live pick_next must pass through the year-escape guard"
 
 
 def _tags(energy=0.5, valence=0.5, instrumental=0.0):
@@ -537,7 +541,10 @@ def test_the_chain_penalty_moves_the_pick_off_a_fragment(lib, station, monkeypat
     # t44 has the highest raw score and is short, but t39 on air is short too:
     # the long alternative wins.
     assert pick.track.id == "t43", pick.track.id
-    assert pick.penalties[-1] == "chain", "the pick says the chain rule fired"
+    assert pick.penalties[-1] == "fragment chain", "the pick says the chain rule fired"
+    assert pick.year == 2000
+    assert pick.post is not None
+    assert pick.penalty_detail["fragment chain"] == 0.0
 
     raw = rank.pick_next(lib, station,
                          history=[{"id": tid} for tid in ids[:40]],
@@ -561,4 +568,5 @@ def test_a_fragment_after_a_long_track_is_still_allowed(lib, station, monkeypatc
                           queued=[], rng=random.Random(0))
 
     assert pick.track.id == "t44", pick.track.id
-    assert "chain" not in pick.penalties
+    assert "fragment chain" not in pick.penalties
+    assert "fragment chain" not in pick.penalty_detail

@@ -36,8 +36,8 @@ sits at roughly 190 MB and a few percent of one core.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
   On top of that, every pick removes what is on air (pick or rotation), everything
   queued, the last 40 picked tracks, the current artist plus the last 11 picked artists,
-  and the album on air. A year-dwell guard also forces an exit after a tight era run:
-  it is hard, not a station toggle.
+  and the album on air. A year-escape guard also forces an exit after a tight run of
+  years: it is hard, not a station toggle.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
@@ -118,7 +118,7 @@ whole pool.
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
 
-A soft chain penalty is always on: a candidate in the station's shortest 10% of
+A soft fragment chain penalty is always on: a candidate in the station's shortest 10% of
 durations pays a logit penalty when the track on air is in that same tail. Because the
 tail is the station's own, a short-form station's two-minute songs are not fragments
 while a long-form station's two-minute interlude is. The shortest tenth is always the
@@ -187,18 +187,20 @@ penalties on upgrade; a station that sets either key explicitly keeps its value.
 score against the best raw score so the cost is measurable before a station changes
 one.
 
-### Year dwell
+### Year escape
 
 The repeat penalties are local: the cheapest move is usually the adjacent bucket, so a
-soft year penalty alone can move the circle instead of breaking it. The year-dwell guard
-is the non-local backstop. When the last eight picks contain at least six known years and
-span at most six years, the next two picks must be more than ten years from their median.
-If that leaves fewer than 40 candidates the radius shrinks through 8, 6, 4 and 2 years;
-if even the smallest radius is too tight the guard falls back to the normal set rather
-than risking silence. Unknown-year tracks do not count as an escape while any known-year
-outsider fits; they are admitted only by the last-resort pass. A seven-pick cooldown
-follows an escape, and the state resets on picker restart. This guard is always on; the
-soft year penalty remains an optional nudge.
+soft year penalty alone can move the circle instead of breaking it. The year-escape guard
+is the non-local backstop. The trigger is progressive over the most recent suffix: three
+picks in the same year, four within three years, five within four, and six within five.
+The first matching suffix wins; the next two picks must be more than ten years from its
+median. The three- and four-pick windows need every year; the five- and six-pick windows
+need at least four known years. If that leaves fewer than 40 candidates the radius shrinks
+through 8, 6, 4 and 2 years; if even the smallest radius is too tight the guard falls
+back to the normal set rather than risking silence. Unknown-year tracks do not count as
+an escape while any known-year outsider fits; they are admitted only by the last-resort
+pass. A seven-pick cooldown follows an escape, and the state resets on picker restart.
+This guard is always on; the soft year penalty remains an optional nudge.
 
 ### Vibe filters
 
@@ -317,13 +319,13 @@ python -m tools.simulate --station example --steps 200 --mode argmax
 python -m tools.simulate --station example --steps 200 --k 8 --temperature 0.5
 python -m tools.simulate --station example --steps 200 --penalize-artist
 python -m tools.simulate --station example --steps 200 --penalize-genre --penalize-year
-python -m tools.simulate --station example --steps 200 --dwell
+python -m tools.simulate --station example --steps 200 --year-escape
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports
 artist and track gaps, label entropy against the station's own, and the embedding
-cosine to the first pick over time. The hard year-dwell guard is live in production;
-`--dwell` turns it on for the simulator too. It is the test for "does the station circle back to
+cosine to the first pick over time. The hard year-escape guard is live in production;
+`--year-escape` turns it on for the simulator too. It is the test for "does the station circle back to
 the same sound?" — the artist guard prevents the same artist, not the same style.
 
 **arm64.** AcousticBrainz published no arm64 extractor, so analysis stays x86_64/i686.
@@ -373,7 +375,8 @@ each published stream. `/admin` is the console:
 - **Library** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
 - **Queue** — what is on air, what's next, and the last picks with their strategy,
-  coverage, score and candidate count.
+  raw and post-penalty scores, per-axis penalty costs, a year-escape flag, candidate
+  years and the ranked alternatives.
 - **Genres** — merge, add, assign and veto labels.
 
 There is no DJ mode, no persona prompt, no listener request form and no LLM endpoint to

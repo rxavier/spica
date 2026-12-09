@@ -18,15 +18,15 @@ model-facing concept any more.
 | ranker | `spica/ranker.py` | The published `rxavier/spica-ranker`, in numpy. |
 | rotation / pool | `spica/pool.py` | The shuffled fallback playlist, with artist and album spacing. |
 | standby | fallback rotation | Airings from the pool when no pick is queued: cold start, ranker failure, a restart. |
-| pick | `spica/picker/schemas.py` | One chosen track and the strategy that chose it. |
+| pick | `spica/picker/schemas.py` | One chosen track with its raw and post-penalty scores, the per-axis penalty costs, a year-escape flag and the ranked alternatives. |
 | shelf (genres) | rollup | The operator's grouping of fine genre labels for station selection. |
 | popularity | `spica/popularity.py`, `track_popularity` | ListenBrainz listen counts, ranked as a percentile inside the artist; a station's min/max band reads it. |
 | era bucket | `picker/penalties.py` | An equal-population decile of the station's known years, not a calendar decade. |
 | repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a recency-weighted genre, year bucket or artist count in the last 40 picks, on one ramp and one cap. The newest pick weighs 1 and a pick `age` back weighs `0.5 ** (age/12)`, normalised to 40. The first repeat is never free; the artist axis tops out near 4 logits because the guard caps an artist at four airings. |
-| year dwell | `picker/year_dwell.py` | Hard guard: a tight eight-pick era run forces the next two picks outside a median-centred year band, with radius shrink, a seven-pick cooldown and a state reset on restart. Unknown-year tracks are not an escape unless no known-year outsider fits. |
+| year escape | `picker/year_escape.py` | Hard guard with a progressive trigger: 3 picks in the same year, 4 within 3 years, 5 within 4, 6 within 5. The first matching recent suffix forces the next two picks outside a median-centred year band, with radius shrink, a seven-pick cooldown and a state reset on restart. Unknown-year tracks are not an escape unless no known-year outsider fits. |
 | year unit | `spica/years.py` | One release (or lone recording) looked up once; `year_lookups` remembers hits and misses. |
 | year wait | `spica/years.py` | Analysis holds back only the tracks whose year unit is still pending; there is no global coverage gate. |
 | tag | `spica/tags.py`, `track_tags` | Spotify-style valence/energy/danceability/instrumentalness/etc. predicted from the low-level vector. |
 | instrumental filter | `Station.exclude_instrumental` | Hard drop of tracks with tagger instrumentalness ≥ 0.8. |
 | transition penalty | `Station.penalize_transition` | Soft score penalty on candidates whose energy/valence is far from the last aired track. |
-| chain penalty | `picker/penalties.py`, `DurationCDF` | Soft logit penalty on a candidate in the station's shortest 10% of durations when the track on air is in the same tail. |
+| fragment chain penalty | `picker/penalties.py`, `DurationCDF` | Soft logit penalty on a candidate in the station's shortest 10% of durations when the track on air is in the same tail. |

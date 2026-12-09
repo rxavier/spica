@@ -140,8 +140,19 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
             entry["coverage"] = detail["coverage"]
         if detail.get("score") is not None:
             entry["score"] = detail["score"]
+        if detail.get("post") is not None:
+            entry["post"] = detail["post"]
         if detail.get("ceiling") is not None:
             entry["ceiling"] = detail["ceiling"]
+        if detail.get("year") is not None:
+            entry["year"] = detail["year"]
+        if detail.get("penalty_detail"):
+            entry["penalty_detail"] = {
+                str(name): round(float(value), 3)
+                for name, value in detail["penalty_detail"].items()
+            }
+        if detail.get("year_escape"):
+            entry["year_escape"] = True
         if detail.get("candidates") is not None:
             entry["candidates"] = detail["candidates"]
         if detail.get("penalties"):
