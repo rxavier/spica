@@ -118,6 +118,13 @@ whole pool.
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
 
+A soft chain penalty is always on: a candidate in the station's shortest 10% of
+durations pays a logit penalty when the track on air is in that same tail. Because the
+tail is the station's own, a short-form station's two-minute songs are not fragments
+while a long-form station's two-minute interlude is. The shortest tenth is always the
+tail, whatever the absolute lengths: in a narrow library the very shortest tracks still
+pay, but at half weight rather than a ban. Nothing is removed; the ranker still decides.
+
 A station also carries the identity a player or a directory can show: `tagline`
 (shown as the description in the console), `tags`, `language`, `country` and a `logo`. All are optional and edited in the console.
 The tagline and tags are sent to Icecast at connect time (`icy-description` and

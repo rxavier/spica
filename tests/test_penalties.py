@@ -176,3 +176,58 @@ def test_transition_penalty_measures_the_last_tagged_track():
 
     assert penalty[0] == 0.0, "inside the deadband"
     assert penalty[1] == pytest.approx(8.0 * (0.4 - 0.15))
+
+
+def _durations(values):
+    return [{"duration": value} for value in values]
+
+
+def test_the_short_tail_is_the_station_own_bottom_decile():
+    # Same 130s track: ordinary pacing for a short-form library, the short tail
+    # of a long-form one.
+    short_form = penalties.duration_cdf(
+        _durations([90, 100, 110, 120, 130, 140, 150, 160, 170, 180]))
+    long_form = penalties.duration_cdf(
+        _durations([140, 180, 220, 260, 300, 340, 380, 420, 460, 500]))
+
+    assert short_form.shortness(130) == 0.0
+    assert long_form.shortness(140) > 0.0
+
+
+def test_an_unknown_duration_is_never_short():
+    cdf = penalties.duration_cdf(_durations([100, 200, 300]))
+    assert cdf.shortness(0) == 0.0
+    assert cdf.shortness(None) == 0.0
+
+
+def test_the_chain_penalty_needs_a_short_track_on_both_sides():
+    cdf = penalties.duration_cdf(_durations([100] + [300] * 99))
+    short = _durations([100])
+    long = _durations([300])
+
+    assert penalties.chain_penalty(short, cdf, 300)[0] == 0.0
+    assert penalties.chain_penalty(long, cdf, 300)[0] == 0.0
+    assert penalties.chain_penalty(long, cdf, 100)[0] == 0.0
+    assert penalties.chain_penalty(short, cdf, 100)[0] > 0.0
+
+
+def test_the_chain_penalty_scales_with_weight():
+    cdf = penalties.duration_cdf(_durations([100] + [300] * 99))
+    short = _durations([100])
+    heavy = penalties.chain_penalty(short, cdf, 100, weight=8.0)[0]
+    light = penalties.chain_penalty(short, cdf, 100, weight=4.0)[0]
+    assert heavy == pytest.approx(light * 2)
+
+
+def test_a_narrow_library_still_has_a_short_tail():
+    # 100-145s is all "short" in absolute terms, but the tail is still the tail.
+    cdf = penalties.duration_cdf(
+        _durations([100, 105, 110, 115, 120, 125, 130, 135, 140, 145]))
+    assert cdf.shortness(100) == pytest.approx(0.5)
+    assert cdf.shortness(130) == 0.0
+
+
+def test_a_block_of_identical_durations_is_never_short():
+    # The midpoint of a tie block larger than the decile crosses Q.
+    cdf = penalties.duration_cdf(_durations([180] * 100))
+    assert cdf.shortness(180) == 0.0

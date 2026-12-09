@@ -44,6 +44,11 @@ class Library:
         row = track_queries.track_by_id(self.conn, track_id)
         return (row["album_id"] or "") if row else ""
 
+    def duration_of(self, track_id: str) -> int:
+        """The indexed duration in seconds, or 0 when the row is gone or unknown."""
+        row = track_queries.track_by_id(self.conn, track_id, "duration")
+        return int(row["duration"] or 0) if row else 0
+
     def replay_gain(self, track_id: str) -> float | None:
         store = self.caches.feature_store()
         if store is None:

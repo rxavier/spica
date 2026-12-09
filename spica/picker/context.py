@@ -39,6 +39,7 @@ class LibraryCaches:
         self._matcher_cache = None
         self._rows_cache = None
         self._era_cache = None
+        self._duration_cache = None
         self._feature_conn = None
         self._feature_at: float | None = None
         self._embeddings = None
@@ -99,6 +100,16 @@ class LibraryCaches:
         buckets = penalties.era_buckets(self.station_rows(station))
         self._era_cache = (key, buckets)
         return buckets
+
+    def duration_cdf(self, station: config.Station) -> penalties.DurationCDF:
+        """The station's own duration distribution, for the soft chain rule."""
+        key = (station, self.index_stamp())
+        if self._duration_cache is not None and self._duration_cache[0] == key:
+            return self._duration_cache[1]
+        rows = self.station_rows(station) or track_queries.playable_tracks(self.conn)
+        cdf = penalties.duration_cdf(rows)
+        self._duration_cache = (key, cdf)
+        return cdf
 
     # ------------------------------------------------------------- features
 

@@ -8,8 +8,8 @@ its job.
 
 Run it against a real deployment (features must be backfilled):
 
-    SPICA_STATE=/srv/spica/state SPICA_CONFIG=/srv/spica/config \
-        uv run python -m tools.simulate --station alt --steps 200
+    SPICA_STATE=/path/to/state SPICA_CONFIG=/path/to/config \
+        uv run python -m tools.simulate --station example --steps 200
 
 Useful comparisons: ``--mode topk --k 8`` (tight) vs ``--k 64`` (looser),
 ``--mode argmax`` (deterministic), ``--penalize-genre`` / ``--penalize-year`` /
@@ -128,7 +128,7 @@ class _NullSampler:
 
 def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
              lib: Library | None = None, sampler: Sampler | None = None,
-             dwell: bool = False):
+             dwell: bool = False, chain: bool = True):
     lib = lib or Library(store.conn())
     rng = random.Random(seed)
     embeddings = lib.caches.embeddings()
@@ -145,7 +145,7 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
     with sampler or _NullSampler():
         for _ in range(steps):
             pick = rank.pick_next(lib, station, rng=rng, history=history, queued=[],
-                                  dwell=dwell)
+                                  dwell=dwell, chain=chain)
             if pick is None:
                 break
             picks.append(pick)
@@ -154,6 +154,13 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
     ids = [pick.track.id for pick in picks]
     artists = lib.artists_by_ids(ids) if ids else {}
     labels = lib.caches.labels_by_track()
+    durations = {
+        row["id"]: int(row["duration"] or 0) for row in track_queries.tracks_by_ids(
+            lib.conn, ids, "id, duration")
+    }
+    cdf = lib.caches.duration_cdf(station)
+    short = [cdf.shortness(durations.get(track_id, 0)) > 0.0 for track_id in ids]
+    short_after_short = sum(1 for a, b in zip(short, short[1:]) if a and b)
 
     def primary(track_id: str) -> str:
         hit = labels.get(track_id) or []
@@ -224,6 +231,9 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
                     if sampler else None),
         "seed": seed,
         "strategies": dict(Counter(pick.strategy for pick in picks)),
+        "chain": chain,
+        "short_picks": sum(short),
+        "short_after_short": short_after_short,
         "coverage": round(float(np.mean([pick.coverage or 0 for pick in picks])), 3) if picks else 0,
         "distinct_artists": len(set(artists.values())),
         "distinct_tracks": len(set(ids)),
@@ -264,6 +274,8 @@ def report(result: dict) -> str:
         f"seed={result['seed']}",
         f"  strategies {result['strategies']}  coverage {result['coverage']}",
         f"  {result['distinct_tracks']} tracks, {result['distinct_artists']} artists",
+        f"  short picks {result['short_picks']}, short-after-short "
+        f"{result['short_after_short']} (chain {'on' if result['chain'] else 'off'})",
         f"  artist: min gap {result['artist_min_gap']}, {result['artist_repeats']} repeats"
         f"  | track: min gap {result['track_min_gap']}, {result['track_repeats']} repeats",
         f"  label entropy: picks {result['pick_label_entropy']} vs station "
@@ -298,6 +310,8 @@ def main() -> int:
     parser.add_argument("--penalize-transition", action="store_true")
     parser.add_argument("--dwell", action="store_true",
                         help="apply the hard year-dwell escape")
+    parser.add_argument("--no-chain", action="store_true",
+                        help="turn the soft short-track chain penalty off")
     parser.add_argument("--min-p", type=float, default=0.0,
                         help="keep candidates with at least this share of the top mass")
     parser.add_argument("--pool", type=int, default=64,
@@ -335,7 +349,7 @@ def main() -> int:
     if args.min_p:
         sampler = Sampler(min_p=args.min_p, pool=args.pool)
     result = simulate(station, args.steps, seed=args.seed, start=start or None,
-                      sampler=sampler, dwell=args.dwell)
+                      sampler=sampler, dwell=args.dwell, chain=not args.no_chain)
     print(json.dumps(result, indent=2) if args.json else report(result))
     return 0
 

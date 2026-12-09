@@ -5,6 +5,9 @@ candidate embedding against the picks back to the most recent rotation, always
 including the track on air (even when the rotation is playing it), and the choice is
 argmax or a sample from the top k, thinned to one track per artist and album. Without
 a context, or with too little of C embedded, the station draws uniformly from C.
+
+A candidate in the station's shortest duration tail pays a logit penalty when the
+track on air is in that same tail, so two fragments do not chain.
 """
 
 from __future__ import annotations
@@ -146,13 +149,15 @@ def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
 
 def pick_next(lib, station: config.Station, *,
               rng: random.Random | None = None,
-              history=None, queued=None, dwell: bool | None = None) -> Pick | None:
+              history=None, queued=None, dwell: bool | None = None,
+              chain: bool = True) -> Pick | None:
     """One track for the station, or None when the library has nothing playable.
 
     ``history`` and ``queued`` override the live ledger for a simulation; normal
     calls leave them None and read the station's own state. ``dwell`` defaults to
     on for live calls and off for simulations; pass True to exercise the year
-    guard against a synthetic history.
+    guard against a synthetic history. ``chain`` turns the soft chain rule off for
+    an A/B simulation.
     """
     rng = rng or random.Random()
     recent = memory.read_recent(station, history=history, queued=queued)
@@ -220,9 +225,25 @@ def pick_next(lib, station: config.Station, *,
                        if recent.plays else [])
         scores -= penalties.transition_penalty(analysed, tag_map, current_ids)
 
+    # "Short" is the station's own bottom decile, so a 140s interlude after another
+    # one is a chain on a long-form station while normal short-form pacing stays
+    # untouched.
+    chain_scores = None
+    chain_active = False
+    if chain and recent.plays:
+        last_id = str(recent.plays[-1].get("id") or "")
+        cdf = lib.caches.duration_cdf(station)
+        last_duration = lib.duration_of(last_id)
+        chain_active = cdf.shortness(last_duration) > 0.0
+        if chain_active:
+            chain_scores = penalties.chain_penalty(analysed, cdf, last_duration)
+            scores -= chain_scores
+
     pool = top_candidates(scores, station, rows=analysed)
     index = _draw(scores, pool, station, rng)
     row = analysed[index]
+    if chain_active:
+        labels = labels + ("chain",)
 
     if station.pick_mode == "argmax":
         shown = _diverse(scores, analysed, min(8, len(scores)))
