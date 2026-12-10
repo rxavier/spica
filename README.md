@@ -238,8 +238,8 @@ valence, acousticness, danceability and the extractor's BPM. Every axis is measu
 in the station's own interquartile range, so "a normal move" is station-relative;
 movement inside **0.75 IQR** is free. Beyond that, each axis contributes its excess
 with weights energy 0.4, valence 0.2, acousticness 0.15, danceability 0.15 and BPM
-0.1 (BPM in `log2` octaves, capped at one octave), and the weighted sum is scaled to
-at most 8 logits. A missing tag or BPM drops only that axis. The ranking is otherwise
+0.1 (BPM in `log2` octaves, folded to the nearest octave so half/double counting is
+the same pulse), and the weighted sum is scaled to at most 8 logits. A missing tag or BPM drops only that axis. The ranking is otherwise
 untouched.
 
 `python -m tools.transition_audit --station <id>` re-ranks the recorded top

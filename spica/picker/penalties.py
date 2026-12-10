@@ -77,7 +77,6 @@ BUCKETS = 10
 # because they are noisier or correlated with energy/valence.
 TRANSITION_WEIGHT = 8.0
 TRANSITION_DEADBAND = 0.75
-TRANSITION_BPM_CAP = 1.0
 TRANSITION_AXES = (
     ("energy", 0.4),
     ("valence", 0.2),
@@ -375,8 +374,10 @@ def transition_penalty(rows, tag_map, bpm_map, scale: TransitionScale,
                 excess = max(0.0, delta / axis_scale - deadband)
                 cost += axis_weight * excess
         if bpm > 0.0 and last_bpm > 0.0 and scale.bpm > 0.0:
-            delta = min(abs(math.log2(bpm) - math.log2(last_bpm)),
-                        TRANSITION_BPM_CAP)
+            # Fold to the nearest octave: AB sometimes counts half- or double-time,
+            # and 88 vs 156 is the same pulse, not a 1.77x tempo jump.
+            delta = abs(math.log2(bpm) - math.log2(last_bpm))
+            delta = abs(delta - round(delta))
             excess = max(0.0, delta / scale.bpm - deadband)
             cost += axis_weights.get("bpm", 0.5) * excess
         penalty[i] = min(weight, weight * cost)

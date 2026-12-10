@@ -184,14 +184,23 @@ def test_transition_penalty_measures_the_last_tagged_track():
         8.0 * (0.4 * (0.8 - 0.75) + 0.2 * (0.8 - 0.75)))
 
 
-def test_transition_penalty_uses_bpm_in_octaves():
+def test_transition_penalty_uses_bpm_within_an_octave():
     rows = [{"id": "candidate"}]
-    scale = penalties.TransitionScale(bpm=0.5)
+    scale = penalties.TransitionScale(bpm=0.2)
+    penalty = penalties.transition_penalty(
+        rows, {}, {"last": 120.0, "candidate": 160.0}, scale, ["last"])
+
+    assert penalty[0] == pytest.approx(
+        8.0 * 0.1 * (0.415 / 0.2 - 0.75), abs=0.01)
+
+
+def test_transition_penalty_folds_half_time_bpm():
+    rows = [{"id": "candidate"}]
+    scale = penalties.TransitionScale(bpm=0.2)
     penalty = penalties.transition_penalty(
         rows, {}, {"last": 120.0, "candidate": 240.0}, scale, ["last"])
 
-    assert penalty[0] == pytest.approx(
-        8.0 * 0.1 * (1.0 / 0.5 - 0.75), abs=0.01)
+    assert penalty[0] == 0.0, "240 is 120 at double time, not a tempo jump"
 
 
 def _durations(values):
