@@ -22,7 +22,7 @@
   <div class="notice">
     <div class="muted">On air</div>
     {% if view.now.artist or view.now.song or view.now.title %}
-      <div class="track">{{ view.now.artist }}{% if view.now.artist and (view.now.song or view.now.title) %} — {% endif %}{{ view.now.song or view.now.title }}</div>
+      <div class="track">{{ view.now.artist }}{% if view.now.artist and (view.now.song or view.now.title) %} — {% endif %}{{ view.now.song or view.now.title }}{% if view.now.year %} ({{ view.now.year }}){% endif %}</div>
       {% if view.now.album %}<div class="sub">{{ view.now.album }}</div>{% endif %}
     {% else %}
       <div class="track empty">Off air</div>
@@ -34,7 +34,7 @@
   <div class="notice">
     <div class="muted">What's next</div>
     {% if view.next.artist or view.next.title %}
-      <div class="track">{{ view.next.artist }}{% if view.next.artist and view.next.title %} — {% endif %}{{ view.next.title }}</div>
+      <div class="track">{{ view.next.artist }}{% if view.next.artist and view.next.title %} — {% endif %}{{ view.next.title }}{% if view.next.year %} ({{ view.next.year }}){% endif %}</div>
       {% if view.next.album %}<div class="sub">{{ view.next.album }}</div>{% endif %}
     {% else %}
       <div class="track empty">Nothing queued</div>
@@ -47,7 +47,7 @@
     <details>
       <summary>
         <time class="mono" data-t="{{ p.t }}" data-t-format="datetime">{{ p.at }}</time>
-        <span class="who">{{ p.artist }}{% if p.artist and p.title %} — {% endif %}{{ p.title }}</span>
+        <span class="who">{{ p.artist }}{% if p.artist and p.title %} — {% endif %}{{ p.title }}{% if p.year %} ({{ p.year }}){% endif %}</span>
         <span class="said">{{ p.why }}</span>
       </summary>
       <div class="body">
@@ -55,16 +55,28 @@
           <div class="sub">
             {% if p.strategy in ("topk", "argmax") %}selection: {{ p.strategy }}{% endif %}
             {% if p.strategy in ("topk", "argmax") and p.penalties %} · {% endif %}
-            {% if p.penalties %}penalties: {{ p.penalties|join(", ") }}{% endif %}
+            {% if p.penalties %}penalties evaluated: {{ p.penalties|join(", ") }}{% endif %}
           </div>
+        {% endif %}
+        {% if p.year_escape %}<div class="sub">year escape: fired</div>{% endif %}
+        {% if p.score is not none %}
+          <div class="sub mono">
+            raw {{ "%.3f"|format(p.score) }}
+            {% if p.post is not none %}→ post {{ "%.3f"|format(p.post) }}{% endif %}
+            · best raw {{ "%.3f"|format(p.ceiling or 0) }}
+          </div>
+        {% endif %}
+        {% if p.penalty_detail %}
+          <div class="sub">costs: {% for name, value in p.penalty_detail.items() %}{{ name }} {{ "%.3f"|format(value) }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
         {% endif %}
         {% if p.top %}
           <div class="top-scores">
             <ol>
               {% for c in p.top %}
                 <li{% if c.id == p.id %} class="picked"{% endif %}>
-                  <span class="score">{{ "%.3f"|format(c.score) }}</span>
-                  <span class="candidate">{{ c.artist }}{% if c.artist and c.title %} — {% endif %}{{ c.title }}</span>
+                  <span class="score" title="post-penalty">{{ "%.3f"|format(c.score) }}</span>
+                  <span class="raw">{% if c.get("raw") is not none %}raw {{ "%.3f"|format(c.raw) }}{% endif %}</span>
+                  <span class="candidate">{{ c.artist }}{% if c.artist and c.title %} — {% endif %}{{ c.title }}{% if c.get("year") %} ({{ c.year }}){% endif %}</span>
                 </li>
               {% endfor %}
             </ol>

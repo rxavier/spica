@@ -60,18 +60,26 @@ def test_pick_for_matches_the_track_or_the_title(station):
 
 def test_record_pick_keeps_the_strategy_and_coverage(station):
     queue.record_pick(station, "a" * 22, "x", "One", "the ranker",
-                      detail={"strategy": "topk", "coverage": 0.81, "score": 2.5,
-                              "ceiling": 3.0, "candidates": 120,
+                      detail={"strategy": "topk", "coverage": 0.81, "score": 2.8,
+                              "post": 2.1, "ceiling": 3.0, "year": 2003,
+                              "candidates": 120,
+                              "penalty_detail": {"year": 0.6, "transition": 0.1},
+                              "year_escape": True,
                               "penalties": ["genre"],
-                              "top": [{"id": "a", "score": 2.5}]})
+                              "top": [{"id": "a", "year": 2003, "raw": 2.8,
+                                       "score": 2.5}]})
     entry = json.loads(station.history_file.with_suffix(".picks.jsonl").read_text())
     assert entry["strategy"] == "topk"
     assert entry["coverage"] == 0.81
-    assert entry["score"] == 2.5
+    assert entry["score"] == 2.8
+    assert entry["post"] == 2.1
     assert entry["ceiling"] == 3.0
+    assert entry["year"] == 2003
+    assert entry["penalty_detail"] == {"year": 0.6, "transition": 0.1}
+    assert entry["year_escape"] is True
     assert entry["penalties"] == ["genre"]
     assert entry["candidates"] == 120
-    assert entry["top"] == [{"id": "a", "score": 2.5}]
+    assert entry["top"] == [{"id": "a", "year": 2003, "raw": 2.8, "score": 2.5}]
 
 
 def test_a_pick_without_detail_logs_only_the_pick(station):

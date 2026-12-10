@@ -254,16 +254,27 @@ def test_admin_lands_on_stations(console):
 def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     client, _, state = console
     login(client)
-    _write_pick(state, "example", strategy="topk", penalties=["genre", "transition"],
+    _write_pick(state, "example", strategy="topk",
+                penalties=["genre", "transition", "fragment chain"], year_escape=True,
+                year=2003, score=2.8, post=2.1, ceiling=3.0,
+                penalty_detail={"genre": 0.4, "transition": 0.3, "fragment chain": 0.0},
                 top=[{"id": "t1", "artist": "Artist", "title": "Title",
-                      "score": 1.5}])
+                      "year": 2003, "raw": 2.8, "score": 1.5}])
     page = client.get("/admin/queue?station=example").text
     assert "?station=library" in page and "?station=example" in page
     assert "2026-11-17" in page
     assert "selection: topk" in page
     assert "1.500" in page
+    assert "raw 2.800" in page
+    assert "post 2.100" in page
+    assert "best raw 3.000" in page
+    assert "Title (2003)" in page
+    assert "costs:" in page
+    assert "genre 0.400" in page
     assert "What's next" in page
-    assert "penalties: genre, transition" in page
+    assert "penalties evaluated: genre, transition, fragment chain" in page
+    assert "fragment chain 0.000" in page
+    assert "year escape: fired" in page
     assert "was embedded" not in page
     assert "candidates" not in page
 

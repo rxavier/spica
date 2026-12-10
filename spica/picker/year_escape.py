@@ -1,4 +1,4 @@
-"""Hard era-dwell escape.
+"""Hard year escape.
 
 The ranker's year input makes it very good at continuing the current era. Left
 alone, a station can stay inside a narrow band for a long run even when the
@@ -6,9 +6,11 @@ soft ``penalize_year`` penalty is on: that penalty is local, so the cheapest
 move is usually the adjacent bucket. This guard is the non-local backstop.
 
 When the last few picks are tightly clustered in year, the next pick must come
-from outside a neighbourhood around their median. The ban is held for a couple
-of picks so the new era enters the context, then released; a cooldown keeps it
-from firing every pick.
+from outside a neighbourhood around their median. The trigger has three
+checkpoints: three picks in the same year, four within two years, and six within
+six. The first matching suffix wins. The ban is held for a couple of picks so the
+new era enters the context, then released; a cooldown keeps it from firing every
+pick.
 
 Unknown-year rows are not an escape while any known-year outsider fits; they are
 admitted only by the last-resort pass, so a library with patchy years cannot
@@ -30,9 +32,10 @@ from dataclasses import dataclass
 from ..queries import tracks as track_queries
 from . import penalties
 
-WINDOW = 8
-MIN_KNOWN = 6
-SPAN_LIMIT = 6
+WINDOW = 6
+MIN_KNOWN = 4
+# (picks, allowed year span) checkpoints, shortest first.
+CHECKPOINTS = {3: 0, 4: 2, 6: 6}
 BAN_RADIUS = 10
 HOLD = 2
 COOLDOWN = 7
@@ -45,6 +48,7 @@ class State:
     last_escape: int = -10**9
     center: float | None = None
     until: int = -1
+    fired: bool = False
 
 
 _states: dict[str, State] = {}
@@ -61,8 +65,8 @@ def reset(station_id: str | None = None) -> None:
         _states.pop(station_id, None)
 
 
-def recent_years(lib, picks, window: int = WINDOW) -> list[int]:
-    """Known effective years of the newest ``window`` picked tracks."""
+def recent_pick_years(lib, picks, window: int = WINDOW) -> list[int]:
+    """Effective years of the newest ``window`` picks, 0 when unknown."""
     ids = [str(entry.get("id") or "") for entry in picks][-window:]
     ids = [track_id for track_id in ids if track_id]
     if not ids:
@@ -74,11 +78,20 @@ def recent_years(lib, picks, window: int = WINDOW) -> list[int]:
     for track_id in ids:
         row = by_id.get(track_id)
         if row is None:
+            out.append(0)
             continue
-        year = penalties.effective_year(row)
-        if year > 0:
-            out.append(year)
+        out.append(penalties.effective_year(row))
     return out
+
+
+def recent_years(lib, picks, window: int = WINDOW) -> list[int]:
+    """Known effective years of the newest ``window`` picked tracks."""
+    return [year for year in recent_pick_years(lib, picks, window) if year > 0]
+
+
+def allowed_span(n: int) -> int | None:
+    """The year span a run of ``n`` picks may cover before it is an escape."""
+    return CHECKPOINTS.get(n)
 
 
 def _outside(rows, center: float, radius: int, *, include_unknown: bool = False) -> list:
@@ -103,13 +116,14 @@ def _keep_at_least(rows) -> int:
 
 
 def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
-    """Filter ``rows`` to leave the current era when the dwell trigger fires."""
+    """Filter ``rows`` to leave the current era when the year-escape trigger fires."""
     if not enabled or not rows:
         return rows
     st = state(station.id)
     now = st.pick
     st.pick += 1
     keep = _keep_at_least(rows)
+    st.fired = False
 
     # A ban that was set on a previous pick still has to be honoured.
     if now < st.until and st.center is not None:
@@ -120,19 +134,30 @@ def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
         out = _outside(rows, st.center, 2, include_unknown=True)
         return out if len(out) >= keep else rows
 
-    years = recent_years(lib, recent.picks)
-    if (len(years) < MIN_KNOWN
-            or max(years) - min(years) > SPAN_LIMIT
-            or now - st.last_escape < COOLDOWN):
+    if now - st.last_escape < COOLDOWN:
         return rows
 
-    center = float(statistics.median(years))
+    years = recent_pick_years(lib, recent.picks)
+    center = None
+    for n, span in CHECKPOINTS.items():
+        if len(years) < n:
+            continue
+        known = [year for year in years[-n:] if year > 0]
+        if len(known) < min(n, MIN_KNOWN):
+            continue
+        if max(known) - min(known) <= span:
+            center = float(statistics.median(known))
+            break
+    if center is None:
+        return rows
+
     for radius in (BAN_RADIUS, 8, 6, 4, 2):
         out = _outside(rows, center, radius)
         if len(out) >= keep:
             st.last_escape = now
             st.center = center
             st.until = now + HOLD
+            st.fired = True
             return out
     # Last resort: only now may an unknown-year row count as the escape.
     out = _outside(rows, center, 2, include_unknown=True)
@@ -140,10 +165,16 @@ def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
         st.last_escape = now
         st.center = center
         st.until = now + HOLD
+        st.fired = True
         return out
     return rows
 
 
-__all__ = ["BAN_RADIUS", "COOLDOWN", "HOLD", "MIN_CANDIDATES", "MIN_KNOWN",
-           "SPAN_LIMIT", "WINDOW", "State", "apply", "recent_years", "reset",
-           "state"]
+def fired(station_id: str) -> bool:
+    """Whether the last apply() set a new ban."""
+    return state(station_id).fired
+
+
+__all__ = ["BAN_RADIUS", "CHECKPOINTS", "COOLDOWN", "HOLD", "MIN_CANDIDATES",
+           "MIN_KNOWN", "WINDOW", "State", "allowed_span", "apply", "fired",
+           "recent_pick_years", "recent_years", "reset", "state"]

@@ -128,7 +128,7 @@ class _NullSampler:
 
 def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
              lib: Library | None = None, sampler: Sampler | None = None,
-             dwell: bool = False, chain: bool = True):
+             escape: bool = False, chain: bool = True):
     lib = lib or Library(store.conn())
     rng = random.Random(seed)
     embeddings = lib.caches.embeddings()
@@ -145,7 +145,7 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
     with sampler or _NullSampler():
         for _ in range(steps):
             pick = rank.pick_next(lib, station, rng=rng, history=history, queued=[],
-                                  dwell=dwell, chain=chain)
+                                  escape=escape, chain=chain)
             if pick is None:
                 break
             picks.append(pick)
@@ -308,8 +308,8 @@ def main() -> int:
     parser.add_argument("--penalize-artist", action="store_true")
     parser.add_argument("--exclude-instrumental", action="store_true")
     parser.add_argument("--penalize-transition", action="store_true")
-    parser.add_argument("--dwell", action="store_true",
-                        help="apply the hard year-dwell escape")
+    parser.add_argument("--year-escape", dest="escape", action="store_true",
+                        help="apply the hard year-escape guard")
     parser.add_argument("--no-chain", action="store_true",
                         help="turn the soft short-track chain penalty off")
     parser.add_argument("--min-p", type=float, default=0.0,
@@ -349,7 +349,7 @@ def main() -> int:
     if args.min_p:
         sampler = Sampler(min_p=args.min_p, pool=args.pool)
     result = simulate(station, args.steps, seed=args.seed, start=start or None,
-                      sampler=sampler, dwell=args.dwell, chain=not args.no_chain)
+                      sampler=sampler, escape=args.escape, chain=not args.no_chain)
     print(json.dumps(result, indent=2) if args.json else report(result))
     return 0
 

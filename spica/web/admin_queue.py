@@ -38,12 +38,12 @@ def _next_track(station) -> dict:
     if not track_id:
         return {}
     rows = track_queries.tracks_by_ids(
-        store.conn(), [track_id], "id, artist, title, album")
+        store.conn(), [track_id], "id, artist, title, album, year")
     if not rows:
         return {}
     row = rows[0]
     return {"artist": row["artist"] or "", "title": row["title"] or "",
-            "album": row["album"] or ""}
+            "album": row["album"] or "", "year": row["year"] or ""}
 
 
 def _stations_view() -> list[dict]:
@@ -61,8 +61,14 @@ def _stations_view() -> list[dict]:
                     "id": entry.get("id", ""),
                     "title": entry.get("title", ""),
                     "artist": entry.get("artist", ""),
+                    "year": entry.get("year", ""),
                     "why": entry.get("reason", ""),
                     "strategy": entry.get("strategy", ""),
+                    "score": entry.get("score"),
+                    "post": entry.get("post"),
+                    "ceiling": entry.get("ceiling"),
+                    "penalty_detail": entry.get("penalty_detail") or {},
+                    "year_escape": bool(entry.get("year_escape")),
                     "penalties": entry.get("penalties") or [],
                     "top": entry.get("top") or [],
                 }
