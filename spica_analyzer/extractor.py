@@ -180,6 +180,41 @@ def flatten(doc: dict) -> tuple[list[str], np.ndarray]:
     return names, np.array([scalars[n] for n in names], dtype=np.float32)
 
 
+# The vector block the ranker can consume: group -> length. Names are
+# "<group>_<index:02d>", the same names the model config carries in
+# vector_columns, so nothing has to be renamed between store and model.
+VECTOR_GROUPS = (("mfcc", 13), ("gfcc", 13), ("barkbands", 27),
+                 ("erbbands", 40), ("melbands", 40))
+
+
+def vector_names() -> list[str]:
+    return [f"{group}_{i:02d}" for group, n in VECTOR_GROUPS for i in range(n)]
+
+
+def flatten_vectors(doc: dict) -> tuple[list[str], np.ndarray]:
+    """The vector means, in the model's order and names.
+
+    These are the descriptors the scalar flattening drops: Essentia emits them as
+    arrays, and using the whole array is what the ``--use-vectors`` model reads.
+    A missing or short array is a hard error: a silent zero block would be a
+    different input from the one the model was trained on.
+    """
+    low = doc.get("lowlevel") or {}
+    values: list[float] = []
+    names: list[str] = []
+    for group, length in VECTOR_GROUPS:
+        node = low.get(group) or {}
+        arr = node.get("mean")
+        if not isinstance(arr, list) or len(arr) != length:
+            raise ExtractorError(
+                f"expected lowlevel.{group}.mean with {length} values, "
+                f"got {type(arr).__name__}")
+        for i, v in enumerate(arr):
+            names.append(f"{group}_{i:02d}")
+            values.append(float(v))
+    return names, np.asarray(values, dtype=np.float32)
+
+
 def audio_md5(doc: dict) -> str:
     return str(((doc.get("metadata") or {}).get("audio_properties") or {})
                .get("md5_encoded") or "")

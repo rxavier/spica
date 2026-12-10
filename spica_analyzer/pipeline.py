@@ -77,16 +77,17 @@ class Analyzer:
         year = year_for(row)
         existing = features.find_md5(conn, md5) if md5 else None
         if existing is not None:
-            low, gain = existing.lowlevel, existing.replay_gain
+            low, gain, vec = existing.lowlevel, existing.replay_gain, existing.vectors
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 doc = extractor_module.run(self.binary, audio,
                                            Path(tmp) / "analysis.json")
             names, low = extractor_module.flatten(doc)
+            vec_names, vec = extractor_module.flatten_vectors(doc)
             gain = extractor_module.replay_gain(doc)
-            features.register_dimensions(conn, names)
+            features.register_dimensions(conn, names, vec_names)
         feature = features.Feature(
-            track_id=row["id"], lowlevel=low, year=year, md5=md5,
+            track_id=row["id"], lowlevel=low, vectors=vec, year=year, md5=md5,
             replay_gain=gain)
         features.save(conn, feature)
         self.tag(conn, feature)
@@ -107,7 +108,8 @@ class Analyzer:
 
     def embed(self, conn, feature: features.Feature) -> None:
         low = features.select(conn, feature, self.low_columns)
-        vector = self.ranker.encode(low, [feature.year])[0]
+        vec = self.vectors_of(conn, feature)
+        vector = self.ranker.encode(low, [feature.year], vec)[0]
         features.save_embedding(conn, feature.track_id, vector, self.model,
                                 feature.year)
 
@@ -118,6 +120,20 @@ class Analyzer:
     def low_columns(self) -> list[str]:
         return list(self.ranker.config["lowlevel_columns"])
 
+    @property
+    def vector_columns(self) -> list[str]:
+        return list(self.ranker.config.get("vector_columns") or [])
+
+    def vectors_of(self, conn, feature: features.Feature) -> np.ndarray | None:
+        if not self.vector_columns:
+            return None
+        vec = features.select_vectors(conn, feature, self.vector_columns)
+        if vec is None:
+            raise features.FeatureError(
+                "the model needs the vector block but this track has none; "
+                "re-analyse it")
+        return vec
+
 
 def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
     """Embed stored features with no current vector. Cheap; no audio."""
@@ -125,10 +141,19 @@ def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
     if limit is not None:
         rows = rows[:limit]
     low_columns = list(ranker.config["lowlevel_columns"])
+    vector_columns = list(ranker.config.get("vector_columns") or [])
     for row in rows:
         low_all = np.frombuffer(row["lowlevel"], dtype=np.float32)
         year = int(row["year"])
         low = features.select_values(conn, low_all, low_columns)
-        vector = ranker.encode(low, [year])[0]
+        vec = None
+        if vector_columns:
+            if row["vectors"] is None:
+                raise features.FeatureError(
+                    f"{row['track_id']} has no vector block; re-analyse it")
+            vec = features.select_block(
+                conn, np.frombuffer(row["vectors"], dtype=np.float32),
+                vector_columns, features.VEC)
+        vector = ranker.encode(low, [year], vec)[0]
         features.save_embedding(conn, row["track_id"], vector, model, year)
     return len(rows)

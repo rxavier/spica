@@ -27,6 +27,7 @@ CREATE TABLE IF NOT EXISTS track_features (
     extractor   TEXT NOT NULL DEFAULT '',
     version     TEXT NOT NULL,
     lowlevel    BLOB NOT NULL,
+    vectors     BLOB,
     replay_gain REAL,
     year        INTEGER NOT NULL DEFAULT 0,
     analyzed_at INTEGER NOT NULL DEFAULT 0
@@ -65,13 +66,22 @@ CREATE TABLE IF NOT EXISTS track_tags (
 CREATE INDEX IF NOT EXISTS track_tags_version ON track_tags(version);
 """
 
-FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel,"
+FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel, vectors,"
                    " replay_gain, year, analyzed_at")
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """Add columns introduced after a store was first created."""
+    cols = {row[1] for row in conn.execute("PRAGMA table_info(track_features)")}
+    if "vectors" not in cols:
+        with conn:
+            conn.execute("ALTER TABLE track_features ADD COLUMN vectors BLOB")
 
 
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     conn.commit()
+    migrate(conn)
 
 
 # sqlite3.Connection is not weak-referenceable. The store path and inode identify
@@ -120,7 +130,7 @@ def insert_feature(conn: sqlite3.Connection, values: tuple) -> None:
     with conn:
         conn.execute(
             f"INSERT OR REPLACE INTO track_features ({FEATURE_COLUMNS})"
-            " VALUES (?,?,?,?,?,?,?,?)", values)
+            " VALUES (?,?,?,?,?,?,?,?,?)", values)
 
 
 def feature_row(conn: sqlite3.Connection, track_id: str) -> sqlite3.Row | None:
@@ -200,7 +210,7 @@ def embedding_todo(conn: sqlite3.Connection, model: str,
                    version: str) -> list[sqlite3.Row]:
     """Feature rows that have no current embedding: missing, old model, old year."""
     return conn.execute(
-        "SELECT f.track_id, f.lowlevel, f.year"
+        "SELECT f.track_id, f.lowlevel, f.vectors, f.year"
         " FROM track_features f"
         " LEFT JOIN track_embeddings e ON e.track_id = f.track_id"
         "   AND e.model = ? AND e.year = f.year"

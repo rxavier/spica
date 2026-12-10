@@ -15,9 +15,18 @@ from spica_analyzer import pipeline
 LOW = [f"ll_lowlevel_f{i:03d}" for i in range(377)]
 
 
+VECTORS = {"mfcc": 13, "gfcc": 13, "barkbands": 27, "erbbands": 40, "melbands": 40}
+
+
+def _vector_block():
+    return {group: {"mean": [float(i) for i in range(n)]}
+            for group, n in VECTORS.items()}
+
+
 def _doc(replay_gain=-7.5):
     return {
-        "lowlevel": {f"f{i:03d}": float(i) for i in range(377)},
+        "lowlevel": {**{f"f{i:03d}": float(i) for i in range(377)},
+                     **_vector_block()},
         "rhythm": {"bpm": 120.0},
         "metadata": {
             "audio_properties": {"length": 200.0, "replay_gain": replay_gain},
@@ -27,10 +36,12 @@ def _doc(replay_gain=-7.5):
 
 
 class FakeRanker:
-    config = {"lowlevel_columns": LOW}
+    config = {"lowlevel_columns": LOW,
+              "vector_columns": extractor.vector_names()}
 
-    def encode(self, lowlevel, year):
+    def encode(self, lowlevel, year, vectors=None):
         assert len(lowlevel) == len(LOW)
+        assert vectors is not None and len(vectors) == len(extractor.vector_names())
         return np.ones((1, 256), dtype=np.float32)
 
 
