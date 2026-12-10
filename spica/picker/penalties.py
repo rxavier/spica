@@ -3,34 +3,32 @@
 Three independent station toggles. When one is on, every candidate's ranker
 logit is reduced by its recent repetition, one shape for all three axes:
 
-    penalty = min(CAP, RAMP[axis] × weighted_count_in_window(key))
+    penalty = min(CAP, ramp(axis) × weighted_count_in_window(key))
 
 The count is weighted by recency: the most recent pick has weight 1, and a pick
-``age`` positions back has weight ``0.5 ** (age / RECENCY_HALF_LIFE)``. Weights
-are normalised so the window still sums to 40, which keeps the old scale for an
-evenly spread history while making a recent run hit much harder. With the
-12-pick half-life, five airings in the last five picks weigh about 10.5, not 5.
+``age`` positions back has weight ``0.5 ** (age / half_life)``. The half-life and
+the window are the station's shape; weights are normalised so the window sums to
+its length, which keeps the scale for an evenly spread history while making a
+recent run hit much harder.
 
 The ramp is the logit cost of one recent airing and the only per-axis constant;
-the cap is shared. Genre and year ramp at the cap over the 40-pick window, so a
-genre or era pays the cap only when it fills the window. The artist ramp is the
-cap over eight airings, which the guards make unreachable: an artist cannot air
-twice within eleven picks, so a candidate's count comes only from picks 12–40
-back and tops out at four. That is deliberate — the artist axis stays linear at
-about four logits across the rotation instead of flattening into a ban. The
-first repeat costs something on every axis, artists included: an artist last
-aired twelve picks ago is exactly the rotation question the penalty is there to
-answer.
+the cap is shared. Genre and year ramp at the cap over the station's repeat
+window, so a genre or era pays the cap only when it fills the window. The artist
+ramp is the cap over eight airings; the hard artist guard spaces an artist by the
+station's artist window, so the count inside the repeat window stays bounded and
+the axis stays linear instead of flattening into a ban. The first repeat costs
+something on every axis, artists included: the artist last aired just outside the
+guard is exactly the rotation question the penalty is there to answer.
 
 The cap is not decorative: the guard ladder zeroes the artist window when the
-library is nearly exhausted, and without it the penalty would run to forty.
+library is nearly exhausted, and without it the penalty would run to the window
+length.
 
 The artist key is the guard's key — album artist, normalised — so a repeat the
 picker already treats as "the same artist" is the repeat that gets penalised.
 
 Nothing is removed and no seats are reserved: the ranker still decides, and the
-hard guards (the current track plus the last 40 picks, the current artist plus the last
-11 picked artists, album adjacency) are unchanged.
+hard guards (the station's track and artist windows, album adjacency) are unchanged.
 The year axis uses equal-population buckets of the station's own years, not
 calendar decades, so a small or narrow library still gets meaningful slices.
 
@@ -52,21 +50,20 @@ from .. import navidrome
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
 
+# Defaults for direct callers. The picker passes the station shape's own
+# repeat window and half-life, so these are not the station's policy.
 REPEAT_WINDOW = 40
 # Recency half-life in picks: a pick this many positions back counts half as
-# much as the newest one. Weights are normalised back to REPEAT_WINDOW so an
-# evenly spread history has the same total weight as before.
+# much as the newest one. Weights are normalised back to the window length so an
+# evenly spread history keeps its scale.
 RECENCY_HALF_LIFE = 12
 
-# One cap, one shape, one ramp per axis. Each ramp is the cap spread over the
-# count that axis would have to reach to be over-represented: a genre or era
-# filling the window, or an artist with eight airings. The ranker's logits spread
-# roughly 3 over the top 32 candidates, so the cap is meaningful without
-# swamping them.
+# One cap, one shape, one ramp per axis. The genre and year ramps spread the cap
+# over the station's repeat window; the artist ramp is the only fixed one, at the
+# cap over eight airings. The ranker's logits spread roughly 3 over the top 32
+# candidates, so the cap is meaningful without swamping them.
 CAP = 8.0
 RAMP = {
-    "genre": CAP / REPEAT_WINDOW,
-    "year": CAP / REPEAT_WINDOW,
     "artist": CAP / 8,
 }
 
@@ -92,7 +89,8 @@ def effective_year(row) -> int:
     """The same year the model sees: the MusicBrainz first release, then the album."""
     keys = row.keys() if hasattr(row, "keys") else ()
     mbz = row["mbz_year"] if "mbz_year" in keys else 0
-    return int(mbz or 0) or int(row["year"] or 0)
+    album = row["year"] if "year" in keys else 0
+    return int(mbz or 0) or int(album or 0)
 
 
 def effective_artist(row) -> str:
@@ -108,9 +106,16 @@ def effective_artist(row) -> str:
     return navidrome.name_key(str(name or ""))
 
 
-def axis_penalty(axis: str, count: float) -> float:
-    """The logit cost of a recency-weighted count of airings on ``axis``."""
-    return min(CAP, RAMP[axis] * count)
+def axis_penalty(axis: str, count: float, window: int = REPEAT_WINDOW) -> float:
+    """The logit cost of a recency-weighted count of airings on ``axis``.
+
+    The genre and year ramps spread the cap over the station's repeat window, so
+    a bucket filling that window reaches the cap. The artist ramp stays at eight
+    airings: the hard artist guard makes a tighter repeat impossible, and the
+    axis is meant to be a gentle linear cost, not a ban.
+    """
+    ramp = RAMP[axis] if axis == "artist" else CAP / max(1, window)
+    return min(CAP, ramp * count)
 
 
 @dataclass(frozen=True)
@@ -195,20 +200,20 @@ def enabled(station) -> tuple[str, ...]:
     return tuple(axes)
 
 
-def recent_counts(lib, track_ids, buckets: EraBuckets) -> dict[str, Counter]:
+def recent_counts(lib, track_ids, buckets: EraBuckets,
+                  half_life: float = RECENCY_HALF_LIFE) -> dict[str, Counter]:
     """Recency-weighted genre/year bucket/artist counts in the recent picked ids.
 
     ``track_ids`` is oldest first, as it comes from the play ledger. The newest
     pick has weight 1 and a pick ``age`` positions back has weight
-    ``0.5 ** (age / RECENCY_HALF_LIFE)``; weights are normalised so the window
-    still sums to ``len(ids)``. A missing row contributes nothing, but its slot
-    still counts in the normalisation, so the scale does not jump when the
-    index loses a track.
+    ``0.5 ** (age / half_life)``; weights are normalised so the window still sums
+    to ``len(ids)``. A missing row contributes nothing, but its slot still counts
+    in the normalisation, so the scale does not jump when the index loses a track.
     """
     ids = [str(track_id) for track_id in track_ids if track_id]
     if ids:
         ages = np.arange(len(ids) - 1, -1, -1, dtype=np.float32)
-        raw = np.power(0.5, ages / RECENCY_HALF_LIFE, dtype=np.float32)
+        raw = np.power(0.5, ages / max(1.0, half_life), dtype=np.float32)
         weights = raw * (len(ids) / float(raw.sum()))
     else:
         weights = np.empty(0, dtype=np.float32)
@@ -236,7 +241,8 @@ def recent_counts(lib, track_ids, buckets: EraBuckets) -> dict[str, Counter]:
 
 
 def penalty_for_rows(rows, counts: dict[str, Counter], buckets: EraBuckets,
-                     axes: tuple[str, ...]) -> np.ndarray:
+                     axes: tuple[str, ...],
+                     window: int = REPEAT_WINDOW) -> np.ndarray:
     """One additive logit penalty per candidate row."""
     penalty = np.zeros(len(rows), dtype=np.float64)
     if not axes:
@@ -245,15 +251,15 @@ def penalty_for_rows(rows, counts: dict[str, Counter], buckets: EraBuckets,
         if "genre" in axes:
             genre = str(row["genre"] or "")
             if genre:
-                penalty[i] += axis_penalty("genre", counts["genre"].get(genre, 0))
+                penalty[i] += axis_penalty("genre", counts["genre"].get(genre, 0), window)
         if "year" in axes:
             era = buckets.of(effective_year(row))
             if era is not None:
-                penalty[i] += axis_penalty("year", counts["year"].get(era, 0))
+                penalty[i] += axis_penalty("year", counts["year"].get(era, 0), window)
         if "artist" in axes:
             artist = effective_artist(row)
             if artist:
-                penalty[i] += axis_penalty("artist", counts["artist"].get(artist, 0))
+                penalty[i] += axis_penalty("artist", counts["artist"].get(artist, 0), window)
     return penalty
 
 

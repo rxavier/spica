@@ -20,7 +20,7 @@ from .. import ranker as ranker_module
 from .. import tags as tag_store
 from ..queries import tags as tag_queries
 from ..queries import tracks as track_queries
-from . import penalties
+from . import penalties, shape
 
 _warned: set[str] = set()
 
@@ -40,6 +40,7 @@ class LibraryCaches:
         self._rows_cache = None
         self._era_cache = None
         self._duration_cache = None
+        self._shape_cache = None
         self._feature_conn = None
         self._feature_at: float | None = None
         self._embeddings = None
@@ -110,6 +111,16 @@ class LibraryCaches:
         cdf = penalties.duration_cdf(rows)
         self._duration_cache = (key, cdf)
         return cdf
+
+    def station_shape(self, station: config.Station) -> shape.Shape:
+        """The station's counts and the windows derived from them."""
+        key = (station, self.index_stamp())
+        if self._shape_cache is not None and self._shape_cache[0] == key:
+            return self._shape_cache[1]
+        rows = self.station_rows(station) or track_queries.playable_tracks(self.conn)
+        value = shape.of(rows)
+        self._shape_cache = (key, value)
+        return value
 
     # ------------------------------------------------------------- features
 

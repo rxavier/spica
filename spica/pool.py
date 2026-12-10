@@ -6,7 +6,7 @@ Ordering rules that matter and that the picker should never be asked to do:
     the next start and anything shuffling underneath a listener would be worse
     than variety,
   * no two tracks from one album adjacent,
-  * no artist repeat inside ARTIST_WINDOW tracks.
+  * no artist repeat inside the station's artist window.
 
 The rotation is the mixer's fallback, not the picker: it only matters when a
 station has no pick queued, so it is a neutral shuffle under the spacing rules.
@@ -24,10 +24,9 @@ from . import config, features, gain, mixer, navidrome, queue, rules, subsonic
 from . import tags as tag_store
 from .atomic import atomic_write
 from .queries import features as feature_queries
+from .picker import shape
 from .queries import tags as tag_queries
 from .queries import tracks as track_queries
-
-ARTIST_WINDOW = 12
 
 
 def _score(station: config.Station, row: sqlite3.Row, salt: int) -> float:
@@ -37,7 +36,7 @@ def _score(station: config.Station, row: sqlite3.Row, salt: int) -> float:
 
 def order(station: config.Station, rows: list[sqlite3.Row],
           salt: int | None = None, seed_artists: list[str] | None = None,
-          seed_album: str = "") -> list[sqlite3.Row]:
+          seed_album: str = "", artist_window: int | None = None) -> list[sqlite3.Row]:
     """A fresh random order for every rebuild, with the spacing rules.
 
     The salt is fresh on every rebuild: reproducibility is not wanted here, because a
@@ -49,12 +48,15 @@ def order(station: config.Station, rows: list[sqlite3.Row],
     artist and album windows have expired.
     """
     salt = secrets.randbits(64) if salt is None else salt
+    if artist_window is None:
+        artist_window = shape.of(rows).artist_window
     scores = [_score(station, row, salt) for row in rows]
     ranked = sorted(range(len(rows)), key=lambda i: scores[i])
-    seed = list(seed_artists or [])[-ARTIST_WINDOW:]
+    seed = list(seed_artists or [])[-artist_window:]
     seed_until: dict[str, int] = {}
     for i, name in enumerate(seed):
-        seed_until[name] = max(seed_until.get(name, 0), 13 - len(seed) + i)
+        seed_until[name] = max(
+            seed_until.get(name, 0), artist_window + 1 - len(seed) + i)
     album_until = {seed_album: 1} if seed_album else {}
 
     available: list[tuple[float, int]] = []
@@ -85,7 +87,7 @@ def order(station: config.Station, rows: list[sqlite3.Row],
                 continue
             row = rows[index]
             artist = row["album_artist"] or row["artist"]
-            wait = max(last_artist.get(artist, -1000) + 13,
+            wait = max(last_artist.get(artist, -1000) + artist_window + 1,
                        last_album.get(row["album_id"], -1000) + 2)
             if wait <= step:
                 chosen = index
@@ -216,15 +218,18 @@ def resume_after_now_playing(conn, stations: list[config.Station], log=print) ->
             log(f"pool {st.id}: resumed after {last.get('artist')} — {last.get('title')}")
 
 
-def _recent_context(conn: sqlite3.Connection, station: config.Station) -> tuple[set[str], list[str], str]:
+def _recent_context(conn: sqlite3.Connection, station: config.Station,
+                    station_shape) -> tuple[set[str], list[str], str]:
     """The recent plays a rebuilt rotation should leave out.
 
     Newest first. The pool is a static loop, so this is the best moment to apply the
     same avoid window the picker uses: the tracks are left out of the list, and the first
     placed track may not be by an artist or on an album that just finished.
     """
-    entries = list(reversed(queue.recent(station, max(40, ARTIST_WINDOW))))
-    avoid = {str(e.get("id") or "") for e in entries[:40] if e.get("id")}
+    entries = list(reversed(queue.recent(
+        station, max(station_shape.track_window, station_shape.artist_window))))
+    avoid = {str(e.get("id") or "")
+             for e in entries[:station_shape.track_window] if e.get("id")}
     rows = {
         row["id"]: row
         for row in track_queries.tracks_by_ids(
@@ -237,7 +242,7 @@ def _recent_context(conn: sqlite3.Connection, station: config.Station) -> tuple[
     for entry in entries:
         row = rows.get(str(entry.get("id") or ""))
         name = (row["album_artist"] or row["artist"]) if row is not None else entry.get("artist") or ""
-        if name and len(artists) < ARTIST_WINDOW:
+        if name and len(artists) < station_shape.artist_window:
             artists.append(name)
         if not album and row is not None and row["album_id"]:
             album = str(row["album_id"])
@@ -261,19 +266,22 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
     for st in stations:
         rows = rules.rows_for_station(conn, st)
         known = rows
+        st_shape = shape.of(known)
         if st.exclude_instrumental and tag_map:
             kept = [r for r in rows
                     if not tag_store.instrumental(tag_map.get(r["id"]))]
             if kept:
                 rows = kept
-        avoid, recent_artists, last_album = _recent_context(conn, st)
+        avoid, recent_artists, last_album = _recent_context(conn, st, st_shape)
         if avoid:
             kept = [r for r in rows if r["id"] not in avoid]
             # A tiny station must still have a rotation; only drop the recent
             # tracks while at least half of it is left.
             if len(kept) >= max(1, len(rows) // 2):
                 rows = kept
-        ordered = order(st, rows, seed_artists=recent_artists, seed_album=last_album)
+        ordered = order(st, rows, seed_artists=recent_artists,
+                        seed_album=last_album,
+                        artist_window=st_shape.artist_window)
         st.pool_file.parent.mkdir(parents=True, exist_ok=True)
         pairs: list[tuple[str, str]] = []
         seen: set[str] = set()

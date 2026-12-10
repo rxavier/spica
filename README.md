@@ -36,18 +36,19 @@ sits at roughly 190 MB and a few percent of one core.
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
 - **Rules and live guards.** A station's genres, artists and years define what may play.
   On top of that, every pick removes what is on air (pick or rotation), everything
-  queued, the last 40 picked tracks, the current artist plus the last 11 picked artists,
-  and the album on air. A year-escape guard also forces an exit after a tight run of
-  years: it is hard, not a station toggle.
+  queued, the last N picked tracks, the current artist plus the last N picked artists,
+  and the album on air. N is not fixed: it comes from the station's own shape (see
+  [Station shape](#station-shape)). A year-escape guard also forces an exit after a
+  tight run of years: it is hard, not a station toggle.
 - **Analysis is honest about itself.** Each track is analysed once with AcousticBrainz's
   own extractor; the picker scores the stored embedding.
   When too little of a station is analysed, it draws randomly, with the same guards —
   random with repeat guards, not "less good".
 - **Repeat penalties, when you want them.** Year and artist are on by default for new
   stations; genre is off. Three independent toggles lower the score of a candidate
-  whose key is common in the last 40 picks, weighted toward the newest picks. They never
-  remove a track; the ranker still picks the best of what is on offer, just with a nudge
-  away from the recent lane.
+  whose key is common in the station's repeat window, weighted toward the newest picks.
+  They never remove a track; the ranker still picks the best of what is on offer, just
+  with a nudge away from the recent lane.
 - **The rotation is the fallback.** By default the picker programs whenever the station
   is on air; a station can set `always_pick: false` to pick only while somebody is
   listening. The pool of the station's tracks fills the gaps (cold start, ranker
@@ -105,7 +106,7 @@ A station is a set of rules, not a playlist:
 | `pick_k` | how many candidates the sample chooses from (1–500, default 16) |
 | `pick_temperature` | how flat that sample is (0.05–5, default 0.5) |
 | `always_pick` | program even when nobody is listening (default on) |
-| `penalize_genre` / `penalize_year` / `penalize_artist` | soft recency-weighted repeat penalties over the last 40 picks; year and artist default on for new stations |
+| `penalize_genre` / `penalize_year` / `penalize_artist` | soft recency-weighted repeat penalties over the station's repeat window; year and artist default on for new stations |
 | `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
 | `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
 | `penalize_transition` | soft penalty on large energy/valence jumps from the last aired track |
@@ -146,6 +147,27 @@ their ceiling is under 100 plays, or half their tracks are at zero. A band that 
 leave the station with nothing is ignored as well. A track with no figure at all (no
 recording MBID, or no ListenBrainz match) is unknown and passes.
 
+### Station shape
+
+The picker's windows are not fixed counts. The station's eligible rows define its shape
+once per index rebuild: tracks, distinct artists, distinct years and the year span. From
+those:
+
+| window | formula |
+|---|---|
+| hard track ban | `clamp(round(sqrt(tracks)), 48, 80)` picks |
+| hard artist ban | `clamp(round(sqrt(artists)), 12, 48)` picks |
+| repeat-penalty window | equal to the hard track window |
+| recency half-life | `round(repeat window / 3.3)` picks |
+| year-escape short span | `clamp(round(year span / 30), 1, 2)` years |
+| year-escape long span | `clamp(round(year span / 10), 3, 6)` years |
+| year-escape radius | `clamp(round(year span / 6), 2, 10)` years |
+| year-escape cooldown | `clamp(round(artist window / 2), 4, 12)` picks |
+
+A large station gets a longer track and artist window than a small one; a narrow year
+range gets a narrower escape. These are derived, not station settings: the station's own
+pool is the input.
+
 ### Repeat penalties
 
 Temperature is not the same lever as offering fewer tracks. Raising it samples
@@ -153,32 +175,32 @@ lower-ranked tracks from the *same* neighbourhood; a repeat penalty nudges the s
 away from whatever has been over-represented recently.
 
 Three independent toggles: **genre**, **year** and **artist**. When one is on, every
-candidate loses score in proportion to that key's count in the last 40 picks, on one shape
-and one cap for all three axes:
+candidate loses score in proportion to that key's count in the station's repeat window
+(equal to the hard track window), on one shape and one cap for all three axes:
 
 ```
-penalty = min(8, ramp(axis) × weighted_count_in_last_40)
-ramp: genre 0.2, year 0.2, artist 1.0
+penalty = min(8, ramp(axis) × weighted_count_in_repeat_window)
+ramp: genre 8/repeat_window, year 8/repeat_window, artist 1.0
 ```
 
 The count is weighted by recency: the newest pick weighs 1 and a pick `age`
-positions back weighs `0.5 ** (age / 12)`. Weights are normalised so the window
-still sums to 40, which keeps the old scale for an evenly spread history while
-making a recent run hit much harder. The ramp is the only per-axis number: what
-one recent airing costs. Genre and year cost
-**0.2**, so they reach the cap only when a genre or era fills the window. An artist costs
-**1.0**, and the 11-pick artist guard means a count of 1 can only come from an artist last
-aired 12–40 picks ago, so that axis tops out around **4 logits** in normal operation — the
-ramp stays linear across the rotation the guards allow instead of flattening into a ban.
-The first repeat is never free on any axis: that one old airing is exactly the "bring them
-back yet?" question. The artist key is the guards' key, the album artist normalised, so a
-`"X feat. Y"` credit counts as X. The cap is what bounds the penalty when the guard ladder
-drops the artist window in a nearly-exhausted library, where the count could otherwise run
-to forty. The year axis uses equal-population deciles of the station's own known years, not
-calendar decades.
+positions back weighs `0.5 ** (age / half_life)`, where the half-life is the station's
+repeat window divided by 3.3 (15–24 picks for the current ranges). Weights are normalised
+so the window sums to its length, which keeps the scale for an evenly spread history while
+making a recent run hit much harder. The ramp is the only per-axis number: what one recent
+airing costs. Genre and year cost `8 / repeat_window` per weighted airing (roughly
+0.10–0.17), so they reach the cap only when a genre or era fills the window. An artist
+costs **1.0**; the hard artist guard spaces an artist by the station's artist window, so
+the count inside the repeat window stays bounded and the axis stays linear instead of
+flattening into a ban. The first repeat is never free on any axis: that one old airing is
+exactly the "bring them back yet?" question. The artist key is the guards' key, the album
+artist normalised, so a `"X feat. Y"` credit counts as X. The cap bounds the penalty when
+the guard ladder drops the artist window in a nearly-exhausted library, where the count
+could otherwise run to the window length. The year axis uses equal-population deciles of
+the station's own known years, not calendar decades.
 
 Nothing is removed and no seats are reserved. The hard guards (the current track plus the
-last 40 picks, the current artist plus the last 11 picked artists, album adjacency) stay,
+station's track window, the current artist plus its artist window, album adjacency) stay,
 and a candidate with a high enough score can still win.
 The defaults are year and artist on, genre off for new stations. A station created
 before 0.20 has no explicit `penalize_year` / `penalize_artist` keys, so it gains both
@@ -192,15 +214,16 @@ one.
 
 The repeat penalties are local: the cheapest move is usually the adjacent bucket, so a
 soft year penalty alone can move the circle instead of breaking it. The year-escape guard
-is the non-local backstop. The trigger is progressive over the most recent suffix: three
-picks in the same year, four within three years, five within four, and six within five.
-The first matching suffix wins; the next two picks must be more than ten years from its
-median. The three- and four-pick windows need every year; the five- and six-pick windows
-need at least four known years. If that leaves fewer than 40 candidates the radius shrinks
-through 8, 6, 4 and 2 years; if even the smallest radius is too tight the guard falls
+is the non-local backstop. The trigger has three checkpoints over the most recent suffix:
+three picks in the same year, four within the station's short span (1–2 years), and six
+within its long span (3–6 years). The first matching suffix wins; the next two picks must
+be more than the station's radius (2–10 years) from its median. The three- and four-pick
+windows need every year; the six-pick window needs at least four known years. If that
+leaves fewer than a third of the candidates (capped at 40) the radius shrinks from the
+station's radius down to 2 years; if even the smallest radius is too tight the guard falls
 back to the normal set rather than risking silence. Unknown-year tracks do not count as
 an escape while any known-year outsider fits; they are admitted only by the last-resort
-pass. A seven-pick cooldown follows an escape, and the state resets on picker restart.
+pass. A cooldown of 4–12 picks follows an escape, and the state resets on picker restart.
 This guard is always on; the soft year penalty remains an optional nudge.
 
 ### Vibe filters

@@ -8,6 +8,7 @@ list, and the first placement is seeded with the artists and album that just air
 from __future__ import annotations
 
 from spica import config, navidrome, pool, queue, subsonic
+from spica.picker import shape
 from spica.queries import features as feature_queries
 from tests.factories import insert_track, insert_tracks
 
@@ -149,7 +150,8 @@ def _reference_order(station, rows, salt, seed_artists=None, seed_album=""):
     """The original linear scan, kept here as the behavioural reference."""
     scored = sorted(rows, key=lambda row: pool._score(station, row, salt))
     out = []
-    recent_artists = list(seed_artists or [])[-pool.ARTIST_WINDOW:]
+    artist_window = shape.of(rows).artist_window
+    recent_artists = list(seed_artists or [])[-artist_window:]
     recent_albums = [seed_album] if seed_album else []
     remaining = list(scored)
     while remaining:
@@ -157,7 +159,7 @@ def _reference_order(station, rows, salt, seed_artists=None, seed_album=""):
             if row["album_id"] in recent_albums[-1:]:
                 continue
             who = row["album_artist"] or row["artist"]
-            if who in recent_artists[-pool.ARTIST_WINDOW:]:
+            if who in recent_artists[-artist_window:]:
                 continue
             out.append(row)
             recent_artists.append(who)

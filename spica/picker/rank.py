@@ -25,22 +25,32 @@ from .schemas import Pick
 # The checkpoint's maximum is six, but training's effective context was 2-3.
 # Three keeps the track on air and the two picks that actually shape it.
 CONTEXT = 3
-# Guard relaxation when the full set leaves nothing playable: drop the pick-history
-# track window, then the pick-history artist window, then album adjacency. The
-# current track and everything queued stay blocked in every rung.
-LADDER = (
-    (memory.TRACK_PICKS, memory.ARTIST_PICKS, True),
-    (0, memory.ARTIST_PICKS, True),
-    (0, 0, True),
-    (0, 0, False),
-)
+
+
+def _ladder(shape):
+    """Guard relaxation when the full set leaves nothing playable.
+
+    Drop the pick-history track window, then the artist window, then album
+    adjacency. The current track and everything queued stay blocked in every rung.
+    The windows come from the station's own shape, not a fixed count.
+    """
+    return (
+        (shape.track_window, shape.artist_window, True),
+        (0, shape.artist_window, True),
+        (0, 0, True),
+        (0, 0, False),
+    )
 
 
 def candidates(lib, station, *, log=None, recent=None, history=None,
-               queued=None):
+               queued=None, shape=None):
     """E minus X, relaxing the windows only when they leave nothing."""
+    if shape is None:
+        shape = lib.caches.station_shape(station)
     if recent is None:
-        recent = memory.read_recent(station, history=history, queued=queued)
+        recent = memory.read_recent(
+            station, history=history, queued=queued,
+            need=max(shape.track_window, shape.artist_window))
     rows = lib.station_rows(station)
     if not rows:
         # A station whose rules match nothing is on air with the whole library,
@@ -49,7 +59,7 @@ def candidates(lib, station, *, log=None, recent=None, history=None,
         rows = track_queries.playable_tracks(lib.conn)
         if log:
             log(f"picker: {station.id} matched nothing; using the whole library")
-    for track_picks, artist_picks, albums in LADDER:
+    for track_picks, artist_picks, albums in _ladder(shape):
         blocked = memory.guards(lib, station, track_picks=track_picks,
                                 artist_picks=artist_picks, albums=albums,
                                 recent=recent)
@@ -162,8 +172,11 @@ def pick_next(lib, station: config.Station, *,
     an A/B simulation.
     """
     rng = rng or random.Random()
-    recent = memory.read_recent(station, history=history, queued=queued)
-    rows = candidates(lib, station, recent=recent)
+    station_shape = lib.caches.station_shape(station)
+    recent = memory.read_recent(
+        station, history=history, queued=queued,
+        need=max(station_shape.track_window, station_shape.artist_window))
+    rows = candidates(lib, station, recent=recent, shape=station_shape)
     if not rows:
         return None
 
@@ -224,8 +237,10 @@ def pick_next(lib, station: config.Station, *,
     if axes:
         buckets = lib.caches.era_buckets(station)
         counts = penalties.recent_counts(
-            lib, pick_ids[-penalties.REPEAT_WINDOW:], buckets)
-        scores = scores - penalties.penalty_for_rows(analysed, counts, buckets, axes)
+            lib, pick_ids[-station_shape.repeat_window:], buckets,
+            half_life=station_shape.half_life)
+        scores = scores - penalties.penalty_for_rows(
+            analysed, counts, buckets, axes, window=station_shape.repeat_window)
     current_ids = []
     if station.penalize_transition and tag_map:
         # The jump is measured from what is on air, not from the last pick: someone
@@ -259,17 +274,20 @@ def pick_next(lib, station: config.Station, *,
         if "genre" in axes:
             genre = str(row["genre"] or "")
             penalty_detail["genre"] = round(
-                penalties.axis_penalty("genre", counts["genre"].get(genre, 0))
+                penalties.axis_penalty("genre", counts["genre"].get(genre, 0),
+                                       station_shape.repeat_window)
                 if genre else 0.0, 3)
         if "year" in axes:
             era = buckets.of(penalties.effective_year(row))
             penalty_detail["year"] = round(
-                penalties.axis_penalty("year", counts["year"].get(era, 0))
+                penalties.axis_penalty("year", counts["year"].get(era, 0),
+                                       station_shape.repeat_window)
                 if era is not None else 0.0, 3)
         if "artist" in axes:
             artist = penalties.effective_artist(row)
             penalty_detail["artist"] = round(
-                penalties.axis_penalty("artist", counts["artist"].get(artist, 0))
+                penalties.axis_penalty("artist", counts["artist"].get(artist, 0),
+                                       station_shape.repeat_window)
                 if artist else 0.0, 3)
     if station.penalize_transition and tag_map:
         penalty_detail["transition"] = round(

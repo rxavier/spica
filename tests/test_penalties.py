@@ -99,12 +99,15 @@ def test_the_first_repeat_is_penalized():
 
 
 def test_every_axis_reaches_the_same_cap():
-    for axis, ramp in penalties.RAMP.items():
-        airings = round(penalties.CAP / ramp)
-        assert penalties.axis_penalty(axis, airings) == pytest.approx(penalties.CAP)
-        # Above the cap it stays there: the ladder can zero the artist window and
-        # push a count past anything the guards allow.
+    for axis in ("genre", "year"):
+        assert penalties.axis_penalty(
+            axis, penalties.REPEAT_WINDOW) == pytest.approx(penalties.CAP)
         assert penalties.axis_penalty(axis, 400) == pytest.approx(penalties.CAP)
+    airings = round(penalties.CAP / penalties.RAMP["artist"])
+    assert penalties.axis_penalty("artist", airings) == pytest.approx(penalties.CAP)
+    # Above the cap it stays there: the ladder can zero the artist window and
+    # push a count past anything the guards allow.
+    assert penalties.axis_penalty("artist", 400) == pytest.approx(penalties.CAP)
 
 
 def test_the_artist_key_is_the_guard_key():
@@ -231,3 +234,11 @@ def test_a_block_of_identical_durations_is_never_short():
     # The midpoint of a tie block larger than the decile crosses Q.
     cdf = penalties.duration_cdf(_durations([180] * 100))
     assert cdf.shortness(180) == 0.0
+
+
+def test_the_genre_and_year_ramp_use_the_station_window():
+    assert penalties.axis_penalty("year", 40, window=40) == pytest.approx(8.0)
+    assert penalties.axis_penalty("year", 40, window=80) == pytest.approx(4.0)
+    # The artist ramp is fixed at one logit per weighted airing, independent of
+    # the genre/year window.
+    assert penalties.axis_penalty("artist", 4, window=80) == pytest.approx(4.0)

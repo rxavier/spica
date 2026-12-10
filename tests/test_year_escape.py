@@ -143,7 +143,7 @@ def test_three_consecutive_same_year_trigger(lib, station):
 
 def test_four_picks_within_two_years_trigger(lib, station):
     with lib.conn:
-        lib.conn.execute("UPDATE tracks SET year = 1980 WHERE id IN ('t00', 't01')")
+        lib.conn.execute("UPDATE tracks SET year = 1960 WHERE id IN ('t00', 't01')")
         lib.conn.execute("UPDATE tracks SET year = 2020 WHERE id = 't02'")
         lib.conn.execute("UPDATE tracks SET year = 2021 WHERE id = 't03'")
         lib.conn.execute("UPDATE tracks SET year = 2022 WHERE id = 't04'")

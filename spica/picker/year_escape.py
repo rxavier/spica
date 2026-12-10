@@ -34,11 +34,7 @@ from . import penalties
 
 WINDOW = 6
 MIN_KNOWN = 4
-# (picks, allowed year span) checkpoints, shortest first.
-CHECKPOINTS = {3: 0, 4: 2, 6: 6}
-BAN_RADIUS = 10
 HOLD = 2
-COOLDOWN = 7
 MIN_CANDIDATES = 40
 
 
@@ -89,9 +85,15 @@ def recent_years(lib, picks, window: int = WINDOW) -> list[int]:
     return [year for year in recent_pick_years(lib, picks, window) if year > 0]
 
 
-def allowed_span(n: int) -> int | None:
+def allowed_span(n: int, station_shape) -> int | None:
     """The year span a run of ``n`` picks may cover before it is an escape."""
-    return CHECKPOINTS.get(n)
+    if n == 3:
+        return 0
+    if n == 4:
+        return station_shape.escape_short
+    if n == 6:
+        return station_shape.escape_long
+    return None
 
 
 def _outside(rows, center: float, radius: int, *, include_unknown: bool = False) -> list:
@@ -110,8 +112,8 @@ def _outside(rows, center: float, radius: int, *, include_unknown: bool = False)
 
 
 def _keep_at_least(rows) -> int:
-    # A small station cannot satisfy 40 outsiders; scale the floor down so the
-    # guard still works without emptying the candidate set.
+    # The floor is a third of the candidates, capped at 40, so a small station
+    # still has room to escape without emptying the set.
     return max(1, min(MIN_CANDIDATES, len(rows) // 3))
 
 
@@ -120,27 +122,32 @@ def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
     if not enabled or not rows:
         return rows
     st = state(station.id)
+    station_shape = lib.caches.station_shape(station)
     now = st.pick
     st.pick += 1
     keep = _keep_at_least(rows)
     st.fired = False
+    radii = sorted(
+        {radius for radius in (station_shape.escape_radius, 8, 6, 4, 2)
+         if radius <= station_shape.escape_radius}, reverse=True)
 
     # A ban that was set on a previous pick still has to be honoured.
     if now < st.until and st.center is not None:
-        for radius in (BAN_RADIUS, 8, 6, 4, 2):
+        for radius in radii:
             out = _outside(rows, st.center, radius)
             if len(out) >= keep:
                 return out
         out = _outside(rows, st.center, 2, include_unknown=True)
         return out if len(out) >= keep else rows
 
-    if now - st.last_escape < COOLDOWN:
+    if now - st.last_escape < station_shape.escape_cooldown:
         return rows
 
     years = recent_pick_years(lib, recent.picks)
     center = None
-    for n, span in CHECKPOINTS.items():
-        if len(years) < n:
+    for n in (3, 4, 6):
+        span = allowed_span(n, station_shape)
+        if span is None or len(years) < n:
             continue
         known = [year for year in years[-n:] if year > 0]
         if len(known) < min(n, MIN_KNOWN):
@@ -151,7 +158,7 @@ def apply(lib, station, rows, recent, *, enabled: bool = True) -> list:
     if center is None:
         return rows
 
-    for radius in (BAN_RADIUS, 8, 6, 4, 2):
+    for radius in radii:
         out = _outside(rows, center, radius)
         if len(out) >= keep:
             st.last_escape = now
@@ -175,6 +182,6 @@ def fired(station_id: str) -> bool:
     return state(station_id).fired
 
 
-__all__ = ["BAN_RADIUS", "CHECKPOINTS", "COOLDOWN", "HOLD", "MIN_CANDIDATES",
-           "MIN_KNOWN", "WINDOW", "State", "allowed_span", "apply", "fired",
-           "recent_pick_years", "recent_years", "reset", "state"]
+__all__ = ["HOLD", "MIN_CANDIDATES", "MIN_KNOWN", "WINDOW", "State",
+           "allowed_span", "apply", "fired", "recent_pick_years", "recent_years",
+           "reset", "state"]

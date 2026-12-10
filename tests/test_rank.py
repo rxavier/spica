@@ -77,7 +77,7 @@ def lib(tmp_path, monkeypatch, station):
     return Library(conn)
 
 
-def test_candidates_drop_the_last_forty_picks_on_air_and_queued(
+def test_candidates_drop_the_track_window_on_air_and_queued(
         lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: ["t44"])
     _history(station, [f"t{i:02d}" for i in range(40)])
@@ -494,9 +494,9 @@ def test_a_pick_before_a_long_rotation_run_is_still_in_the_guard(lib, station):
     assert [int(vector[0]) for vector in context] == [3], (
         "the current pick is alone; the rotation run before it is a gap"
     )
-    assert "t00" in blocked.ids, "the earlier pick is still in the 40-pick window"
+    assert "t00" in blocked.ids, "the earlier pick is still in the track window"
     assert navidrome.name_key("A00") in blocked.artists, (
-        "the earlier pick's artist is still in the 12-artist guard"
+        "the earlier pick's artist is still in the artist window"
     )
 
 

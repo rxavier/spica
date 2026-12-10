@@ -247,15 +247,15 @@
         <div class="toggles">
           <label class="toggle"><input type="checkbox" name="penalize_genre" value="on"
                  {% if item.penalize_genre %}checked{% endif %}>
-            <span>genre</span><em>last 40</em></label>
+            <span>genre</span><em>station window</em></label>
           <label class="toggle"><input type="checkbox" name="penalize_year" value="on"
                  {% if item.penalize_year %}checked{% endif %}>
-            <span>year</span><em>last 40</em></label>
+            <span>year</span><em>station window</em></label>
           <label class="toggle"><input type="checkbox" name="penalize_artist" value="on"
                  {% if item.penalize_artist %}checked{% endif %}>
-            <span>artist</span><em>last 40</em></label>
+            <span>artist</span><em>station window</em></label>
         </div>
-        <p class="hint">Lowers the score of a candidate whose genre, year bucket or artist is common in the last 40 picks, weighted toward the newest. Nothing is removed.</p>
+        <p class="hint">Lowers the score of a candidate whose genre, year bucket or artist is common in the station's repeat window, weighted toward the newest. Nothing is removed.</p>
       </div>
       <div>
         <h3>Vibe</h3>

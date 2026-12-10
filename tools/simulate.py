@@ -221,6 +221,7 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
         for label in labels.get(track_id) or []:
             pick_labels[label] += 1
 
+    station_shape = lib.caches.station_shape(station)
     return {
         "station": station.id,
         "steps": len(ids),
@@ -255,7 +256,10 @@ def simulate(station, steps: int, *, seed: int, start: list[str] | None = None,
                       + (["instrumental"] if station.exclude_instrumental else [])
                       + (["transition"] if station.penalize_transition else [])),
         "penalized_picks": penalized,
-        "repeat_window": penalties.REPEAT_WINDOW,
+        "artist_window": station_shape.artist_window,
+        "track_window": station_shape.track_window,
+        "repeat_window": station_shape.repeat_window,
+        "half_life": station_shape.half_life,
         "top_genres": genres.most_common(6),
         "top_eras": eras.most_common(6),
         "score_ratio": round(sum(ratios) / len(ratios), 3) if ratios else None,
@@ -286,8 +290,10 @@ def report(result: dict) -> str:
         f"  cosine: consecutive {result['cosine_consecutive']}, "
         f"head {result['cosine_to_first_head']} mid {result['cosine_to_first_mid']} "
         f"tail {result['cosine_to_first_tail']} last {result['cosine_to_first_last']}",
+        f"  windows: artist {result['artist_window']} / track "
+        f"{result['track_window']} / repeat {result['repeat_window']} "
+        f"(half-life {result['half_life']})",
         f"  penalties: {', '.join(result['penalties']) or 'off'} "
-        f"window={result['repeat_window']} "
         f"applied {result['penalized_picks']}/{result['steps']}",
         f"  genres {result['top_genres']}  eras {result['top_eras']}  "
         f"score ratio {result['score_ratio']}",
