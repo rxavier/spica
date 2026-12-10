@@ -29,5 +29,5 @@ model-facing concept any more.
 | year wait | `spica/years.py` | Analysis holds back only the tracks whose year unit is still pending; there is no global coverage gate. |
 | tag | `spica/tags.py`, `track_tags` | Spotify-style valence/energy/danceability/instrumentalness/etc. predicted from the low-level vector. |
 | instrumental filter | `Station.exclude_instrumental` | Hard drop of tracks with tagger instrumentalness ≥ 0.8. |
-| transition penalty | `Station.penalize_transition` | Soft score penalty on candidates far from the last aired track across energy, valence, acousticness, danceability and AB BPM, with each axis scaled by the station's IQR. |
+| transition penalty | `Station.penalize_transition` | Soft score penalty on candidates far from the last aired track across energy, valence, acousticness, danceability and AB BPM, with each axis scaled by the station's IQR; BPM is folded to the nearest octave. |
 | fragment chain penalty | `picker/penalties.py`, `DurationCDF` | Soft logit penalty on a candidate in the station's shortest 10% of durations when the track on air is in the same tail. |
