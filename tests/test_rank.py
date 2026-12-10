@@ -137,6 +137,11 @@ def test_the_diverse_pool_fills_back_up_when_players_run_out():
     assert got == [0, 1, 2]
 
 
+class _FirstSeat:
+    def choices(self, population, weights):
+        return [population[0]]
+
+
 class _SecondSeat:
     """A stand-in RNG that always takes the second candidate of a group."""
 
@@ -178,6 +183,32 @@ def test_a_lower_draw_can_lose_the_artist_its_seat():
     assert got == [2]
 
 
+def test_only_the_artists_best_four_are_drawable():
+    scores = np.array([10.0, 9.9, 9.8, 9.7, 9.6, 9.5], dtype=np.float32)
+    rows = [{"artist": "A", "album_artist": "A", "album_id": f"a{i}"}
+            for i in range(6)]
+    one = config.Station(id="x", name="X", pick_k=1)
+    got = [int(i) for i in rank.top_candidates(scores, one, rows=rows,
+                                               rng=_LastSeat())]
+    # The last of the top four, not the last of the catalogue.
+    assert got == [3]
+
+
+def test_a_sampled_seat_on_a_shared_album_is_skipped():
+    scores = np.array([10.0, 1.0, 9.0, 8.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "shared"},
+        {"artist": "A", "album_artist": "A", "album_id": "a2"},
+        {"artist": "B", "album_artist": "B", "album_id": "shared"},
+        {"artist": "C", "album_artist": "C", "album_id": "c1"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=2)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows,
+                                               rng=_FirstSeat())]
+    # A takes the shared album; B's drawn seat collides, so C fills the next one.
+    assert got == [0, 3]
+
+
 def test_argmax_ignores_the_seat_draw():
     scores = np.array([5.0, 4.0, 9.0], dtype=np.float32)
     rows = [
@@ -205,6 +236,14 @@ def test_artist_rank_counts_only_the_artists_own_higher_songs():
     assert rank._artist_rank(scores, rows, 3) == 1
     assert rank._artist_rank(
         scores, [{"artist": "", "album_artist": ""}], 0) is None
+
+
+def test_artist_rank_breaks_ties_by_candidate_order():
+    scores = np.array([5.0, 5.0, 4.0], dtype=np.float32)
+    rows = [{"artist": "A", "album_artist": "A"}] * 3
+    assert rank._artist_rank(scores, rows, 0) == 1
+    assert rank._artist_rank(scores, rows, 1) == 2
+    assert rank._artist_rank(scores, rows, 2) == 3
 
 
 def test_a_tiny_station_relaxes_rather_than_going_empty(lib, station, monkeypatch):
@@ -397,6 +436,7 @@ def test_the_soft_track_penalty_survives_past_the_hard_window(
                           rng=random.Random(0))
 
     assert pick.track.id == "t08", pick.track.id
+    assert "track" not in pick.penalty_detail, "a zero cost is not logged"
     shown = {entry["id"]: entry for entry in pick.detail()["top"]}
     assert shown["t09"]["raw"] - shown["t09"]["score"] > 1.0
 

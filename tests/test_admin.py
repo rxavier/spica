@@ -257,6 +257,7 @@ def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     _write_pick(state, "example", strategy="topk",
                 penalties=["genre", "transition", "fragment chain"], year_escape=True,
                 year=2003, score=2.8, post=2.1, ceiling=3.0,
+                artist_rank=3,
                 penalty_detail={"genre": 0.4, "transition": 0.3, "fragment chain": 0.0},
                 top=[{"id": "t1", "artist": "Artist", "title": "Title",
                       "year": 2003, "raw": 2.8, "score": 1.5}])
@@ -275,6 +276,7 @@ def test_the_queue_has_station_tabs_and_the_pick_detail(console):
     assert "penalties evaluated: genre, transition, fragment chain" in page
     assert "fragment chain 0.000" in page
     assert "year escape: fired" in page
+    assert "artist seat: rank 3" in page
     assert "was embedded" not in page
     assert "candidates" not in page
 

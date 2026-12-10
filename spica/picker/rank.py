@@ -18,7 +18,7 @@ import random
 
 import numpy as np
 
-from .. import config, navidrome
+from .. import config
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
 from . import memory, penalties, year_escape
@@ -104,7 +104,9 @@ def _context(lib, station, embeddings, history=None, queued=None, recent=None):
 # The within-artist draw. Static for every station: the seat for an artist is
 # sampled from its best few available tracks instead of taking the argmax, so a
 # catalogue does not collapse onto one song when the hard track window releases
-# it. Four seats and temperature 1.0 are deliberately not station settings.
+# it. Both constants are deliberately not station settings. SEAT_TEMPERATURE is
+# measured in the ranker's own logits, so 1.0 is the raw scale; the station's
+# pick_temperature shapes the draw across seats, never inside an artist.
 SEAT_CANDIDATES = 4
 SEAT_TEMPERATURE = 1.0
 
@@ -121,6 +123,11 @@ def _seat_draw(scores: np.ndarray, indices: list[int],
     return int(rng.choices(indices, weights=weights.tolist())[0])
 
 
+def _artist_key(row) -> str:
+    """The guard's artist key, shared by seat grouping and rank reporting."""
+    return penalties.effective_artist(row)
+
+
 def _diverse_exact(scores: np.ndarray, rows, k: int) -> np.ndarray:
     """The best k, keeping one track per artist and album (deterministic)."""
     chosen: list[int] = []
@@ -130,7 +137,7 @@ def _diverse_exact(scores: np.ndarray, rows, k: int) -> np.ndarray:
     for i in np.argsort(-scores, kind="stable"):
         index = int(i)
         row = rows[index]
-        artist = navidrome.name_key(row["album_artist"] or row["artist"] or "")
+        artist = _artist_key(row)
         album = row["album_id"] or ""
         if (artist and artist in artists) or (album and album in albums):
             rest.append(index)
@@ -169,7 +176,7 @@ def _diverse(scores: np.ndarray, rows, k: int,
     for i in np.argsort(-scores, kind="stable"):
         index = int(i)
         row = rows[index]
-        artist = navidrome.name_key(row["album_artist"] or row["artist"] or "")
+        artist = _artist_key(row)
         # Rows without an artist identity each keep their own seat, as before.
         groups.setdefault(artist or f"\x00{index}", []).append(index)
 
@@ -233,14 +240,26 @@ def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
 
 
 def _artist_rank(scores: np.ndarray, rows, index: int) -> int | None:
-    """The chosen track's place in its artist's own score ranking (1 = top)."""
-    artist = penalties.effective_artist(rows[index])
+    """The chosen track's ordinal place in its artist's own score ranking.
+
+    1 is the artist's top-scoring song. Ties break by candidate order, matching
+    the stable sort the seat draw uses, so two equal scores do not both report 1.
+    """
+    artist = _artist_key(rows[index])
     if not artist:
         return None
-    return 1 + sum(
-        1 for j, row in enumerate(rows)
-        if float(scores[j]) > float(scores[index])
-        and penalties.effective_artist(row) == artist)
+    mine = float(scores[index])
+    higher = 0
+    ties_before = 0
+    for j, row in enumerate(rows):
+        if _artist_key(row) != artist:
+            continue
+        value = float(scores[j])
+        if value > mine:
+            higher += 1
+        elif value == mine and j < index:
+            ties_before += 1
+    return 1 + higher + ties_before
 
 
 def pick_next(lib, station: config.Station, *,
@@ -395,10 +414,11 @@ def pick_next(lib, station: config.Station, *,
                 [row], tag_map, bpm_map, transition_scale, current_ids)[0]), 3)
     if chain_active:
         penalty_detail["fragment chain"] = round(float(chain_scores[index]), 3)
-    penalty_detail["track"] = round(
-        penalties.axis_penalty("track",
-                               track_seen.get(str(row["id"] or ""), 0.0),
-                               station_shape.track_repeat_window), 3)
+    track_cost = penalties.axis_penalty(
+        "track", track_seen.get(str(row["id"] or ""), 0.0),
+        station_shape.track_repeat_window)
+    if track_cost:
+        penalty_detail["track"] = round(track_cost, 3)
 
     if station.pick_mode == "argmax":
         shown = _diverse(scores, analysed, min(8, len(scores)))

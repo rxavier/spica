@@ -10,7 +10,7 @@ model-facing concept any more.
 | guards | `spica/picker/memory.py` | On air, queued, the current track plus the station's track window, the current artist plus its artist window, and the album on air. The windows are derived from the station's shape, not fixed counts. |
 | station shape | `picker/shape.py` | Tracks, distinct artists, distinct years and year span. Source of the derived track/artist/repeat windows and the year-escape spans, radius and cooldown. |
 | context | `rank._context` | The track on air plus the picks behind it, back to the most recent rotation (at most six); a rotation run is a gap, not context. |
-| top-k | `rank._draw` | Sample from the k best scores, thinned to one track per artist and album, with a temperature. |
+| top-k | `rank._diverse` | Sample from the k best seats, one per artist and album. Each artist's seat is drawn from its best four available songs at a fixed temperature of 1.0; the seats are then sampled with the station's temperature. |
 | argmax | `rank._draw` | Take the single best score. |
 | fallback | `rank.pick_next` | A uniform draw when there is no context or too little coverage. |
 | coverage | `features.coverage` | Share of playable tracks with features, and with embeddings. |
@@ -23,7 +23,7 @@ model-facing concept any more.
 | shelf (genres) | rollup | The operator's grouping of fine genre labels for station selection. |
 | popularity | `spica/popularity.py`, `track_popularity` | ListenBrainz listen counts, ranked as a percentile inside the artist; a station's min/max band reads it. |
 | era bucket | `picker/penalties.py` | An equal-population decile of the station's known years, not a calendar decade. |
-| repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a recency-weighted genre, year bucket or artist count in the station's repeat window, on one ramp and one cap. The newest pick weighs 1 and a pick `age` back weighs `0.5 ** (age/half_life)`, with the half-life derived from the repeat window. The first repeat is never free; the artist axis stays linear because the hard artist guard spaces the airings. |
+| repeat penalty | `picker/penalties.py`, `Station.penalize_*` | A score reduction proportional to a recency-weighted genre, year bucket, artist or track count, on one ramp and one cap. Genre/year/artist are station toggles over the station's repeat window; the track axis is always on, keyed on the track id, and looks over twice the hard track ban. The newest pick weighs 1 and a pick `age` back weighs `0.5 ** (age/half_life)`, with the half-life derived from each window. The first repeat is never free; the artist axis stays linear because the hard artist guard spaces the airings, and the track axis is a ~1.6-logit nudge because the hard track guard admits only one airing into the soft window. |
 | year escape | `picker/year_escape.py` | Hard guard with three checkpoints: 3 picks in the same year, 4 within the station's short year span, 6 within its long span. The first matching recent suffix forces the next two picks outside a median-centred band, with a station-scaled radius, a 4–12 pick cooldown and a state reset on restart. Unknown-year tracks are not an escape unless no known-year outsider fits. |
 | year unit | `spica/years.py` | One release (or lone recording) looked up once; `year_lookups` remembers hits and misses. |
 | year wait | `spica/years.py` | Analysis holds back only the tracks whose year unit is still pending; there is no global coverage gate. |

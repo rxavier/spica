@@ -122,6 +122,16 @@ def test_track_counts_weight_newer_airings_more_heavily():
     assert sum(counts.values()) == pytest.approx(2.0)
 
 
+def test_track_counts_sum_every_airing_of_the_same_id():
+    counts = penalties.track_counts(["a", "b", "a"], half_life=1)
+    ages = np.arange(2, -1, -1, dtype=np.float32)
+    raw = np.power(0.5, ages, dtype=np.float32)
+    weights = raw * (3.0 / raw.sum())
+    assert counts["a"] == pytest.approx(float(weights[0] + weights[2]))
+    assert counts["b"] == pytest.approx(float(weights[1]))
+    assert sum(counts.values()) == pytest.approx(3.0)
+
+
 def test_track_penalty_keys_on_the_track_id():
     candidates = [{"id": "a"}, {"id": "b"}]
     got = penalties.track_penalty_for_rows(
