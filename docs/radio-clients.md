@@ -328,7 +328,7 @@ and the status JSON shows the same string, plus `genre: "various"` and
   deployment applies the same two blocks once by hand (see `deploy/README.md`), and
   the startup log warns while either is missing.
 - `/stations.m3u` uses the public URL, adds `radio="true"` and the first genre as the
-  group. `/{station}.m3u` and `/{station}.pls` are the simple forms Transistor reads;
+  group. `/{station}.m3u` and `/{station}.pls` are the plain one-station forms;
   `/{station}.xspf` and `/stations.xspf` carry title, image and homepage.
 - Stations accept `tagline` (the console calls it the description), `tags`,
   `language`, `country` and a logo (uploaded or an absolute URL). `output.icecast`

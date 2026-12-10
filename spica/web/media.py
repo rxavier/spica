@@ -49,9 +49,9 @@ def _m3u(base: str, stations: list, *, extended: bool) -> Response:
 
     The extended form is what Kodi's PVR IPTV Simple Client reads: `tvg-logo` for
     the channel picture, `group-title` for the group and `radio="true"` so the
-    channel is treated as radio. Transistor reads only `#EXTINF:-1,Name`, so the
-    single-station file stays in that simple shape: importing it gives the station
-    a real name instead of the URL.
+    channel is treated as radio. Some players read only the plain
+    `#EXTINF:-1,Name` form, so the single-station file stays in that simple shape:
+    importing it gives the station a real name instead of the URL.
     """
     lines = ["#EXTM3U"]
     for st in stations:
@@ -75,7 +75,7 @@ def _m3u(base: str, stations: list, *, extended: bool) -> Response:
 
 
 def _pls(base: str, station) -> Response:
-    """A one-station PLS. Transistor reads `Title1`/`File1` natively."""
+    """A one-station PLS: `Title1`/`File1` are the fields every PLS reader knows."""
     name = _one_line(station.name)
     body = "\n".join(
         [
@@ -137,14 +137,14 @@ def all_playlist(request: Request):
 
 @router.get("/{station_id}.m3u")
 def station_playlist(station_id: str, request: Request):
-    """One station, in the simple shape Transistor and VLC can name."""
+    """One station, in the plain shape simple players can name."""
     st = station_or_404(station_id)
     return _m3u(public_base(request), [st], extended=False)
 
 
 @router.get("/{station_id}.pls")
 def station_playlist_pls(station_id: str, request: Request):
-    """One station as PLS: the format Transistor reads most reliably."""
+    """One station as PLS, for players that read `Title1`/`File1`."""
     st = station_or_404(station_id)
     return _pls(public_base(request), st)
 
