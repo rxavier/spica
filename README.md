@@ -290,7 +290,8 @@ outside Latin-1 becomes `?` — which is the encoding those headers have always 
 
 Playlists are available in the shape each kind of player reads: `/stations.m3u` carries
 `tvg-logo`, `group-title` and `radio="true"` for Kodi and IPTV clients; `/<station>.m3u`
-and `/<station>.pls` are the simple one-station forms Transistor and VLC can name;
+and `/<station>.pls` are the plain one-station forms for players that do not read
+playlist attributes;
 `/<station>.xspf` carries the title, image and homepage. `/s/<station>/streaminfo.json`
 is the radio-browser stream-meta file, and `/api/nowplaying/<station>` is a read-only
 AzuraCast-shaped subset for dashboards and web players that expect one.

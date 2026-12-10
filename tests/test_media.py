@@ -1,6 +1,6 @@
 """Playlists, logos and the stream-meta file.
 
-The shapes here are contracts with players, not decoration: Transistor reads only
+The shapes here are contracts with players, not decoration: some players read only
 `#EXTINF:-1,Name` and PLS `Title1=`, Kodi reads the `tvg-*` attributes, and a
 directory reads `streaminfo.json` from `<icy-url>/streaminfo.json`.
 """
@@ -45,7 +45,7 @@ def station_item(cfg, station_id="example"):
     return next(item for item in items if item["id"] == station_id)
 
 
-def test_the_single_station_m3u_is_the_simple_shape_transistor_reads(media):
+def test_the_single_station_m3u_is_the_plain_shape_simple_players_read(media):
     client, _ = media
     text = client.get("/example.m3u").text
 

@@ -295,17 +295,17 @@
     <h2>Listen links</h2>
     <p class="hint">Give a player the stream URL, or import a playlist so it gets the
       station name and — where the player reads it — the logo.</p>
-    <p><code>{{ base }}/listen/{{ item.id }}</code> <span class="sub">stream</span></p>
+    <p><code>{{ base }}/listen/{{ item.id }}</code> <span class="sub">stream URL</span></p>
     <p><a href="{{ base }}/{{ item.id }}.m3u">M3U</a>
-      <span class="sub">simple — Transistor, VLC</span></p>
+      <span class="sub">one station, plain</span></p>
     <p><a href="{{ base }}/{{ item.id }}.pls">PLS</a>
-      <span class="sub">Transistor reads this most reliably</span></p>
+      <span class="sub">one station, widely supported</span></p>
     <p><a href="{{ base }}/{{ item.id }}.xspf">XSPF</a>
-      <span class="sub">title, image and homepage</span></p>
+      <span class="sub">one station, title and artwork</span></p>
     <p><a href="{{ base }}/stations.m3u">All stations (M3U)</a>
-      <span class="sub">logos and groups — Kodi, IPTV</span></p>
-    <p class="hint">Transistor names a raw stream address after the URL. Import the
-      PLS or M3U instead to get the station name.</p>
+      <span class="sub">logos and groups — Kodi/IPTV</span></p>
+    <p class="hint">Some players name a raw stream URL after the URL itself.
+      Importing a one-station playlist usually gives the station a proper name.</p>
   </section>
 
   <div class="form-actions">
