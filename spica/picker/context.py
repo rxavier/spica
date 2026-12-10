@@ -47,6 +47,9 @@ class LibraryCaches:
         self._embeddings_at = None
         self._tags = None
         self._tags_at = None
+        self._bpm = None
+        self._bpm_at = None
+        self._transition_scale_cache = None
         self._model: str | None = None
         self._ranker = None
 
@@ -199,3 +202,31 @@ class LibraryCaches:
                 return {}
             self._tags_at = now
         return self._tags
+
+    def bpm(self) -> dict[str, float]:
+        """The extractor's BPM per track, reloaded at most once a minute."""
+        store = self.feature_store()
+        if store is None:
+            return {}
+        now = time.monotonic()
+        if self._bpm is None or now - (self._bpm_at or 0.0) > 60:
+            try:
+                self._bpm = features.scalar_by_track(store, "ll_rhythm_bpm")
+            except Exception as exc:  # noqa: BLE001 - an old schema falls back
+                _warn("bpm", exc)
+                return {}
+            self._bpm_at = now
+        return self._bpm
+
+    def transition_scale(self, station: config.Station) -> penalties.TransitionScale:
+        """The station's per-axis IQRs for the transition penalty."""
+        key = (station, self.index_stamp())
+        now = time.monotonic()
+        if (self._transition_scale_cache is not None
+                and self._transition_scale_cache[0] == key
+                and now - self._transition_scale_cache[1] < 60):
+            return self._transition_scale_cache[2]
+        rows = self.station_rows(station) or track_queries.playable_tracks(self.conn)
+        scale = penalties.transition_scale(rows, self.tags(), self.bpm())
+        self._transition_scale_cache = (key, now, scale)
+        return scale

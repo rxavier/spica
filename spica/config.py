@@ -191,7 +191,8 @@ class Station:
     penalize_artist: bool = True
     # Hard filter: drop candidates whose tagger instrumentalness clears 0.8.
     exclude_instrumental: bool = False
-    # Soft penalty: prefer a candidate whose energy/valence is near the last aired track.
+    # Soft penalty: prefer a candidate whose tags are near the last aired track on
+    # energy, valence, acousticness, danceability and BPM.
     penalize_transition: bool = False
 
     def __post_init__(self) -> None:

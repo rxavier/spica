@@ -265,9 +265,9 @@
             <span>no instrumentals</span><em>tag ≥ 0.8</em></label>
           <label class="toggle"><input type="checkbox" name="penalize_transition" value="on"
                  {% if item.penalize_transition %}checked{% endif %}>
-            <span>smooth transitions</span><em>energy / valence</em></label>
+            <span>smooth transitions</span><em>five axes</em></label>
         </div>
-        <p class="hint">The instrumental filter is hard; the transition penalty softly lowers candidates whose energy or valence is far from the last track.</p>
+        <p class="hint">The instrumental filter is hard; the transition penalty softly lowers candidates far from the last track across energy, valence, acousticness, danceability and BPM.</p>
       </div>
     </div>
   </section>

@@ -175,10 +175,23 @@ def test_transition_penalty_measures_the_last_tagged_track():
 
     rows = [{"id": "close"}, {"id": "far"}]
     tag_map = {"last": tag(0.5, 0.5), "close": tag(0.55, 0.6), "far": tag(0.9, 0.1)}
-    penalty = penalties.transition_penalty(rows, tag_map, ["last"])
+    scale = penalties.TransitionScale(energy=0.5, valence=0.5,
+                                      acousticness=0.5, danceability=0.5, bpm=0.5)
+    penalty = penalties.transition_penalty(rows, tag_map, {}, scale, ["last"])
 
     assert penalty[0] == 0.0, "inside the deadband"
-    assert penalty[1] == pytest.approx(8.0 * (0.4 - 0.15))
+    assert penalty[1] == pytest.approx(
+        8.0 * (0.4 * (0.8 - 0.75) + 0.2 * (0.8 - 0.75)))
+
+
+def test_transition_penalty_uses_bpm_in_octaves():
+    rows = [{"id": "candidate"}]
+    scale = penalties.TransitionScale(bpm=0.5)
+    penalty = penalties.transition_penalty(
+        rows, {}, {"last": 120.0, "candidate": 240.0}, scale, ["last"])
+
+    assert penalty[0] == pytest.approx(
+        8.0 * 0.1 * (1.0 / 0.5 - 0.75), abs=0.01)
 
 
 def _durations(values):
@@ -242,3 +255,32 @@ def test_the_genre_and_year_ramp_use_the_station_window():
     # The artist ramp is fixed at one logit per weighted airing, independent of
     # the genre/year window.
     assert penalties.axis_penalty("artist", 4, window=80) == pytest.approx(4.0)
+
+
+def test_transition_scale_uses_the_station_iqr():
+    import numpy as np
+
+    from spica import tags as tag_store
+
+    def tag(energy, valence, acousticness, danceability):
+        values = np.zeros(len(tag_store.TARGET), dtype=np.float32)
+        for name, value in (("energy", energy), ("valence", valence),
+                            ("acousticness", acousticness),
+                            ("danceability", danceability)):
+            values[tag_store.TARGET[name]] = value
+        return values
+
+    rows = [{"id": f"t{i}"} for i in range(10)]
+    tag_map = {f"t{i}": tag(i / 10, i / 10, i / 10, i / 10)
+               for i in range(10)}
+    bpm_map = {f"t{i}": 100 + i * 10 for i in range(10)}
+
+    scale = penalties.transition_scale(rows, tag_map, bpm_map)
+
+    assert scale.energy == pytest.approx(0.45)
+    assert scale.valence == pytest.approx(0.45)
+    assert scale.acousticness == pytest.approx(0.45)
+    assert scale.danceability == pytest.approx(0.45)
+    log_bpm = np.log2([100 + i * 10 for i in range(10)])
+    expected = np.percentile(log_bpm, 75) - np.percentile(log_bpm, 25)
+    assert scale.bpm == pytest.approx(expected)
