@@ -194,6 +194,20 @@ def test_only_the_artists_best_four_are_drawable():
     assert got == [3]
 
 
+def test_the_pool_uses_the_artist_keys_the_caller_passed():
+    scores = np.array([5.0, 4.0, 3.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "x"},
+        {"artist": "A", "album_artist": "A", "album_id": "x2"},
+        {"artist": "B", "album_artist": "B", "album_id": "y"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=2)
+    # The row names would collapse 0 and 1 onto one artist; the caller's keys do not.
+    got = [int(i) for i in rank.top_candidates(
+        scores, wide, rows=rows, artists=["A", "A2", "B"])]
+    assert got == [0, 1]
+
+
 def test_a_sampled_seat_on_a_shared_album_is_skipped():
     scores = np.array([10.0, 1.0, 9.0, 8.0], dtype=np.float32)
     rows = [

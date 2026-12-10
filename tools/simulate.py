@@ -67,12 +67,14 @@ class Sampler:
         rank._draw = self._draw
         return False
 
-    def top_candidates(self, scores, station, rows=None, rng=None):
+    def top_candidates(self, scores, station, rows=None, rng=None, artists=None):
         if rows is None or station.pick_mode != "topk":
-            return self._top_candidates(scores, station, rows=rows, rng=rng)
+            return self._top_candidates(scores, station, rows=rows, rng=rng,
+                                        artists=artists)
         # A wide, deduped pool: min-p needs the alternatives the fixed k throws away.
         # The seat draw still applies, so min-p is exercised on the production pool.
-        return rank._diverse(scores, rows, min(self.pool, len(scores)), rng=rng)
+        return rank._diverse(scores, rows, min(self.pool, len(scores)), rng=rng,
+                             artists=artists)
 
     def draw(self, scores, top, station, rng):
         original = top

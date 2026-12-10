@@ -431,5 +431,5 @@ __all__ = ["CAP", "CHAIN_QUANTILE", "CHAIN_WEIGHT", "DurationCDF", "RAMP",
            "REPEAT_WINDOW", "RECENCY_HALF_LIFE", "EraBuckets", "chain_penalty",
            "duration_cdf", "effective_artist", "axis_penalty", "effective_year",
            "era_buckets", "enabled", "recent_counts", "penalty_for_rows",
-           "track_counts", "track_penalty_for_rows",
-           "transition_penalty", "transition_scale", "TransitionScale"]
+           "transition_penalty", "transition_scale", "TransitionScale",
+           "track_counts", "track_penalty_for_rows"]
