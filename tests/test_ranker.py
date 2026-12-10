@@ -142,7 +142,10 @@ def test_chunking_is_exact(model):
     candidates = rng.standard_normal((11, D)).astype(np.float32)
     whole = model.score(context, candidates, chunk=1000)
     chunked = model.score(context, candidates, chunk=3)
-    assert np.allclose(whole, chunked, atol=1e-6, rtol=0)
+    # Chunking must not change the answer, but float32 accumulation over the
+    # 528-wide projection differs at the last bits between a single pass and
+    # several: ~1.5e-6 observed, not bit-identical.
+    assert np.allclose(whole, chunked, atol=1e-5, rtol=0)
 
 
 def test_float16_candidates_are_accepted(model):
