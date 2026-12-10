@@ -14,14 +14,17 @@ A new model re-embeds without decoding audio; a new extractor recomputes both.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import json
+import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from spica import features
+from spica import config, features
 from spica import ranker as ranker_module
 from spica import tagger as tagger_module
 from spica import tags as tag_store
@@ -82,6 +85,7 @@ class Analyzer:
             with tempfile.TemporaryDirectory() as tmp:
                 doc = extractor_module.run(self.binary, audio,
                                            Path(tmp) / "analysis.json")
+            _dump_raw(md5, doc)
             names, low = extractor_module.flatten(doc)
             vec_names, vec = extractor_module.flatten_vectors(doc)
             gain = extractor_module.replay_gain(doc)
@@ -126,6 +130,27 @@ class Analyzer:
 
     def vectors_of(self, conn, feature: features.Feature) -> np.ndarray:
         return features.select_vectors(conn, feature, self.vector_columns)
+
+
+def _dump_raw(md5: str, doc: dict) -> None:
+    """Keep the extractor's own JSON, keyed by audio md5.
+
+    Extraction costs ~27 s a track; the whole output is ~28 KB gzipped. Keeping it
+    means a changed flattening (a new feature version, a field that turned out to
+    be useful) is a re-flatten from these files, never another audio pass. Keyed
+    by md5 so duplicate audio, which the store already dedupes, shares one dump.
+    """
+    if not md5:
+        return
+    directory = config.EXTRACT_DIR / md5[:2]
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{md5}.json.gz"
+    if target.is_file():
+        return
+    tmp = directory / f".{md5}.tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as fh:
+        json.dump(doc, fh, separators=(",", ":"))
+    os.replace(tmp, target)
 
 
 def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
