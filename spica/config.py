@@ -183,9 +183,9 @@ class Station:
     # is the rank pass. A station can opt into picking only while a listener is there.
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
-    # whose genre, year bucket or artist is common in the last REPEAT_WINDOW
-    # picks, weighted toward the newest; an artist's first repeat is penalised
-    # too. They never remove a candidate.
+    # whose genre, year bucket or artist is common in the station's repeat window,
+    # weighted toward the newest; an artist's first repeat is penalised too. They
+    # never remove a candidate.
     penalize_genre: bool = False
     penalize_year: bool = True
     penalize_artist: bool = True

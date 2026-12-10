@@ -11,8 +11,9 @@ from dataclasses import dataclass
 
 from .. import mixer, navidrome, queue
 
-TRACK_PICKS = 40
-ARTIST_PICKS = 11
+# The largest window the station-shape formula can produce. The picker passes its
+# own need; this default keeps a direct caller from reading too short a tail.
+READ_PICKS = 80
 
 
 def is_pick(entry) -> bool:
@@ -53,7 +54,7 @@ def _read_plays(station, need: int) -> tuple[dict, ...]:
         grab *= 2
 
 
-def read_recent(station, *, history=None, queued=None, need: int = TRACK_PICKS) -> Recent:
+def read_recent(station, *, history=None, queued=None, need: int = READ_PICKS) -> Recent:
     """One ledger slice for the guards, the context and the penalties.
 
     ``history`` and ``queued`` override the live state for a simulation; a simulated
@@ -91,8 +92,8 @@ def live_queued(station) -> list[str]:
         return []
 
 
-def guards(lib, station, *, track_picks: int = TRACK_PICKS,
-           artist_picks: int = ARTIST_PICKS, albums: bool = True,
+def guards(lib, station, *, track_picks: int | None = None,
+           artist_picks: int | None = None, albums: bool = True,
            recent: Recent | None = None, history: list | None = None,
            queued: list | None = None) -> Guards:
     """Build the exclusion set from the live queue and the picks in the play ledger.
@@ -100,8 +101,15 @@ def guards(lib, station, *, track_picks: int = TRACK_PICKS,
     ``recent`` is the one ledger slice the picker already read; ``history`` and
     ``queued`` override the live state for a simulation. ``track_picks`` and
     ``artist_picks`` are the ladder's relaxation knobs; zero means "current track
-    only", never "nothing on air".
+    only", never "nothing on air". When either is None it comes from the station's
+    own shape, so a small station is not starved and a large one is not under-guarded.
     """
+    if track_picks is None or artist_picks is None:
+        station_shape = lib.caches.station_shape(station)
+        if track_picks is None:
+            track_picks = station_shape.track_window
+        if artist_picks is None:
+            artist_picks = station_shape.artist_window
     if recent is None:
         recent = read_recent(station, history=history, queued=queued,
                              need=max(track_picks, artist_picks, 1))
@@ -147,5 +155,5 @@ def guards(lib, station, *, track_picks: int = TRACK_PICKS,
                   frozenset(blocked_albums))
 
 
-__all__ = ["ARTIST_PICKS", "TRACK_PICKS", "Guards", "Recent", "guards", "is_pick",
+__all__ = ["Guards", "READ_PICKS", "Recent", "guards", "is_pick",
            "live_queued", "read_recent"]
