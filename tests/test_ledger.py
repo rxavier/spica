@@ -62,6 +62,7 @@ def test_record_pick_keeps_the_strategy_and_coverage(station):
     queue.record_pick(station, "a" * 22, "x", "One", "the ranker",
                       detail={"strategy": "topk", "coverage": 0.81, "score": 2.8,
                               "post": 2.1, "ceiling": 3.0, "year": 2003,
+                              "artist_rank": 3,
                               "candidates": 120,
                               "penalty_detail": {"year": 0.6, "transition": 0.1},
                               "year_escape": True,
@@ -75,6 +76,7 @@ def test_record_pick_keeps_the_strategy_and_coverage(station):
     assert entry["post"] == 2.1
     assert entry["ceiling"] == 3.0
     assert entry["year"] == 2003
+    assert entry["artist_rank"] == 3
     assert entry["penalty_detail"] == {"year": 0.6, "transition": 0.1}
     assert entry["year_escape"] is True
     assert entry["penalties"] == ["genre"]

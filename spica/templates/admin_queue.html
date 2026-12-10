@@ -59,6 +59,7 @@
           </div>
         {% endif %}
         {% if p.year_escape %}<div class="sub">year escape: fired</div>{% endif %}
+        {% if p.artist_rank and p.artist_rank > 1 %}<div class="sub">artist seat: rank {{ p.artist_rank }} of the artist's available songs</div>{% endif %}
         {% if p.score is not none %}
           <div class="sub mono">
             raw {{ "%.3f"|format(p.score) }}

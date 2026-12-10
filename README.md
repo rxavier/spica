@@ -115,7 +115,10 @@ A station is a set of rules, not a playlist:
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
 guard. The sample's seats are thinned to one track per artist and album first, then
 topped back up from the best remaining scores, so a single record cannot occupy the
-whole pool.
+whole pool. Each artist's seat is not its argmax: the picker draws the seat from the
+artist's best four available tracks with a fixed temperature of 1.0, so the pool varies
+the song without giving an artist a second seat. That draw is static for every station
+and is not a setting.
 
 If a station's rules match nothing, Spica lets it play the whole library rather than go
 silent — a typo in a genre list should not take a station off air.
@@ -159,6 +162,8 @@ those:
 | hard artist ban | `clamp(round(sqrt(artists)), 12, 48)` picks |
 | repeat-penalty window | equal to the hard track window |
 | recency half-life | `round(repeat window / 3.3)` picks |
+| soft track window | twice the hard track window |
+| soft track half-life | `round(soft track window / 3.3)` picks |
 | year-escape short span | `clamp(round(year span / 30), 1, 2)` years |
 | year-escape long span | `clamp(round(year span / 10), 3, 6)` years |
 | year-escape radius | `clamp(round(year span / 6), 2, 10)` years |
@@ -183,16 +188,24 @@ penalty = min(8, ramp(axis) × weighted_count_in_repeat_window)
 ramp: genre 8/repeat_window, year 8/repeat_window, artist 1.0
 ```
 
+A fourth axis, **track**, is not a toggle and is always on. It looks over twice the
+hard track ban, so the first repeat after the guard releases a song still pays a cost,
+and its ramp is `8/4 = 2.0`. It is the only axis keyed on the track itself; the other
+three are keyed on the guard's album artist, the year bucket and the genre.
+
 The count is weighted by recency: the newest pick weighs 1 and a pick `age`
 positions back weighs `0.5 ** (age / half_life)`, where the half-life is the station's
-repeat window divided by 3.3 (15–24 picks for the current ranges). Weights are normalised
+repeat window divided by 3.3 (15–24 picks for the current ranges; the track axis uses
+its own, longer window). Weights are normalised
 so the window sums to its length, which keeps the scale for an evenly spread history while
 making a recent run hit much harder. The ramp is the only per-axis number: what one recent
 airing costs. Genre and year cost `8 / repeat_window` per weighted airing (roughly
 0.10–0.17), so they reach the cap only when a genre or era fills the window. An artist
 costs **1.0**; the hard artist guard spaces an artist by the station's artist window, so
 the count inside the repeat window stays bounded and the axis stays linear instead of
-flattening into a ban. The first repeat is never free on any axis: that one old airing is
+flattening into a ban. A track costs **2.0**; the hard track ban spaces one song until it
+is released, and the longer soft window then keeps its first return from being free.
+The first repeat is never free on any axis: that one old airing is
 exactly the "bring them back yet?" question. The artist key is the guards' key, the album
 artist normalised, so a `"X feat. Y"` credit counts as X. The cap bounds the penalty when
 the guard ladder drops the artist window in a nearly-exhausted library, where the count

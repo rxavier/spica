@@ -110,6 +110,26 @@ def test_every_axis_reaches_the_same_cap():
     assert penalties.axis_penalty("artist", 400) == pytest.approx(penalties.CAP)
 
 
+def test_the_track_axis_costs_the_cap_over_four_airings():
+    assert penalties.axis_penalty("track", 1) == pytest.approx(2.0)
+    assert penalties.axis_penalty("track", 4) == pytest.approx(penalties.CAP)
+    assert penalties.axis_penalty("track", 400) == pytest.approx(penalties.CAP)
+
+
+def test_track_counts_weight_newer_airings_more_heavily():
+    counts = penalties.track_counts(["old", "new"], half_life=1)
+    assert counts["new"] > counts["old"]
+    assert sum(counts.values()) == pytest.approx(2.0)
+
+
+def test_track_penalty_keys_on_the_track_id():
+    candidates = [{"id": "a"}, {"id": "b"}]
+    got = penalties.track_penalty_for_rows(
+        candidates, Counter({"a": 1.0}), window=96)
+    assert got[0] == pytest.approx(penalties.axis_penalty("track", 1.0, 96))
+    assert got[1] == 0
+
+
 def test_the_artist_key_is_the_guard_key():
     # A guest credit is the same artist to the guard, so it is the same artist here:
     # the album artist wins, and case or punctuation differences do not split counts.

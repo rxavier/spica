@@ -28,6 +28,8 @@ def test_a_small_station_gets_the_floors():
     assert station_shape.track_window == 48
     assert station_shape.repeat_window == station_shape.track_window
     assert station_shape.half_life == 15
+    assert station_shape.track_repeat_window == 96
+    assert station_shape.track_half_life == 29
     assert station_shape.escape_short == 1
     assert station_shape.escape_long == 3
     assert station_shape.escape_radius == 2
@@ -42,6 +44,8 @@ def test_a_large_station_scales_up():
     assert station_shape.track_window == 71
     assert station_shape.repeat_window == 71
     assert station_shape.half_life == 22
+    assert station_shape.track_repeat_window == 142
+    assert station_shape.track_half_life == 43
     assert station_shape.escape_short == 2
     assert station_shape.escape_long == 6
     assert station_shape.escape_radius == 10
@@ -68,6 +72,8 @@ def test_an_empty_station_does_not_divide_by_zero():
     assert station_shape.track_window == 48
     assert station_shape.repeat_window == 48
     assert station_shape.half_life == 15
+    assert station_shape.track_repeat_window == 96
+    assert station_shape.track_half_life == 29
     assert station_shape.escape_short == 2
     assert station_shape.escape_long == 6
     assert station_shape.escape_radius == 10
