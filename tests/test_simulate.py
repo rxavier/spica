@@ -32,6 +32,16 @@ def test_the_sampler_restores_the_production_functions():
     assert rank.top_candidates is top and rank._draw is draw
 
 
+def test_the_installed_sampler_draws_through_the_saved_production_draw():
+    sampler = Sampler(min_p=0.0, pool=3)
+    scores = np.array([10.0, 9.0, 8.0], dtype=np.float32)
+    station = _station()
+    with sampler:
+        chosen = sampler.draw(scores, np.array([0, 1, 2]), station,
+                              random.Random(0))
+    assert int(chosen) in {0, 1, 2}
+
+
 def test_min_p_drops_candidates_below_its_share_of_the_top():
     scores = np.array([10.0, 9.0, 0.0], dtype=np.float32)
     station = _station()
@@ -62,3 +72,22 @@ def test_the_wide_pool_is_deduped_to_one_track_per_artist():
     sampler = Sampler(min_p=0.01, pool=3)
     pool = sampler.top_candidates(scores, _station(pick_k=3), rows=rows)
     assert [int(i) for i in pool] == [0, 2, 3]
+
+
+class _SecondSeat:
+    def choices(self, population, weights):
+        return [population[1]]
+
+
+def test_the_min_p_pool_forwards_rng_to_the_seat_draw():
+    scores = np.array([10.0, 9.9, 9.0, 8.9], dtype=np.float32)
+    rows = [
+        {"album_artist": "A", "artist": "A", "album_id": "a1"},
+        {"album_artist": "A", "artist": "A", "album_id": "a2"},
+        {"album_artist": "B", "artist": "B", "album_id": "b1"},
+        {"album_artist": "B", "artist": "B", "album_id": "b2"},
+    ]
+    sampler = Sampler(min_p=0.01, pool=2)
+    pool = sampler.top_candidates(scores, _station(pick_k=2), rows=rows,
+                                  rng=_SecondSeat())
+    assert [int(i) for i in pool] == [1, 3]

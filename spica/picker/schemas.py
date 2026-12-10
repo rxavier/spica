@@ -26,6 +26,9 @@ class Pick:
     penalty_detail: dict[str, float] = field(default_factory=dict)
     # The year-escape guard fired for this pick. A hard guard, not a penalty.
     year_escape: bool = False
+    # Where the chosen track sat inside its artist's own score ranking: 1 is the
+    # artist's argmax, larger means the within-artist draw moved off the top.
+    artist_rank: int | None = None
     candidates: int = 0
     # The repeat-penalty toggles that were on, e.g. ("genre", "artist").
     penalties: tuple[str, ...] = ()
@@ -43,6 +46,7 @@ class Pick:
             "year": self.year,
             "penalty_detail": self.penalty_detail or None,
             "year_escape": self.year_escape or None,
+            "artist_rank": self.artist_rank,
             "candidates": self.candidates,
             "penalties": list(self.penalties),
             "top": list(self.top),

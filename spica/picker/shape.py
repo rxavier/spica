@@ -13,6 +13,8 @@ formulas turn them into windows:
     track_window  = clamp(round(sqrt(tracks)), 48, 80)
     repeat_window = track_window
     half_life     = max(4, round(repeat_window / 3.3))
+    track_repeat_window = 2 * track_window
+    track_half_life     = max(4, round(track_repeat_window / 3.3))
     escape_short  = clamp(round(span / 30), 1, 2)
     escape_long   = clamp(round(span / 10), 3, 6)
     escape_radius = clamp(round(span / 6), 2, 10)
@@ -45,6 +47,8 @@ class Shape:
     track_window: int
     repeat_window: int
     half_life: int
+    track_repeat_window: int
+    track_half_life: int
     escape_short: int
     escape_long: int
     escape_radius: int
@@ -70,6 +74,8 @@ def of(rows) -> Shape:
     track_window = _clamp(round(math.sqrt(max(1, tracks))), 48, 80)
     repeat_window = track_window
     half_life = max(4, round(repeat_window / 3.3))
+    track_repeat_window = 2 * track_window
+    track_half_life = max(4, round(track_repeat_window / 3.3))
     escape_short = _clamp(round(span / 30), 1, 2) if span else 2
     escape_long = _clamp(round(span / 10), 3, 6) if span else 6
     escape_radius = _clamp(round(span / 6), 2, 10) if span else 10
@@ -85,6 +91,8 @@ def of(rows) -> Shape:
         track_window=track_window,
         repeat_window=repeat_window,
         half_life=half_life,
+        track_repeat_window=track_repeat_window,
+        track_half_life=track_half_life,
         escape_short=escape_short,
         escape_long=escape_long,
         escape_radius=escape_radius,

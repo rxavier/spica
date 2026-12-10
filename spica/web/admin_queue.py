@@ -69,6 +69,7 @@ def _stations_view() -> list[dict]:
                     "ceiling": entry.get("ceiling"),
                     "penalty_detail": entry.get("penalty_detail") or {},
                     "year_escape": bool(entry.get("year_escape")),
+                    "artist_rank": entry.get("artist_rank"),
                     "penalties": entry.get("penalties") or [],
                     "top": entry.get("top") or [],
                 }

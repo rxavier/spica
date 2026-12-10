@@ -153,6 +153,8 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
             }
         if detail.get("year_escape"):
             entry["year_escape"] = True
+        if detail.get("artist_rank") is not None:
+            entry["artist_rank"] = int(detail["artist_rank"])
         if detail.get("candidates") is not None:
             entry["candidates"] = detail["candidates"]
         if detail.get("penalties"):

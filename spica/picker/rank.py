@@ -3,8 +3,10 @@
 E is the station's rules, X the live guards and C = E - X. The ranker scores every
 candidate embedding against the picks back to the most recent rotation, always
 including the track on air (even when the rotation is playing it), and the choice is
-argmax or a sample from the top k, thinned to one track per artist and album. Without
-a context, or with too little of C embedded, the station draws uniformly from C.
+argmax or a sample from the top k, thinned to one track per artist and album. Each
+artist's seat is sampled from its best few available tracks, so the pool varies the
+song without giving one artist more seats. Without a context, or with too little of C
+embedded, the station draws uniformly from C.
 
 A candidate in the station's shortest duration tail pays a logit penalty when the
 track on air is in that same tail, so two fragments do not chain.
@@ -16,7 +18,7 @@ import random
 
 import numpy as np
 
-from .. import config, navidrome
+from .. import config
 from .. import tags as tag_store
 from ..queries import tracks as track_queries
 from . import memory, penalties, year_escape
@@ -99,29 +101,47 @@ def _context(lib, station, embeddings, history=None, queued=None, recent=None):
     return vectors
 
 
-def _diverse(scores: np.ndarray, rows, k: int) -> np.ndarray:
-    """The best k, keeping one track per artist and album first.
+# The within-artist draw. Static for every station: the seat for an artist is
+# sampled from its best few available tracks instead of taking the argmax, so a
+# catalogue does not collapse onto one song when the hard track window releases
+# it. Both constants are deliberately not station settings. SEAT_TEMPERATURE is
+# measured in the ranker's own logits, so 1.0 is the raw scale; the station's
+# pick_temperature shapes the draw across seats, never inside an artist.
+SEAT_CANDIDATES = 4
+SEAT_TEMPERATURE = 1.0
 
-    The encoder is context-free, so a whole record can occupy the head of the
-    ranking. Reserving the first seat of each artist and album keeps the sample
-    from being that one record; when the station has fewer distinct players than
-    seats, the rest is filled from the best remaining scores, so the pool is
-    always as wide as k.
-    """
+
+def _seat_draw(scores: np.ndarray, indices: list[int],
+               rng: random.Random) -> int:
+    """One track for an artist's seat, softmax over its best few scores."""
+    if len(indices) == 1:
+        return indices[0]
+    logits = np.asarray(scores[indices], dtype=np.float64) / SEAT_TEMPERATURE
+    logits -= logits.max()
+    weights = np.exp(logits)
+    weights /= weights.sum()
+    return int(rng.choices(indices, weights=weights.tolist())[0])
+
+
+def _diverse_exact(scores: np.ndarray, rows, k: int,
+                   artists: list[str] | None = None) -> np.ndarray:
+    """The best k, keeping one track per artist and album (deterministic)."""
+    if artists is None:
+        artists = [penalties.effective_artist(row) for row in rows]
     chosen: list[int] = []
     rest: list[int] = []
-    artists: set[str] = set()
+    seen_artists: set[str] = set()
     albums: set[str] = set()
     for i in np.argsort(-scores, kind="stable"):
         index = int(i)
         row = rows[index]
-        artist = navidrome.name_key(row["album_artist"] or row["artist"] or "")
+        artist = artists[index]
         album = row["album_id"] or ""
-        if (artist and artist in artists) or (album and album in albums):
+        if (artist and artist in seen_artists) or (album and album in albums):
             rest.append(index)
             continue
         if artist:
-            artists.add(artist)
+            seen_artists.add(artist)
         if album:
             albums.add(album)
         chosen.append(index)
@@ -131,11 +151,76 @@ def _diverse(scores: np.ndarray, rows, k: int) -> np.ndarray:
     return np.array(sorted(chosen, key=lambda i: -float(scores[i])))
 
 
+def _diverse(scores: np.ndarray, rows, k: int,
+             rng: random.Random | None = None,
+             artists: list[str] | None = None) -> np.ndarray:
+    """The best k, keeping one track per artist and album first.
+
+    The encoder is context-free, so a whole record can occupy the head of the
+    ranking. Reserving the first seat of each artist and album keeps the sample
+    from being that one record. Each artist's seat is drawn from its best
+    ``SEAT_CANDIDATES`` available tracks (softmax at ``SEAT_TEMPERATURE``) when an
+    RNG is given, so the same catalogue does not always offer the same song. The
+    drawn track's own score places the seat in the pool, so a weak draw can move
+    the artist down or out; the draw changes the song, never the seat count.
+
+    Without an RNG the pool is the deterministic argmax per artist and album:
+    direct callers and the ``argmax`` display path keep the old behaviour. When
+    the station has fewer distinct players than seats, the rest is filled from the
+    best remaining scores, so the pool is always as wide as k.
+
+    ``artists`` is the per-row artist key when the caller has already computed it;
+    the picker passes one list to both this function and ``_artist_rank``.
+    """
+    if artists is None:
+        artists = [penalties.effective_artist(row) for row in rows]
+    if rng is None:
+        return _diverse_exact(scores, rows, k, artists=artists)
+    groups: dict[str, list[int]] = {}
+    for i in np.argsort(-scores, kind="stable"):
+        index = int(i)
+        artist = artists[index]
+        # Rows without an artist identity each keep their own seat, as before.
+        groups.setdefault(artist or f"\x00{index}", []).append(index)
+
+    seats = [_seat_draw(scores, indices[:SEAT_CANDIDATES], rng)
+             for indices in groups.values()]
+    seats.sort(key=lambda i: -float(scores[i]))
+
+    chosen: list[int] = []
+    albums: set[str] = set()
+    for index in seats:
+        album = rows[index]["album_id"] or ""
+        # A shared album already claimed by an earlier seat loses this seat, as in
+        # the exact path; the artist is not reseated on another album.
+        if album and album in albums:
+            continue
+        if album:
+            albums.add(album)
+        chosen.append(index)
+        if len(chosen) >= k:
+            return np.array(chosen)
+    taken = set(chosen)
+    for i in np.argsort(-scores, kind="stable"):
+        index = int(i)
+        if index in taken:
+            continue
+        chosen.append(index)
+        taken.add(index)
+        if len(chosen) >= k:
+            break
+    return np.array(sorted(chosen, key=lambda i: -float(scores[i])))
+
+
 def top_candidates(scores: np.ndarray, station: config.Station,
-                   rows=None) -> np.ndarray:
+                   rows=None, rng: random.Random | None = None,
+                   artists: list[str] | None = None) -> np.ndarray:
     """The best candidate, or the top k by score.
 
     Pass the candidate rows to thin the top k to one track per artist and album.
+    ``rng`` gives each artist's seat a sampled track; without it the seat is the
+    deterministic argmax, which is also what ``argmax`` mode always uses.
+    ``artists`` carries the per-row artist key when the caller has it already.
     """
     if len(scores) == 1:
         return np.array([0])
@@ -145,7 +230,7 @@ def top_candidates(scores: np.ndarray, station: config.Station,
     if rows is None:
         top = np.argpartition(-scores, k - 1)[:k]
         return top[np.argsort(-scores[top])]
-    return _diverse(scores, rows, k)
+    return _diverse(scores, rows, k, rng=rng, artists=artists)
 
 
 def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
@@ -157,6 +242,33 @@ def _draw(scores: np.ndarray, top: np.ndarray, station: config.Station,
     weights = np.exp(logits / max(float(station.pick_temperature), 0.05))
     weights /= weights.sum()
     return int(top[rng.choices(range(len(top)), weights=weights.tolist())[0]])
+
+
+def _artist_rank(scores: np.ndarray, rows, index: int,
+                 artists: list[str] | None = None) -> int | None:
+    """The chosen track's ordinal place in its artist's own score ranking.
+
+    1 is the artist's top-scoring song. Ties break by candidate order, matching
+    the stable sort the seat draw uses, so two equal scores do not both report 1.
+    ``artists`` is the per-row artist key when the caller has it already.
+    """
+    if artists is None:
+        artists = [penalties.effective_artist(row) for row in rows]
+    artist = artists[index]
+    if not artist:
+        return None
+    mine = float(scores[index])
+    higher = 0
+    ties_before = 0
+    for j, key in enumerate(artists):
+        if key != artist:
+            continue
+        value = float(scores[j])
+        if value > mine:
+            higher += 1
+        elif value == mine and j < index:
+            ties_before += 1
+    return 1 + higher + ties_before
 
 
 def pick_next(lib, station: config.Station, *,
@@ -175,7 +287,8 @@ def pick_next(lib, station: config.Station, *,
     station_shape = lib.caches.station_shape(station)
     recent = memory.read_recent(
         station, history=history, queued=queued,
-        need=max(station_shape.track_window, station_shape.artist_window))
+        need=max(station_shape.track_window, station_shape.artist_window,
+                 station_shape.track_repeat_window))
     rows = candidates(lib, station, recent=recent, shape=station_shape)
     if not rows:
         return None
@@ -244,6 +357,13 @@ def pick_next(lib, station: config.Station, *,
             half_life=station_shape.half_life)
         scores = scores - penalties.penalty_for_rows(
             analysed, counts, buckets, axes, window=station_shape.repeat_window)
+    # The track axis is always on and looks past the hard track ban, so the song
+    # that just left the guard still pays a soft cost.
+    track_seen = penalties.track_counts(
+        pick_ids[-station_shape.track_repeat_window:],
+        station_shape.track_half_life)
+    scores -= penalties.track_penalty_for_rows(
+        analysed, track_seen, window=station_shape.track_repeat_window)
     current_ids = []
     if station.penalize_transition and (tag_map or bpm_map):
         # The jump is measured from what is on air, not from the last pick: someone
@@ -267,11 +387,18 @@ def pick_next(lib, station: config.Station, *,
             chain_scores = penalties.chain_penalty(analysed, cdf, last_duration)
             scores -= chain_scores
 
-    pool = top_candidates(scores, station, rows=analysed)
+    # One artist-key pass serves both the seat groups and the rank report.
+    artist_keys = [penalties.effective_artist(row) for row in analysed]
+    pool = top_candidates(scores, station, rows=analysed, rng=rng,
+                          artists=artist_keys)
     index = _draw(scores, pool, station, rng)
     row = analysed[index]
     if chain_active:
         labels = labels + ("fragment chain",)
+
+    # Where the chosen track sat inside its artist's own ranking. 1 is the
+    # artist's argmax; larger means the within-artist draw moved the pick.
+    artist_rank = _artist_rank(scores, analysed, index, artists=artist_keys)
 
     penalty_detail: dict[str, float] = {}
     if counts is not None and buckets is not None:
@@ -299,9 +426,15 @@ def pick_next(lib, station: config.Station, *,
                 [row], tag_map, bpm_map, transition_scale, current_ids)[0]), 3)
     if chain_active:
         penalty_detail["fragment chain"] = round(float(chain_scores[index]), 3)
+    track_cost = penalties.axis_penalty(
+        "track", track_seen.get(str(row["id"] or ""), 0.0),
+        station_shape.track_repeat_window)
+    if track_cost:
+        penalty_detail["track"] = round(track_cost, 3)
 
     if station.pick_mode == "argmax":
-        shown = _diverse(scores, analysed, min(8, len(scores)))
+        shown = _diverse(scores, analysed, min(8, len(scores)),
+                         artists=artist_keys)
     else:
         shown = [int(i) for i in pool[:64]]
     top = [{
@@ -324,6 +457,7 @@ def pick_next(lib, station: config.Station, *,
                 strategy=station.pick_mode, coverage=round(coverage, 3),
                 score=round(float(raw[index]), 3), post=round(float(scores[index]), 3),
                 ceiling=round(ceiling, 3), year=penalties.effective_year(row),
+                artist_rank=artist_rank,
                 penalty_detail=penalty_detail, year_escape=escape_fired,
                 candidates=len(rows), penalties=labels, top=tuple(top))
 

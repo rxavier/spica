@@ -27,6 +27,12 @@ length.
 The artist key is the guard's key — album artist, normalised — so a repeat the
 picker already treats as "the same artist" is the repeat that gets penalised.
 
+The track axis is not a station toggle. It looks over twice the hard track ban.
+The hard guard means at most one airing of a track can sit inside that soft
+window, at its far edge, so the nominal cap-over-four ramp is really a ~1.6
+logit nudge when the song is released. It exists so a song does not return the
+moment the hard guard lets it.
+
 Nothing is removed and no seats are reserved: the ranker still decides, and the
 hard guards (the station's track and artist windows, album adjacency) are unchanged.
 The year axis uses equal-population buckets of the station's own years, not
@@ -60,12 +66,16 @@ REPEAT_WINDOW = 40
 RECENCY_HALF_LIFE = 12
 
 # One cap, one shape, one ramp per axis. The genre and year ramps spread the cap
-# over the station's repeat window; the artist ramp is the only fixed one, at the
-# cap over eight airings. The ranker's logits spread roughly 3 over the top 32
-# candidates, so the cap is meaningful without swamping them.
+# over the station's repeat window; the artist ramp is the cap over eight airings,
+# and the track ramp is nominally the cap over four. Those two are fixed because
+# the hard guards already bound their counts: the artist guard spaces airings, and
+# the track guard lets only one airing sit in the soft window, so the track axis
+# tops out near 1.6 logits in normal operation. The ranker's logits spread roughly
+# 3 over the top 32 candidates, so the cap is meaningful without swamping them.
 CAP = 8.0
 RAMP = {
     "artist": CAP / 8,
+    "track": CAP / 4,
 }
 
 BUCKETS = 10
@@ -123,10 +133,11 @@ def axis_penalty(axis: str, count: float, window: int = REPEAT_WINDOW) -> float:
 
     The genre and year ramps spread the cap over the station's repeat window, so
     a bucket filling that window reaches the cap. The artist ramp stays at eight
-    airings: the hard artist guard makes a tighter repeat impossible, and the
-    axis is meant to be a gentle linear cost, not a ban.
+    airings; the track ramp is nominally the cap over four, but the hard track
+    guard means only one airing can be inside the soft window, so the practical
+    cost is about 1.6 logits. Both are meant to be a gentle nudge, not a ban.
     """
-    ramp = RAMP[axis] if axis == "artist" else CAP / max(1, window)
+    ramp = RAMP.get(axis, CAP / max(1, window))
     return min(CAP, ramp * count)
 
 
@@ -296,6 +307,38 @@ def recent_counts(lib, track_ids, buckets: EraBuckets,
     return {"genre": genres, "year": years, "artist": artists}
 
 
+def track_counts(track_ids, half_life: float = RECENCY_HALF_LIFE) -> Counter:
+    """Recency-weighted counts of the picked track ids themselves.
+
+    The track axis looks over twice the hard track ban, so the first repeat after
+    the hard guard releases a track still pays a soft cost. No index lookup is
+    needed: the key is the id, not a row's artist or year.
+    """
+    ids = [str(track_id) for track_id in track_ids if track_id]
+    if not ids:
+        return Counter()
+    ages = np.arange(len(ids) - 1, -1, -1, dtype=np.float32)
+    raw = np.power(0.5, ages / max(1.0, half_life), dtype=np.float32)
+    weights = raw * (len(ids) / float(raw.sum()))
+    counts: Counter = Counter()
+    for track_id, weight in zip(ids, weights):
+        counts[track_id] += float(weight)
+    return counts
+
+
+def track_penalty_for_rows(rows, counts: Counter,
+                           window: int = REPEAT_WINDOW) -> np.ndarray:
+    """One additive logit penalty per candidate for a recently aired track."""
+    penalty = np.zeros(len(rows), dtype=np.float64)
+    if not counts:
+        return penalty
+    for i, row in enumerate(rows):
+        count = counts.get(str(row["id"] or ""), 0.0)
+        if count:
+            penalty[i] = axis_penalty("track", count, window)
+    return penalty
+
+
 def penalty_for_rows(rows, counts: dict[str, Counter], buckets: EraBuckets,
                      axes: tuple[str, ...],
                      window: int = REPEAT_WINDOW) -> np.ndarray:
@@ -388,4 +431,5 @@ __all__ = ["CAP", "CHAIN_QUANTILE", "CHAIN_WEIGHT", "DurationCDF", "RAMP",
            "REPEAT_WINDOW", "RECENCY_HALF_LIFE", "EraBuckets", "chain_penalty",
            "duration_cdf", "effective_artist", "axis_penalty", "effective_year",
            "era_buckets", "enabled", "recent_counts", "penalty_for_rows",
-           "transition_penalty", "transition_scale", "TransitionScale"]
+           "transition_penalty", "transition_scale", "TransitionScale",
+           "track_counts", "track_penalty_for_rows"]

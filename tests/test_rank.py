@@ -137,6 +137,129 @@ def test_the_diverse_pool_fills_back_up_when_players_run_out():
     assert got == [0, 1, 2]
 
 
+class _FirstSeat:
+    def choices(self, population, weights):
+        return [population[0]]
+
+
+class _SecondSeat:
+    """A stand-in RNG that always takes the second candidate of a group."""
+
+    def choices(self, population, weights):
+        return [population[1]]
+
+
+class _LastSeat:
+    def choices(self, population, weights):
+        return [population[-1]]
+
+
+def test_the_artist_seat_is_drawn_not_argmax():
+    scores = np.array([5.0, 4.9, 4.8, 0.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "a1"},
+        {"artist": "A", "album_artist": "A", "album_id": "a2"},
+        {"artist": "A", "album_artist": "A", "album_id": "a3"},
+        {"artist": "B", "album_artist": "B", "album_id": "b1"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=2)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows,
+                                               rng=_SecondSeat())]
+    # A's seat is its second song, not its argmax; B keeps its only one.
+    assert got == [1, 3]
+
+
+def test_a_lower_draw_can_lose_the_artist_its_seat():
+    scores = np.array([5.0, 1.0, 4.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "a1"},
+        {"artist": "A", "album_artist": "A", "album_id": "a2"},
+        {"artist": "B", "album_artist": "B", "album_id": "b1"},
+    ]
+    one = config.Station(id="x", name="X", pick_k=1)
+    got = [int(i) for i in rank.top_candidates(scores, one, rows=rows,
+                                               rng=_LastSeat())]
+    # A's draw is its weak second song, so B's seat scores higher.
+    assert got == [2]
+
+
+def test_only_the_artists_best_four_are_drawable():
+    scores = np.array([10.0, 9.9, 9.8, 9.7, 9.6, 9.5], dtype=np.float32)
+    rows = [{"artist": "A", "album_artist": "A", "album_id": f"a{i}"}
+            for i in range(6)]
+    one = config.Station(id="x", name="X", pick_k=1)
+    got = [int(i) for i in rank.top_candidates(scores, one, rows=rows,
+                                               rng=_LastSeat())]
+    # The last of the top four, not the last of the catalogue.
+    assert got == [3]
+
+
+def test_the_pool_uses_the_artist_keys_the_caller_passed():
+    scores = np.array([5.0, 4.0, 3.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "x"},
+        {"artist": "A", "album_artist": "A", "album_id": "x2"},
+        {"artist": "B", "album_artist": "B", "album_id": "y"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=2)
+    # The row names would collapse 0 and 1 onto one artist; the caller's keys do not.
+    got = [int(i) for i in rank.top_candidates(
+        scores, wide, rows=rows, artists=["A", "A2", "B"])]
+    assert got == [0, 1]
+
+
+def test_a_sampled_seat_on_a_shared_album_is_skipped():
+    scores = np.array([10.0, 1.0, 9.0, 8.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "shared"},
+        {"artist": "A", "album_artist": "A", "album_id": "a2"},
+        {"artist": "B", "album_artist": "B", "album_id": "shared"},
+        {"artist": "C", "album_artist": "C", "album_id": "c1"},
+    ]
+    wide = config.Station(id="x", name="X", pick_k=2)
+    got = [int(i) for i in rank.top_candidates(scores, wide, rows=rows,
+                                               rng=_FirstSeat())]
+    # A takes the shared album; B's drawn seat collides, so C fills the next one.
+    assert got == [0, 3]
+
+
+def test_argmax_ignores_the_seat_draw():
+    scores = np.array([5.0, 4.0, 9.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A", "album_id": "a1"},
+        {"artist": "A", "album_artist": "A", "album_id": "a2"},
+        {"artist": "B", "album_artist": "B", "album_id": "b1"},
+    ]
+    best = config.Station(id="x", name="X", pick_mode="argmax")
+    got = [int(i) for i in rank.top_candidates(scores, best, rows=rows,
+                                               rng=_LastSeat())]
+    assert got == [2]
+
+
+def test_artist_rank_counts_only_the_artists_own_higher_songs():
+    scores = np.array([5.0, 4.0, 3.0, 9.0], dtype=np.float32)
+    rows = [
+        {"artist": "A", "album_artist": "A"},
+        {"artist": "A", "album_artist": "A"},
+        {"artist": "A", "album_artist": "A"},
+        {"artist": "B", "album_artist": "B"},
+    ]
+    assert rank._artist_rank(scores, rows, 0) == 1
+    assert rank._artist_rank(scores, rows, 1) == 2
+    assert rank._artist_rank(scores, rows, 2) == 3
+    assert rank._artist_rank(scores, rows, 3) == 1
+    assert rank._artist_rank(
+        scores, [{"artist": "", "album_artist": ""}], 0) is None
+
+
+def test_artist_rank_breaks_ties_by_candidate_order():
+    scores = np.array([5.0, 5.0, 4.0], dtype=np.float32)
+    rows = [{"artist": "A", "album_artist": "A"}] * 3
+    assert rank._artist_rank(scores, rows, 0) == 1
+    assert rank._artist_rank(scores, rows, 1) == 2
+    assert rank._artist_rank(scores, rows, 2) == 3
+
+
 def test_a_tiny_station_relaxes_rather_than_going_empty(lib, station, monkeypatch):
     monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
     _history(station, [f"t{i:02d}" for i in range(40)])
@@ -289,6 +412,47 @@ def test_artist_penalty_moves_the_pick(lib, station, monkeypatch):
     assert pick.track.id == "t43", pick.track.id
     assert pick.penalties == ("artist",)
     assert pick.detail()["top"] and len(pick.detail()["top"]) <= 8
+
+
+def test_the_live_read_covers_the_soft_track_window(lib, station, monkeypatch):
+    seen = {}
+    real = memory.read_recent
+
+    def spy(*args, **kwargs):
+        seen["need"] = kwargs.get("need")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(rank.memory, "read_recent", spy)
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    _ten(lib)
+    shape = lib.caches.station_shape(station)
+    rank.pick_next(lib, station, rng=random.Random(0))
+    assert seen["need"] >= shape.track_repeat_window
+
+
+def test_the_soft_track_penalty_survives_past_the_hard_window(
+        lib, station, monkeypatch):
+    monkeypatch.setattr(mixer, "queued_ids", lambda st: [])
+    ids = [f"t{i:02d}" for i in range(10)]
+    _ten(lib)
+    lib.caches.embeddings = lambda: _embeddings(ids)
+    lib.caches.ranker = lambda: FirstComponentRanker()
+    station = config.Station(id=station.id, name=station.name,
+                             pick_mode="argmax",
+                             penalize_year=False, penalize_artist=False)
+    # t09 is the raw top. It sits just past the hard track window but inside the
+    # soft one: the track penalty must still cost it the pick. The recent picks
+    # repeat three real ids so the ranker still gets a context.
+    history = ([{"id": "t09"}]
+               + [{"id": f"t0{i % 3}"} for i in range(48)])
+
+    pick = rank.pick_next(lib, station, history=history, queued=[],
+                          rng=random.Random(0))
+
+    assert pick.track.id == "t08", pick.track.id
+    assert "track" not in pick.penalty_detail, "a zero cost is not logged"
+    shown = {entry["id"]: entry for entry in pick.detail()["top"]}
+    assert shown["t09"]["raw"] - shown["t09"]["score"] > 1.0
 
 
 def test_recent_counts_keys_the_album_artist_through_the_index(lib):

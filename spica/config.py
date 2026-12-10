@@ -184,8 +184,9 @@ class Station:
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the station's repeat window,
-    # weighted toward the newest; an artist's first repeat is penalised too. They
-    # never remove a candidate.
+    # weighted toward the newest; an artist's first repeat is penalised too. A
+    # fourth, always-on track axis looks over twice the hard track ban and is not
+    # a toggle. None of them remove a candidate.
     penalize_genre: bool = False
     penalize_year: bool = True
     penalize_artist: bool = True
