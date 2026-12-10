@@ -29,8 +29,9 @@ sits at roughly 190 MB and a few percent of one core.
   station, each its own encoder and mount, all fed by the same source.
 - **Always on air, cheap when unheard.** The clock keeps decoding and, by default, the
   picker keeps programming; the encoder only runs while a mount is open.
-- **A trained picker, not a prompt.** Up to six recent tracks are the context — the track
-  on air plus up to five picks behind it, stopping at the most recent rotation — and every
+- **A trained picker, not a prompt.** Up to three recent tracks are the context — the
+  track on air plus the two picks behind it, stopping at the most recent rotation. The
+  checkpoint accepts up to six, but training's effective context was 2–3. Every
   eligible track is scored with `rxavier/spica-ranker`; the station samples from the top
   k (or takes the argmax). No third-party API, no token bill, no request to parse.
 - **Rules and live guards.** A station's genres, artists and years define what may play.

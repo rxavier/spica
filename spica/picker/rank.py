@@ -22,7 +22,9 @@ from ..queries import tracks as track_queries
 from . import memory, penalties, year_escape
 from .schemas import Pick
 
-CONTEXT = 6
+# The checkpoint's maximum is six, but training's effective context was 2-3.
+# Three keeps the track on air and the two picks that actually shape it.
+CONTEXT = 3
 # Guard relaxation when the full set leaves nothing playable: drop the pick-history
 # track window, then the pick-history artist window, then album adjacency. The
 # current track and everything queued stay blocked in every rung.
