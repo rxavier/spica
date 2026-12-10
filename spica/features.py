@@ -197,6 +197,20 @@ def select_values(conn, lowlevel: np.ndarray, names: list[str]) -> np.ndarray:
         raise FeatureError(f"the store has no descriptor {exc}") from None
 
 
+def scalar_by_track(conn, name: str) -> dict[str, float]:
+    """One stored low-level descriptor per track, decoded from the blobs."""
+    dims = feature_queries.dims(conn, LOW)
+    try:
+        index = dims.index(name)
+    except ValueError:
+        return {}
+    out: dict[str, float] = {}
+    for row in feature_queries.feature_rows(conn, FEATURE_VERSION):
+        values = np.frombuffer(row["lowlevel"], dtype=np.float32)
+        out[row["track_id"]] = float(values[index])
+    return out
+
+
 def save_embedding(conn, track_id: str, vector: np.ndarray, model: str,
                    year: int = 0) -> None:
     vec = np.asarray(vector, dtype=np.float16).reshape(-1)

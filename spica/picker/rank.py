@@ -184,6 +184,9 @@ def pick_next(lib, station: config.Station, *,
     tag_map = (lib.caches.tags()
                if station.exclude_instrumental or station.penalize_transition
                else {})
+    bpm_map = lib.caches.bpm() if station.penalize_transition else {}
+    transition_scale = (lib.caches.transition_scale(station)
+                        if station.penalize_transition else None)
     if station.exclude_instrumental and tag_map:
         kept = [row for row in rows
                 if not tag_store.instrumental(tag_map.get(row["id"]))]
@@ -242,12 +245,13 @@ def pick_next(lib, station: config.Station, *,
         scores = scores - penalties.penalty_for_rows(
             analysed, counts, buckets, axes, window=station_shape.repeat_window)
     current_ids = []
-    if station.penalize_transition and tag_map:
+    if station.penalize_transition and (tag_map or bpm_map):
         # The jump is measured from what is on air, not from the last pick: someone
         # may have joined mid-song and the rotation may be what they hear.
         current_ids = ([str(recent.plays[-1].get("id") or "")]
                        if recent.plays else [])
-        scores -= penalties.transition_penalty(analysed, tag_map, current_ids)
+        scores -= penalties.transition_penalty(
+            analysed, tag_map, bpm_map, transition_scale, current_ids)
 
     # "Short" is the station's own bottom decile, so a 140s interlude after another
     # one is a chain on a long-form station while normal short-form pacing stays
@@ -289,9 +293,10 @@ def pick_next(lib, station: config.Station, *,
                 penalties.axis_penalty("artist", counts["artist"].get(artist, 0),
                                        station_shape.repeat_window)
                 if artist else 0.0, 3)
-    if station.penalize_transition and tag_map:
+    if station.penalize_transition and (tag_map or bpm_map):
         penalty_detail["transition"] = round(
-            float(penalties.transition_penalty([row], tag_map, current_ids)[0]), 3)
+            float(penalties.transition_penalty(
+                [row], tag_map, bpm_map, transition_scale, current_ids)[0]), 3)
     if chain_active:
         penalty_detail["fragment chain"] = round(float(chain_scores[index]), 3)
 

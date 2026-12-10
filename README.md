@@ -109,7 +109,7 @@ A station is a set of rules, not a playlist:
 | `penalize_genre` / `penalize_year` / `penalize_artist` | soft recency-weighted repeat penalties over the station's repeat window; year and artist default on for new stations |
 | `min_popularity` / `max_popularity` | relative band, percentiles inside each artist (0 = least played, empty = no bound) |
 | `exclude_instrumental` | hard filter: drop tracks with tagger instrumentalness ≥ 0.8 |
-| `penalize_transition` | soft penalty on large energy/valence jumps from the last aired track |
+| `penalize_transition` | soft penalty on large five-axis tag jumps from the last aired track |
 
 `topk` is the default because the model ranks a set of plausible continuations, not one
 uniquely correct track. `argmax` is the deterministic control. Both still apply every
@@ -232,11 +232,19 @@ This guard is always on; the soft year penalty remains an optional nudge.
 candidates at or above **0.8** are removed from the picker and from the fallback
 rotation. It is the tagger's own instrumentalness, not a separate classifier.
 
-`penalize_transition` is a soft score penalty against hard energy/valence cuts. It
-takes the tags of the **track on air** (pick or rotation) and subtracts
-`8 × max(0, max(|energy−last|, |valence−last|) − 0.15)` from each candidate. Moves
-inside the deadband are free; a .4 flip pays about two logits. It uses the two most
-reliable tag axes and leaves the ranking otherwise untouched.
+`penalize_transition` is a soft score penalty against abrupt jumps from the **track
+on air** (pick or rotation). Each candidate is compared on five axes: energy,
+valence, acousticness, danceability and the extractor's BPM. Every axis is measured
+in the station's own interquartile range, so "a normal move" is station-relative;
+movement inside **0.75 IQR** is free. Beyond that, each axis contributes its excess
+with weights energy 0.4, valence 0.2, acousticness 0.15, danceability 0.15 and BPM
+0.1 (BPM in `log2` octaves, capped at one octave), and the weighted sum is scaled to
+at most 8 logits. A missing tag or BPM drops only that axis. The ranking is otherwise
+untouched.
+
+`python -m tools.transition_audit --station <id>` re-ranks the recorded top
+candidates under the old and new penalties, so the effect can be measured against
+what actually aired before changing the weights.
 
 Duration bounds are separate: they are hard filters on the station's candidate set,
 like the year bounds. An unknown duration is not a veto.
