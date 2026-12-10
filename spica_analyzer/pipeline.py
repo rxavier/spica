@@ -124,15 +124,8 @@ class Analyzer:
     def vector_columns(self) -> list[str]:
         return list(self.ranker.config.get("vector_columns") or [])
 
-    def vectors_of(self, conn, feature: features.Feature) -> np.ndarray | None:
-        if not self.vector_columns:
-            return None
-        vec = features.select_vectors(conn, feature, self.vector_columns)
-        if vec is None:
-            raise features.FeatureError(
-                "the model needs the vector block but this track has none; "
-                "re-analyse it")
-        return vec
+    def vectors_of(self, conn, feature: features.Feature) -> np.ndarray:
+        return features.select_vectors(conn, feature, self.vector_columns)
 
 
 def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
@@ -146,14 +139,9 @@ def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
         low_all = np.frombuffer(row["lowlevel"], dtype=np.float32)
         year = int(row["year"])
         low = features.select_values(conn, low_all, low_columns)
-        vec = None
-        if vector_columns:
-            if row["vectors"] is None:
-                raise features.FeatureError(
-                    f"{row['track_id']} has no vector block; re-analyse it")
-            vec = features.select_block(
-                conn, np.frombuffer(row["vectors"], dtype=np.float32),
-                vector_columns, features.VEC)
+        vec = features.select_block(
+            conn, np.frombuffer(row["vectors"], dtype=np.float32),
+            vector_columns, features.VEC)
         vector = ranker.encode(low, [year], vec)[0]
         features.save_embedding(conn, row["track_id"], vector, model, year)
     return len(rows)

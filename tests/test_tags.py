@@ -10,6 +10,7 @@ from spica.queries import tags as tag_queries
 from spica.features import Feature
 
 LOW = [f"low.{i}" for i in range(4)]
+VEC = [f"vec.{i}" for i in range(3)]
 
 
 class FakeTagger:
@@ -24,12 +25,13 @@ class FakeTagger:
 
 def _store(tmp_path):
     conn = features.connect(tmp_path / "analysis.db", create=True)
-    features.register_dimensions(conn, LOW)
+    features.register_dimensions(conn, LOW, VEC)
     return conn
 
 
 def _feature(track_id):
-    return Feature(track_id=track_id, lowlevel=np.arange(4, dtype=np.float32))
+    return Feature(track_id=track_id, lowlevel=np.arange(4, dtype=np.float32),
+                   vectors=np.arange(3, dtype=np.float32))
 
 
 def test_ensure_tags_every_feature_row(tmp_path):

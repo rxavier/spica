@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS track_features (
     extractor   TEXT NOT NULL DEFAULT '',
     version     TEXT NOT NULL,
     lowlevel    BLOB NOT NULL,
-    vectors     BLOB,
+    vectors     BLOB NOT NULL,
     replay_gain REAL,
     year        INTEGER NOT NULL DEFAULT 0,
     analyzed_at INTEGER NOT NULL DEFAULT 0
@@ -70,18 +70,9 @@ FEATURE_COLUMNS = ("track_id, audio_md5, extractor, version, lowlevel, vectors,"
                    " replay_gain, year, analyzed_at")
 
 
-def migrate(conn: sqlite3.Connection) -> None:
-    """Add columns introduced after a store was first created."""
-    cols = {row[1] for row in conn.execute("PRAGMA table_info(track_features)")}
-    if "vectors" not in cols:
-        with conn:
-            conn.execute("ALTER TABLE track_features ADD COLUMN vectors BLOB")
-
-
 def ensure_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     conn.commit()
-    migrate(conn)
 
 
 # sqlite3.Connection is not weak-referenceable. The store path and inode identify

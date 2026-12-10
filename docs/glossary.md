@@ -14,7 +14,7 @@ model-facing concept any more.
 | argmax | `rank._draw` | Take the single best score. |
 | fallback | `rank.pick_next` | A uniform draw when there is no context or too little coverage. |
 | coverage | `features.coverage` | Share of playable tracks with features, and with embeddings. |
-| feature store | `spica/features.py`, `state/analysis.db` | The 443 low-level scalars, the year and the 256-d embedding. |
+| feature store | `spica/features.py`, `state/analysis.db` | The 443 low-level scalars, the 133 vector means, the year and the 256-d embedding. |
 | embedding | `spica/ranker.py` | The context-free 256-d track vector. |
 | ranker | `spica/ranker.py` | The published `rxavier/spica-ranker`, in numpy. |
 | rotation / pool | `spica/pool.py` | The shuffled fallback playlist, with artist and album spacing. |

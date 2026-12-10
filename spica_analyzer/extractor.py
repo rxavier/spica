@@ -14,8 +14,9 @@ AcousticBrainz published no arm64 binary. There, analysis stays off rather than
 queueing a job that can only fail; see :func:`available`.
 
 The output has 443 numeric scalar leaves, including all 377 columns the ranker
-selects. Vectors (barkbands, hpcp, ...) are not needed by the model and are not
-stored. The extractor also reports an audio md5 and a replay gain in
+selects, and the vector means behind them (``barkbands``, ``melbands``, ``mfcc``,
+``gfcc``, ``erbbands``): :func:`flatten_vectors` keeps the 133 the model reads.
+The extractor also reports an audio md5 and a replay gain in
 ``metadata.audio_properties``.
 """
 
@@ -206,9 +207,9 @@ def flatten_vectors(doc: dict) -> tuple[list[str], np.ndarray]:
         node = low.get(group) or {}
         arr = node.get("mean")
         if not isinstance(arr, list) or len(arr) != length:
+            got = f"{len(arr)} values" if isinstance(arr, list) else type(arr).__name__
             raise ExtractorError(
-                f"expected lowlevel.{group}.mean with {length} values, "
-                f"got {type(arr).__name__}")
+                f"expected lowlevel.{group}.mean with {length} values, got {got}")
         for i, v in enumerate(arr):
             names.append(f"{group}_{i:02d}")
             values.append(float(v))

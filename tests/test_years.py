@@ -53,7 +53,8 @@ def index(station, tmp_path):
 @pytest.fixture()
 def store(tmp_path):
     conn = features.connect(tmp_path / "analysis.db", create=True)
-    features.register_dimensions(conn, [f"low.{i}" for i in range(4)])
+    features.register_dimensions(conn, [f"low.{i}" for i in range(4)],
+                                 [f"vec.{i}" for i in range(3)])
     yield conn
     conn.close()
 
@@ -183,6 +184,7 @@ def test_the_analysis_work_list_skips_tracks_waiting_for_a_year(index, store):
 
 def test_sync_years_moves_the_feature_year(index, store):
     features.save(store, Feature(track_id="a0", lowlevel=np.zeros(4, np.float32),
+            vectors=np.zeros(3, np.float32),
                                  year=1990))
     with index:
         index.execute("UPDATE tracks SET mbz_year = 1994 WHERE id = 'a0'")
@@ -193,6 +195,7 @@ def test_sync_years_moves_the_feature_year(index, store):
 
 def test_the_reembed_job_syncs_and_rebuilds(index, store, monkeypatch):
     features.save(store, Feature(track_id="a0", lowlevel=np.zeros(4, np.float32),
+            vectors=np.zeros(3, np.float32),
                                  year=1990))
     with index:
         index.execute("UPDATE tracks SET mbz_year = 1994 WHERE id = 'a0'")

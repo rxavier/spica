@@ -3,7 +3,7 @@
 Two stages write here and one reads:
 
 - the analysis pass fetches audio, runs the AcousticBrainz extractor, and saves
-  :class:`Feature` (all 443 low-level values and the year);
+  :class:`Feature` (the 443 low-level values, the 133 vector means and the year);
 - the embedding pass runs :class:`spica.ranker.Ranker` over stored features and
   saves the vector, keyed by the model id;
 - the picker loads the vectors and never touches the raw features.
@@ -49,7 +49,7 @@ class Feature:
 
     track_id: str
     lowlevel: np.ndarray
-    vectors: np.ndarray | None = None
+    vectors: np.ndarray
     year: int = 0
     replay_gain: float | None = None
     md5: str = ""
@@ -97,8 +97,7 @@ def _feature(row) -> Feature:
     return Feature(
         track_id=row["track_id"],
         lowlevel=_array(row["lowlevel"], np.float32),
-        vectors=(_array(row["vectors"], np.float32)
-                 if row["vectors"] is not None else None),
+        vectors=_array(row["vectors"], np.float32),
         year=int(row["year"]),
         replay_gain=row["replay_gain"],
         md5=row["audio_md5"],
@@ -146,14 +145,12 @@ def save(conn, feature: Feature) -> None:
     if not low_dims or len(low) != len(low_dims):
         raise FeatureError(
             f"low-level vector has {len(low)} values, store expects {len(low_dims)}")
-    vec_blob = None
-    if feature.vectors is not None:
-        vec = np.asarray(feature.vectors, dtype=np.float32).reshape(-1)
-        vec_dims = feature_queries.dims(conn, VEC)
-        if not vec_dims or len(vec) != len(vec_dims):
-            raise FeatureError(
-                f"vector block has {len(vec)} values, store expects {len(vec_dims)}")
-        vec_blob = _blob(vec, np.float32)
+    vec = np.asarray(feature.vectors, dtype=np.float32).reshape(-1)
+    vec_dims = feature_queries.dims(conn, VEC)
+    if not vec_dims or len(vec) != len(vec_dims):
+        raise FeatureError(
+            f"vector block has {len(vec)} values, store expects {len(vec_dims)}")
+    vec_blob = _blob(vec, np.float32)
     feature_queries.insert_feature(conn, (
         feature.track_id, feature.md5, feature.extractor, feature.version,
         _blob(low, np.float32), vec_blob, feature.replay_gain,
@@ -214,10 +211,8 @@ def select(conn, feature: Feature, names: list[str]) -> np.ndarray:
     return select_values(conn, feature.lowlevel, names)
 
 
-def select_vectors(conn, feature: Feature, names: list[str]) -> np.ndarray | None:
+def select_vectors(conn, feature: Feature, names: list[str]) -> np.ndarray:
     """A model's vector-block subset, in its order, from the stored block."""
-    if feature.vectors is None:
-        return None
     return select_block(conn, feature.vectors, names, VEC)
 
 
