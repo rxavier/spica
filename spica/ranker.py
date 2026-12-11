@@ -1,7 +1,8 @@
 """The published next-track ranker, as numpy.
 
-``rxavier/spica-ranker`` is a 1.7M-parameter model that scores one track as the
-continuation of a short context from 377 low-level descriptors and the release year.
+``rxavier/spica-ranker`` is a 1.8M-parameter model that scores one track as the
+continuation of a short context from 377 low-level descriptors, 133 vector means
+and the release year.
 This is the whole forward pass without torch or onnxruntime.
 
 An empty context is masked out; :meth:`Ranker.score` raises :class:`NoContext` so the
@@ -122,6 +123,13 @@ class Ranker:
         self.config = config
         self.weights = weights
         self.low_dim = int(model["low_dim"])
+        self.vec_dim = int(model["vector_dim"])
+        self.vec_mean = np.asarray(config["vector_mean"], dtype=np.float32)
+        self.vec_std = np.asarray(config["vector_std"], dtype=np.float32)
+        if len(self.vec_mean) != self.vec_dim or len(self.vec_std) != self.vec_dim:
+            raise RankerError("vector_mean/std do not match vector_dim")
+        if len(config["vector_columns"]) != self.vec_dim:
+            raise RankerError("vector_columns do not match vector_dim")
         self.low_mean = np.asarray(config["lowlevel_mean"], dtype=np.float32)
         self.low_std = np.asarray(config["lowlevel_std"], dtype=np.float32)
         self.year_mean = float(config["year_mean"])
@@ -148,14 +156,20 @@ class Ranker:
         low = np.asarray(lowlevel, dtype=np.float32)
         return np.clip((low - self.low_mean) / self.low_std, -_CLIP, _CLIP)
 
+    def standardise_vectors(self, vectors: np.ndarray) -> np.ndarray:
+        """The vector block, standardised and clipped to ±10."""
+        vec = np.asarray(vectors, dtype=np.float32)
+        return np.clip((vec - self.vec_mean) / self.vec_std, -_CLIP, _CLIP)
+
     def _year_features(self, year: np.ndarray) -> np.ndarray:
         year = np.asarray(year, dtype=np.float32).reshape(-1)
         known = (year > 0).astype(np.float32)
         z = np.where(year > 0, (year - self.year_mean) / self.year_std, 0.0)
         return np.stack([z.astype(np.float32), known], axis=-1)
 
-    def encode(self, lowlevel: np.ndarray, year: np.ndarray) -> np.ndarray:
-        """Track features -> 256-d vectors. Raw low-level units in, float32 out."""
+    def encode(self, lowlevel: np.ndarray, year: np.ndarray,
+               vectors: np.ndarray) -> np.ndarray:
+        """Track features -> 256-d vectors. Raw units in, float32 out."""
         low = np.atleast_2d(np.asarray(lowlevel, dtype=np.float32))
         if low.shape[-1] != self.low_dim:
             raise RankerError(
@@ -167,8 +181,19 @@ class Ranker:
         lo = _gelu(_linear(self.standardise(low), w, "encoder.lowlevel_net.0"))
         lo = _layernorm(lo, w["encoder.lowlevel_net.3.weight"],
                         w["encoder.lowlevel_net.3.bias"])
+        vec = np.atleast_2d(np.asarray(vectors, dtype=np.float32))
+        if vec.shape[-1] != self.vec_dim:
+            raise RankerError(
+                f"expected {self.vec_dim} vector values, got {vec.shape[-1]}")
+        if len(vec) != len(low):
+            raise RankerError("lowlevel and vectors rows differ")
+        ve = _gelu(_linear(self.standardise_vectors(vec), w,
+                           "encoder.vectors_net.0"))
+        ve = _layernorm(ve, w["encoder.vectors_net.3.weight"],
+                        w["encoder.vectors_net.3.bias"])
         yr = _gelu(_linear(self._year_features(year), w, "encoder.year_net.0"))
-        z = _linear(np.concatenate([lo, yr], axis=-1), w, "encoder.proj.0")
+        parts = [lo, ve, yr]
+        z = _linear(np.concatenate(parts, axis=-1), w, "encoder.proj.0")
         z = _layernorm(z, w["encoder.proj.1.weight"], w["encoder.proj.1.bias"])
         return _gelu(z)
 

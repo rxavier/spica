@@ -46,6 +46,9 @@ MB_USER_AGENT = os.environ.get(
 # are fetched into state/models on first use, never baked into the image.
 ANALYSIS = os.environ.get("SPICA_ANALYSIS", "1").strip().lower() not in ("0", "false", "no", "off")
 MODELS_DIR = STATE_DIR / "models"
+# Raw extractor JSON per track, keyed by audio md5: ~28 KB gzipped against a
+# ~27 s extraction, so a feature-contract change is a re-flatten, not a re-run.
+EXTRACT_DIR = STATE_DIR / "extract"
 EXTRACTOR_DIR = MODELS_DIR / "extractor"
 # A worker image built from this tree carries a source-built extractor here
 # (x86_64 only). If it is absent, or SPICA_EXTRACTOR points elsewhere, the

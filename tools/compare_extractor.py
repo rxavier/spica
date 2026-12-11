@@ -9,6 +9,10 @@ the check that they still agree on the 443 numeric leaves the model uses.
         /tmp/published/streaming_extractor_music \\
         tests/fixtures/*.flac
 
+Both the scalar leaves and the vector means the ranker reads are compared: the
+model depends on the vectors reproducing as well as the scalars, so a binary that
+agrees on 443 numbers but drifts on `mfcc`/band means is a regression.
+
 The extractor is not bit-deterministic: two runs of the *same* binary differ, with
 a few percent on some descriptors. So each binary runs ``--runs`` times (5 by
 default), the per-scalar medians are compared, and a difference only counts when
@@ -109,30 +113,40 @@ def compare_scalars(names_a, values_a, names_b, values_b,
 
 
 def _run_samples(binary, audio, runs: int):
-    """Run one binary ``runs`` times and return its names and a runs x scalars array."""
-    names = None
-    rows = []
+    """Run one binary ``runs`` times.
+
+    Returns ``(names, scalars, vector_names, vectors)``, each sample array shaped
+    ``runs x dims``. The vector block is the one the ranker reads, so a binary has
+    to agree on it too.
+    """
+    names = vnames = None
+    rows, vrows = [], []
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(runs):
             output = Path(tmp) / f"{i}.json"
-            run_names, values = extractor.flatten(
-                extractor.run(binary, audio, output))
+            doc = extractor.run(binary, audio, output)
+            run_names, values = extractor.flatten(doc)
+            run_vnames, vvalues = extractor.flatten_vectors(doc)
             if names is None:
-                names = run_names
-            elif run_names != names:
+                names, vnames = run_names, run_vnames
+            elif run_names != names or run_vnames != vnames:
                 raise extractor.ExtractorError(
                     "the extractor's descriptor names changed between runs")
             rows.append(values)
-    return names, np.vstack(rows)
+            vrows.append(vvalues)
+    return names, np.vstack(rows), vnames, np.vstack(vrows)
 
 
 def compare_binaries(binary_a, binary_b, audio, *, runs: int = DEFAULT_RUNS,
                      tolerance: float = DEFAULT_TOLERANCE,
                      epsilon: float = DEFAULT_EPSILON) -> dict:
-    names_a, samples_a = _run_samples(binary_a, audio, runs)
-    names_b, samples_b = _run_samples(binary_b, audio, runs)
-    return compare_samples(names_a, samples_a, names_b, samples_b,
-                           tolerance=tolerance, epsilon=epsilon)
+    names_a, samples_a, vnames_a, vsamples_a = _run_samples(binary_a, audio, runs)
+    names_b, samples_b, vnames_b, vsamples_b = _run_samples(binary_b, audio, runs)
+    scalars = compare_samples(names_a, samples_a, names_b, samples_b,
+                              tolerance=tolerance, epsilon=epsilon)
+    vectors = compare_samples(vnames_a, vsamples_a, vnames_b, vsamples_b,
+                              tolerance=tolerance, epsilon=epsilon)
+    return {"scalars": scalars, "vectors": vectors}
 
 
 def main() -> int:
@@ -158,21 +172,23 @@ def main() -> int:
         result = compare_binaries(args.a, args.b, audio, runs=args.runs,
                                   tolerance=args.tolerance, epsilon=args.epsilon)
         report[audio] = result
-        bad = result["missing"] or result["over"]
+        bad = any(part["missing"] or part["over"] for part in result.values())
         failures += 1 if bad else 0
         if not args.json:
-            if result["max_relative"] is None:
-                line = f"{audio}: no shared scalars ({len(result['missing'])} missing)"
-            else:
-                line = (
-                    f"{audio}: {result['shared']} shared, "
-                    f"max median relative {result['max_relative']:.2e} "
-                    f"at {result['max_relative_at']}, "
-                    f"largest observed range {result['max_within']:.2e}, "
-                    f"{len(result['over'])} past the gate "
-                    f"({result['runs']} runs)"
-                )
-            print(("FAIL " if bad else "ok   ") + line)
+            for kind in ("scalars", "vectors"):
+                part = result[kind]
+                if part["max_relative"] is None:
+                    line = f"no shared {kind} ({len(part['missing'])} missing)"
+                else:
+                    line = (
+                        f"{part['shared']} shared {kind}, "
+                        f"max median relative {part['max_relative']:.2e} "
+                        f"at {part['max_relative_at']}, "
+                        f"largest observed range {part['max_within']:.2e}, "
+                        f"{len(part['over'])} past the gate"
+                    )
+                print(("FAIL " if bad else "ok   ") + f"{audio}: " + line
+                      + f" ({part['runs']} runs)")
     if args.json:
         print(json.dumps(report, indent=2))
     return 1 if failures else 0

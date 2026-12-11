@@ -13,12 +13,13 @@ from spica.queries import features as feature_queries
 from tests.factories import insert_track
 
 LOW = [f"low.{i}" for i in range(4)]
+VEC = [f"vec.{i}" for i in range(3)]
 
 
 @pytest.fixture()
 def store(tmp_path):
     conn = features.connect(tmp_path / "analysis.db", create=True)
-    features.register_dimensions(conn, LOW)
+    features.register_dimensions(conn, LOW, VEC)
     yield conn
     conn.close()
 
@@ -37,6 +38,7 @@ def _index(tmp_path):
 def _feature(track_id="a", *, year=1998, md5="", version=features.FEATURE_VERSION):
     return Feature(track_id=track_id,
                    lowlevel=np.arange(4, dtype=np.float32) + 0.5,
+                   vectors=np.arange(3, dtype=np.float32) + 1.5,
                    year=year, md5=md5, version=version, replay_gain=-6.5)
 
 
@@ -47,7 +49,22 @@ def test_feature_roundtrip(store):
     assert got.md5 == "abc" and got.year == 1998
     assert got.replay_gain == -6.5
     assert np.array_equal(got.lowlevel, np.arange(4, dtype=np.float32) + 0.5)
+    assert np.array_equal(got.vectors, np.arange(3, dtype=np.float32) + 1.5)
     assert features.get(store, "missing") is None
+
+
+def test_vectors_are_selected_in_the_models_order(store):
+    features.save(store, _feature())
+    got = features.get(store, "a")
+    picked = features.select_vectors(store, got, ["vec.2", "vec.0"])
+    assert np.array_equal(picked, np.array([3.5, 1.5], dtype=np.float32))
+
+
+def test_save_rejects_a_wrong_vector_width(store):
+    bad = Feature(track_id="a", lowlevel=np.zeros(4, np.float32),
+                  vectors=np.zeros(2, np.float32))
+    with pytest.raises(FeatureError):
+        features.save(store, bad)
 
 
 def test_dimensions_are_stable_and_a_change_is_rejected(store):
@@ -59,7 +76,8 @@ def test_dimensions_are_stable_and_a_change_is_rejected(store):
 
 
 def test_save_rejects_a_wrong_width(store):
-    bad = Feature(track_id="a", lowlevel=np.zeros(3, np.float32))
+    bad = Feature(track_id="a", lowlevel=np.zeros(3, np.float32),
+                  vectors=np.zeros(3, np.float32))
     with pytest.raises(FeatureError):
         features.save(store, bad)
 

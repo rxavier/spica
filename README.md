@@ -326,14 +326,16 @@ The analysis pass runs once per track and stores what the picker needs:
    from pinned sources with a decode-once patch (`deploy/extractor/`); the published
    static binary is the fallback for source checkouts on x86_64/i686; arm64 has no
    archive and leaves analysis off. It reports 443 numeric scalar leaves, including
-   all 377 columns the ranker selects, plus replay gain and the audio md5.
+   all 377 columns the ranker selects, plus the 133 vector means the ranker reads
+   (mfcc, gfcc, barkbands, erbbands, melbands), replay gain and the audio md5.
 3. **Spotify-style tags.** A small tagger predicts nine attributes from the same
    low-level vector: valence, energy, danceability, instrumentalness, acousticness,
    speechiness, liveness, tempo, loudness. `liveness` and `tempo` are weak and unused;
    the rest drive the station's instrumental filter and transition smoothness.
-4. **The embedding.** The ranker's track encoder turns `377 + year` into one 256-d
-   vector, stored beside the features. Only the low-level vector and the year are
-   model inputs; the 71 AcousticBrainz high-level probabilities are not used.
+4. **The embedding.** The ranker's track encoder turns `377 + 133 + year` into one
+   256-d vector, stored beside the features. The inputs are the low-level scalars,
+   the vector means and the year; the 71 AcousticBrainz high-level probabilities are
+   not used.
 
 The year is the other model input, and it has its own **MusicBrainz years** job: one
 release-group lookup per album (a name search when the tags carry no MusicBrainz id),
@@ -512,7 +514,7 @@ short-lived process.
 config/                     stations.json, icecast.xml, spica.liq
 state/
   index.db                  the library index, genres, popularity, cover art
-  analysis.db               the 443 low-level features and the 256-d embeddings
+  analysis.db               the 443 scalars, the 133 vector means and the 256-d embeddings
   analysis.db.bak           one copy taken before a large prune
   models/                   the extractor, the ranker and the tagger weights
   pools/<station>.m3u       the fallback rotation

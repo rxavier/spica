@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from spica import features
+from spica import config, features
 from spica.queries import tags as tag_queries
 from spica_analyzer import audio, extractor
 from spica_analyzer import pipeline
@@ -15,9 +15,18 @@ from spica_analyzer import pipeline
 LOW = [f"ll_lowlevel_f{i:03d}" for i in range(377)]
 
 
+VECTORS = {"mfcc": 13, "gfcc": 13, "barkbands": 27, "erbbands": 40, "melbands": 40}
+
+
+def _vector_block():
+    return {group: {"mean": [float(i) for i in range(n)]}
+            for group, n in VECTORS.items()}
+
+
 def _doc(replay_gain=-7.5):
     return {
-        "lowlevel": {f"f{i:03d}": float(i) for i in range(377)},
+        "lowlevel": {**{f"f{i:03d}": float(i) for i in range(377)},
+                     **_vector_block()},
         "rhythm": {"bpm": 120.0},
         "metadata": {
             "audio_properties": {"length": 200.0, "replay_gain": replay_gain},
@@ -27,10 +36,12 @@ def _doc(replay_gain=-7.5):
 
 
 class FakeRanker:
-    config = {"lowlevel_columns": LOW}
+    config = {"lowlevel_columns": LOW,
+              "vector_columns": extractor.vector_names()}
 
-    def encode(self, lowlevel, year):
+    def encode(self, lowlevel, year, vectors=None):
         assert len(lowlevel) == len(LOW)
+        assert vectors is not None and len(vectors) == len(extractor.vector_names())
         return np.ones((1, 256), dtype=np.float32)
 
 
@@ -49,6 +60,32 @@ def store(tmp_path):
     conn = features.connect(tmp_path / "analysis.db", create=True)
     yield conn
     conn.close()
+
+
+def test_analysis_keeps_the_raw_dump(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "EXTRACT_DIR", tmp_path / "extract")
+    conn = features.connect(tmp_path / "analysis.db", create=True)
+    analyzer = _analyzer()
+    source = tmp_path / "track.flac"
+    source.write_bytes(b"audio")
+
+    class Extractor:
+        @staticmethod
+        def run(binary, audio, output):
+            return _doc()
+
+    monkeypatch.setattr(pipeline.extractor_module, "run", Extractor.run)
+    monkeypatch.setattr(pipeline, "file_md5", lambda path: "deadbeef")
+    analyzer.analyze(conn, {"id": "t1", "year": 1998}, source)
+    dump = tmp_path / "extract" / "de" / "deadbeef.json.gz"
+    assert dump.is_file()
+    import gzip, json
+    with gzip.open(dump, "rt", encoding="utf-8") as fh:
+        assert json.load(fh)["rhythm"]["bpm"] == 120.0
+    # a second analysis of the same audio must not rewrite it
+    before = dump.stat().st_mtime_ns
+    analyzer.analyze(conn, {"id": "t2", "year": 1998}, source)
+    assert dump.stat().st_mtime_ns == before
 
 
 def test_flatten_keeps_scalars_under_model_names():

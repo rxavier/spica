@@ -14,14 +14,17 @@ A new model re-embeds without decoding audio; a new extractor recomputes both.
 
 from __future__ import annotations
 
+import gzip
 import hashlib
+import json
+import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 
-from spica import features
+from spica import config, features
 from spica import ranker as ranker_module
 from spica import tagger as tagger_module
 from spica import tags as tag_store
@@ -77,16 +80,18 @@ class Analyzer:
         year = year_for(row)
         existing = features.find_md5(conn, md5) if md5 else None
         if existing is not None:
-            low, gain = existing.lowlevel, existing.replay_gain
+            low, gain, vec = existing.lowlevel, existing.replay_gain, existing.vectors
         else:
             with tempfile.TemporaryDirectory() as tmp:
                 doc = extractor_module.run(self.binary, audio,
                                            Path(tmp) / "analysis.json")
+            _dump_raw(md5, doc)
             names, low = extractor_module.flatten(doc)
+            vec_names, vec = extractor_module.flatten_vectors(doc)
             gain = extractor_module.replay_gain(doc)
-            features.register_dimensions(conn, names)
+            features.register_dimensions(conn, names, vec_names)
         feature = features.Feature(
-            track_id=row["id"], lowlevel=low, year=year, md5=md5,
+            track_id=row["id"], lowlevel=low, vectors=vec, year=year, md5=md5,
             replay_gain=gain)
         features.save(conn, feature)
         self.tag(conn, feature)
@@ -107,7 +112,8 @@ class Analyzer:
 
     def embed(self, conn, feature: features.Feature) -> None:
         low = features.select(conn, feature, self.low_columns)
-        vector = self.ranker.encode(low, [feature.year])[0]
+        vec = self.vectors_of(conn, feature)
+        vector = self.ranker.encode(low, [feature.year], vec)[0]
         features.save_embedding(conn, feature.track_id, vector, self.model,
                                 feature.year)
 
@@ -118,6 +124,34 @@ class Analyzer:
     def low_columns(self) -> list[str]:
         return list(self.ranker.config["lowlevel_columns"])
 
+    @property
+    def vector_columns(self) -> list[str]:
+        return list(self.ranker.config.get("vector_columns") or [])
+
+    def vectors_of(self, conn, feature: features.Feature) -> np.ndarray:
+        return features.select_vectors(conn, feature, self.vector_columns)
+
+
+def _dump_raw(md5: str, doc: dict) -> None:
+    """Keep the extractor's own JSON, keyed by audio md5.
+
+    Extraction costs ~27 s a track; the whole output is ~28 KB gzipped. Keeping it
+    means a changed flattening (a new feature version, a field that turned out to
+    be useful) is a re-flatten from these files, never another audio pass. Keyed
+    by md5 so duplicate audio, which the store already dedupes, shares one dump.
+    """
+    if not md5:
+        return
+    directory = config.EXTRACT_DIR / md5[:2]
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / f"{md5}.json.gz"
+    if target.is_file():
+        return
+    tmp = directory / f".{md5}.tmp"
+    with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as fh:
+        json.dump(doc, fh, separators=(",", ":"))
+    os.replace(tmp, target)
+
 
 def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
     """Embed stored features with no current vector. Cheap; no audio."""
@@ -125,10 +159,14 @@ def embed_pending(conn, ranker, model: str, *, limit: int | None = None) -> int:
     if limit is not None:
         rows = rows[:limit]
     low_columns = list(ranker.config["lowlevel_columns"])
+    vector_columns = list(ranker.config.get("vector_columns") or [])
     for row in rows:
         low_all = np.frombuffer(row["lowlevel"], dtype=np.float32)
         year = int(row["year"])
         low = features.select_values(conn, low_all, low_columns)
-        vector = ranker.encode(low, [year])[0]
+        vec = features.select_block(
+            conn, np.frombuffer(row["vectors"], dtype=np.float32),
+            vector_columns, features.VEC)
+        vector = ranker.encode(low, [year], vec)[0]
         features.save_embedding(conn, row["track_id"], vector, model, year)
     return len(rows)

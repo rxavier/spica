@@ -3,7 +3,7 @@
 Two stages write here and one reads:
 
 - the analysis pass fetches audio, runs the AcousticBrainz extractor, and saves
-  :class:`Feature` (all 443 low-level values and the year);
+  :class:`Feature` (the 443 low-level values, the 133 vector means and the year);
 - the embedding pass runs :class:`spica.ranker.Ranker` over stored features and
   saves the vector, keyed by the model id;
 - the picker loads the vectors and never touches the raw features.
@@ -31,9 +31,12 @@ from .queries import tracks as track_queries
 
 # The extractor's self-reported vintage and the flattening.
 EXTRACTOR = "essentia 2.1-beta2 / music 1.0 / lowlevel"
-FEATURE_VERSION = "ab-music-1.0/lowlevel/1"
+# /2 adds the vector block (mfcc, gfcc, band means) beside the 443 scalars, so
+# rows written under /1 cannot be mixed with them.
+FEATURE_VERSION = "ab-music-1.0/lowlevel/2"
 
 LOW = "low"
+VEC = "vectors"
 
 
 class FeatureError(RuntimeError):
@@ -46,6 +49,7 @@ class Feature:
 
     track_id: str
     lowlevel: np.ndarray
+    vectors: np.ndarray
     year: int = 0
     replay_gain: float | None = None
     md5: str = ""
@@ -93,6 +97,7 @@ def _feature(row) -> Feature:
     return Feature(
         track_id=row["track_id"],
         lowlevel=_array(row["lowlevel"], np.float32),
+        vectors=_array(row["vectors"], np.float32),
         year=int(row["year"]),
         replay_gain=row["replay_gain"],
         md5=row["audio_md5"],
@@ -106,8 +111,9 @@ def dimensions(conn, kind: str = LOW) -> list[str]:
     return feature_queries.dims(conn, kind)
 
 
-def register_dimensions(conn, low_names: list[str]) -> None:
-    """Record the extractor's scalar names once, in order.
+def register_dimensions(conn, low_names: list[str],
+                        vector_names: list[str] | None = None) -> None:
+    """Record the extractor's scalar and vector names once, in order.
 
     A changed set is a different feature contract, not a migration: bump
     ``FEATURE_VERSION`` and re-analyse rather than silently mixing columns.
@@ -121,6 +127,17 @@ def register_dimensions(conn, low_names: list[str]) -> None:
     if not existing:
         feature_queries.set_dims(conn, LOW, list(low_names))
 
+    if vector_names is None:
+        return
+    if len(set(vector_names)) != len(vector_names):
+        raise FeatureError("duplicate vector dimensions")
+    existing_vec = feature_queries.dims(conn, VEC)
+    if existing_vec and existing_vec != list(vector_names):
+        raise FeatureError(
+            "vector dimensions changed; bump FEATURE_VERSION and re-analyse")
+    if not existing_vec:
+        feature_queries.set_dims(conn, VEC, list(vector_names))
+
 
 def save(conn, feature: Feature) -> None:
     low = np.asarray(feature.lowlevel, dtype=np.float32).reshape(-1)
@@ -128,9 +145,15 @@ def save(conn, feature: Feature) -> None:
     if not low_dims or len(low) != len(low_dims):
         raise FeatureError(
             f"low-level vector has {len(low)} values, store expects {len(low_dims)}")
+    vec = np.asarray(feature.vectors, dtype=np.float32).reshape(-1)
+    vec_dims = feature_queries.dims(conn, VEC)
+    if not vec_dims or len(vec) != len(vec_dims):
+        raise FeatureError(
+            f"vector block has {len(vec)} values, store expects {len(vec_dims)}")
+    vec_blob = _blob(vec, np.float32)
     feature_queries.insert_feature(conn, (
         feature.track_id, feature.md5, feature.extractor, feature.version,
-        _blob(low, np.float32), feature.replay_gain,
+        _blob(low, np.float32), vec_blob, feature.replay_gain,
         int(feature.year), int(feature.analyzed_at or time.time()),
     ))
 
@@ -186,6 +209,20 @@ def todo(index_conn, conn, *, limit: int | None = None,
 def select(conn, feature: Feature, names: list[str]) -> np.ndarray:
     """A model's descriptor subset, in its order, from the stored 443."""
     return select_values(conn, feature.lowlevel, names)
+
+
+def select_vectors(conn, feature: Feature, names: list[str]) -> np.ndarray:
+    """A model's vector-block subset, in its order, from the stored block."""
+    return select_block(conn, feature.vectors, names, VEC)
+
+
+def select_block(conn, values: np.ndarray, names: list[str], kind: str) -> np.ndarray:
+    dims = feature_queries.dims(conn, kind)
+    where = {name: i for i, name in enumerate(dims)}
+    try:
+        return np.array([values[where[name]] for name in names], dtype=np.float32)
+    except KeyError as exc:
+        raise FeatureError(f"the store has no {kind} dimension {exc}") from None
 
 
 def select_values(conn, lowlevel: np.ndarray, names: list[str]) -> np.ndarray:
