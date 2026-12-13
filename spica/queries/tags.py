@@ -47,7 +47,7 @@ def by_track(conn: sqlite3.Connection, version: str) -> dict[str, np.ndarray]:
 
 def pending_rows(conn: sqlite3.Connection, version: str) -> list[sqlite3.Row]:
     return conn.execute(
-        "SELECT f.track_id, f.lowlevel FROM track_features f"
+        "SELECT f.track_id, f.lowlevel, f.vectors FROM track_features f"
         " LEFT JOIN track_tags t ON t.track_id = f.track_id AND t.version = ?"
         " WHERE t.track_id IS NULL", (version,)).fetchall()
 

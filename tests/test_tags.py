@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import numpy as np
+import pytest
 
-from spica import features, tags
+from spica import features, tags, tagger
 from spica.queries import features as feature_queries
 from spica.queries import tags as tag_queries
 from spica.features import Feature
@@ -14,7 +15,7 @@ VEC = [f"vec.{i}" for i in range(3)]
 
 
 class FakeTagger:
-    def select(self, lowlevel, dims):
+    def select(self, lowlevel, dims, vectors=None, vector_dims=None):
         return np.asarray(lowlevel, dtype=np.float32)
 
     def score(self, matrix):
@@ -48,6 +49,55 @@ def test_ensure_tags_every_feature_row(tmp_path):
         assert tags.instrumental(row)
     finally:
         conn.close()
+
+
+class VectorTagger(FakeTagger):
+    def __init__(self):
+        self.vector_columns = ["vec.0", "vec.2"]
+        self.seen = []
+
+    def select(self, lowlevel, dims, vectors=None, vector_dims=None):
+        vec = np.asarray(vectors, dtype=np.float32)
+        self.seen.append((vec.copy(), list(vector_dims) if vector_dims else None))
+        return np.concatenate([np.asarray(lowlevel, np.float32)[:2], vec[[0, 2]]])
+
+
+def test_ensure_passes_the_vector_block(tmp_path):
+    conn = _store(tmp_path)
+    try:
+        features.save(conn, _feature("a"))
+        fake = VectorTagger()
+        assert tags.ensure(conn, fake, log=lambda *_: None) == 1
+        vec, dims = fake.seen[0]
+        assert np.array_equal(vec, np.arange(3, dtype=np.float32))
+        assert dims == VEC
+    finally:
+        conn.close()
+
+
+def test_tagger_select_appends_vectors_in_config_order():
+    cfg = {
+        "feature_columns": ["a", "b"], "vector_columns": ["vec.1", "vec.0"],
+        "targets": list(tagger.TARGETS),
+        "feature_mean": [0.0, 0.0], "feature_std": [1.0, 1.0],
+        "vector_mean": [0.0, 0.0], "vector_std": [1.0, 1.0],
+        "target_mean": [0.0] * 9, "target_std": [1.0] * 9,
+    }
+    t = tagger.Tagger(cfg, {})
+    out = t.select(np.array([10, 20], dtype=np.float32), ["ll_a", "ll_b", "ll_c"],
+                   np.array([1, 2], dtype=np.float32), ["vec.0", "vec.1"])
+    assert out.tolist() == [10.0, 20.0, 2.0, 1.0]
+    with pytest.raises(ValueError):
+        t.select(np.array([10, 20], dtype=np.float32), ["ll_a", "ll_b"])
+
+
+def test_tagger_config_requires_the_vector_block():
+    with pytest.raises(KeyError):
+        tagger.Tagger({
+            "feature_columns": ["a"], "targets": list(tagger.TARGETS),
+            "feature_mean": [0.0], "feature_std": [1.0],
+            "target_mean": [0.0] * 9, "target_std": [1.0] * 9,
+        }, {})
 
 
 def test_ensure_is_idempotent(tmp_path):

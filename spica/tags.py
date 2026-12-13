@@ -1,8 +1,9 @@
 """Track tags: store the Spotify-style attributes the tagger computes.
 
-The tagger needs only the 377 low-level descriptors already in the feature store,
-so the whole library can be tagged without touching audio. The table is versioned
-separately from the feature contract: a new tagger re-tags, nothing else.
+The tagger reads features the store already has -- the 377 low-level descriptors
+and the 133 vector means -- so the whole library can be tagged without touching
+audio. The table is versioned separately from the
+feature contract: a new tagger re-tags, nothing else.
 """
 
 from __future__ import annotations
@@ -11,10 +12,11 @@ import time
 
 import numpy as np
 
+from .features import VEC
 from .queries import features as feature_queries
 from .queries import tags as tag_queries
 
-VERSION = "rxavier/spica-tagger/1"
+VERSION = "rxavier/spica-tagger/2"
 INSTRUMENTAL_MAX = 0.8
 TARGETS = tag_queries.TARGETS
 TARGET = {name: index for index, name in enumerate(TARGETS)}
@@ -43,11 +45,14 @@ def ensure(conn, tagger, *, version: str = VERSION, limit: int | None = None,
     if not rows:
         return 0
     dims = feature_queries.dims(conn, "low")
+    vector_dims = feature_queries.dims(conn, VEC)
     done = 0
     for start in range(0, len(rows), 512):
         block = rows[start:start + 512]
         lows = [np.frombuffer(row["lowlevel"], dtype=np.float32) for row in block]
-        matrix = np.stack([tagger.select(low, dims) for low in lows])
+        vectors = [np.frombuffer(row["vectors"], dtype=np.float32) for row in block]
+        matrix = np.stack([tagger.select(low, dims, vec, vector_dims)
+                           for low, vec in zip(lows, vectors)])
         values = tagger.score(matrix)
         now = int(time.time())
         tag_queries.insert_many(conn, [
