@@ -11,6 +11,7 @@ from pathlib import Path
 from spica_analyzer import audio
 
 from .. import config, features, jobs, subsonic
+from ..queries import tags as tag_queries
 from .. import tagger as tagger_module
 from .. import tags as tag_store
 from .. import years as year_lib
@@ -36,12 +37,12 @@ def run_reembed(conn, job_id: int, log=print) -> dict:
     try:
         jobs.progress(conn, job_id, 0, 2)
         updated = features.sync_years(conn, store)
-        ranker_module.fetch(config.RANKER_DIR, log=log)
-        ranker = ranker_module.Ranker.load(config.RANKER_DIR)
-        model = ranker_module.model_id(config.RANKER_DIR)
+        directory = Path(ranker_module.fetch(config.RANKER_DIR, log=log)).resolve()
+        ranker = ranker_module.Ranker.load(directory)
+        model = ranker_module.model_id(directory)
         embedded = embed_pending(store, ranker, model, limit=config.ANALYSIS_SLICE)
         jobs.progress(conn, job_id, 2, 2)
-        remaining = len(features.embedding_todo(store, model))
+        remaining = features.count_embedding_todo(store, model)
         if remaining:
             log(f"reembed: {remaining} track(s) left")
         return {"updated": updated, "embedded": embedded, "remaining": remaining}
@@ -57,17 +58,22 @@ def run_retag(conn, job_id: int, log=print) -> dict:
     """
     if not config.ANALYSIS:
         return {"tagged": 0, "note": "audio analysis is off"}
-    tagger_module.fetch(config.TAGGER_DIR, log=log)
-    tagger = tagger_module.Tagger.load(config.TAGGER_DIR)
+    directory = Path(tagger_module.fetch(config.TAGGER_DIR, log=log)).resolve()
+    tagger = tagger_module.Tagger.load(directory)
     store = features.connect(create=True)
     if store is None:
         return {"tagged": 0, "note": "could not open the feature store"}
     try:
-        version = tag_store.current_version()
-        jobs.progress(conn, job_id, 0, 1)
-        tagged = tag_store.ensure(store, tagger, version=version, log=log)
-        jobs.progress(conn, job_id, 1, 1)
-        return {"tagged": tagged, "version": version}
+        version = tag_store.current_version(directory)
+        jobs.progress(conn, job_id, 0, 2)
+        tagged = tag_store.ensure(store, tagger, version=version,
+                                  limit=config.ANALYSIS_SLICE, log=log)
+        jobs.progress(conn, job_id, 1, 2)
+        remaining = tag_queries.pending(store, version)
+        if remaining:
+            log(f"retag: {remaining} track(s) left")
+        jobs.progress(conn, job_id, 2, 2)
+        return {"tagged": tagged, "version": version, "remaining": remaining}
     finally:
         store.close()
 

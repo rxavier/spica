@@ -39,6 +39,9 @@ from .worker_jobs import (
 )
 
 POLL_SECONDS = 5
+# How often an idle worker re-checks the installed models, and retries a failed
+# re-embed/re-tag. Cheap when the pins have not moved (one hash + two counts).
+MODEL_CHECK_S = 60
 # How long a failed job waits before the same kind is tried again.
 RETRY_S = 3600
 # The platform warning should appear once, not on every idle tick.
@@ -256,6 +259,7 @@ def main() -> int:
     print(f"worker ready — polling for jobs every {POLL_SECONDS}s", flush=True)
     last_stale = 0.0
     last_idle = 0.0
+    last_models = 0.0
     # The backlog this process last saw, per job kind. Seeded from the current
     # index so a restart does not re-ask for gaps no provider can fill; a real
     # change still shows up as growth on the next tick.
@@ -288,9 +292,14 @@ def main() -> int:
             time.sleep(POLL_SECONDS)
             continue
         if not job:
-            # Nothing queued. Every REFRESH_CHECK_S, see whether the gaps the
-            # follow-ups fill have moved. This keeps the whole-library counts off
-            # the idle path; the scan check above already covers the library itself.
+            # Nothing queued. Re-check the installed models often: a swap must not
+            # wait for a restart, and a failed re-embed/re-tag must be retried.
+            if time.time() - last_models > MODEL_CHECK_S:
+                last_models = time.time()
+                queue_model_work(conn)
+            # Every REFRESH_CHECK_S, see whether the gaps the follow-ups fill have
+            # moved. This keeps the whole-library counts off the idle path; the scan
+            # check above already covers the library itself.
             if time.time() - last_idle > config.REFRESH_CHECK_S:
                 last_idle = time.time()
                 if queue_followups(conn, seen):

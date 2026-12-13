@@ -82,5 +82,5 @@ def ensure(conn, tagger, *, version: str | None = None, limit: int | None = None
     return done
 
 
-__all__ = ["VERSION", "INSTRUMENTAL_MAX", "TARGETS", "TARGET", "save",
-           "instrumental", "ensure"]
+__all__ = ["INSTRUMENTAL_MAX", "TARGETS", "TARGET", "save",
+           "instrumental", "ensure", "current_version", "current_version_or_none"]

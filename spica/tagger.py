@@ -4,7 +4,8 @@ audio attributes.
 ``rxavier/spica-tagger`` is a small tabular student of Spotify's audio attributes.
 It reads the same AcousticBrainz descriptors the ranker uses -- the scalar block and
 the mfcc/gfcc/band vector means -- so a track can be tagged from the features already
-in the store: no audio, no torch, no classifier service. Both blocks are required.
+in the store: no audio, no torch, no classifier service. A tagger-2 artifact
+takes both blocks; a tagger-1 artifact takes only the scalar one.
 
 The outputs are ``valence, energy, danceability, instrumentalness, acousticness,
 speechiness, liveness, tempo, loudness``. ``liveness`` and ``tempo`` are weak and
@@ -50,9 +51,16 @@ class Tagger:
         self.feature_columns = list(config["feature_columns"])
         # tagger-1 is the 377-descriptor artifact; tagger-2 adds the vector block.
         # Both load, so an app that knows tagger-2 can run while an older artifact
-        # is still installed. A declared tagger-2 without the block is malformed.
-        self.vector_columns = (list(config["vector_columns"])
-                               if self.schema == "tagger-2" else [])
+        # is still installed. The declared schema and the config must agree.
+        if self.schema == "tagger-2":
+            if not config.get("vector_columns"):
+                raise ValueError("tagger-2 artifact carries no vector_columns")
+            self.vector_columns = list(config["vector_columns"])
+        elif config.get("vector_columns"):
+            raise ValueError(
+                "tagger-1 artifact carries vector_columns; schema and config disagree")
+        else:
+            self.vector_columns = []
         self.targets = list(config["targets"])
         if tuple(self.targets) != tuple(tag_queries.TARGETS):
             raise ValueError(
@@ -78,6 +86,13 @@ class Tagger:
                 len(self.vector_mean) != len(self.vector_columns)
                 or len(self.vector_std) != len(self.vector_columns)):
             raise ValueError("vector_mean/std do not match vector_columns")
+        if self.weights:
+            width = int(self.weights["net.0.weight"].shape[1])
+            described = len(self.feature_columns) + len(self.vector_columns)
+            if width != described:
+                raise ValueError(
+                    f"tagger weights take {width} inputs but the config describes "
+                    f"{described} columns")
 
     @classmethod
     def load(cls, directory: str | Path) -> Tagger:

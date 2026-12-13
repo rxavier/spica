@@ -55,13 +55,19 @@ class Analyzer:
     ranker: ranker_module.Ranker
     tagger: tagger_module.Tagger
     model: str
+    tagger_version: str
 
     @classmethod
     def build(cls, *, binary, ranker_dir, tagger_dir) -> Analyzer:
+        # Resolve once: the id stored with a row must name the artifact that
+        # actually produced it, even if the symlink is swapped mid-job.
+        ranker_dir = Path(ranker_dir).resolve()
+        tagger_dir = Path(tagger_dir).resolve()
         ranker = ranker_module.Ranker.load(ranker_dir)
         tagger = tagger_module.Tagger.load(tagger_dir)
         return cls(binary=Path(binary), ranker=ranker, tagger=tagger,
-                   model=ranker_module.model_id(ranker_dir))
+                   model=ranker_module.model_id(ranker_dir),
+                   tagger_version=tag_store.current_version(tagger_dir))
 
     @classmethod
     def load(cls, *, extractor_dir, ranker_dir, tagger_dir, log=print) -> Analyzer:
@@ -102,13 +108,16 @@ class Analyzer:
 
     def tag(self, conn, feature: features.Feature) -> None:
         dims = features.dimensions(conn)
+        # The tagger maps its columns onto the store's dimensions itself: hand it
+        # the raw block and the store's names, not a pre-selected copy.
         vector_dims = features.dimensions(conn, features.VEC)
-        vectors = features.select_vectors(conn, feature, self.tagger.vector_columns)
-        values = self.tagger.score_low(feature.lowlevel, dims, vectors, vector_dims)[0]
-        tag_store.save(conn, feature.track_id, values)
+        values = self.tagger.score_low(feature.lowlevel, dims, feature.vectors,
+                                       vector_dims)[0]
+        tag_store.save(conn, feature.track_id, values, version=self.tagger_version)
 
     def tag_pending(self, conn, *, log=print) -> int:
-        return tag_store.ensure(conn, self.tagger, log=log)
+        return tag_store.ensure(conn, self.tagger, version=self.tagger_version,
+                                log=log)
 
     # ------------------------------------------------------------ embedding
 

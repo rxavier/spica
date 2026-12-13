@@ -193,14 +193,14 @@ def test_sync_years_moves_the_feature_year(index, store):
     assert features.sync_years(index, store) == 0, "a second pass has nothing to move"
 
 
-def test_the_reembed_job_syncs_and_rebuilds(index, store, monkeypatch):
+def test_the_reembed_job_syncs_and_rebuilds(index, store, monkeypatch, tmp_path):
     features.save(store, Feature(track_id="a0", lowlevel=np.zeros(4, np.float32),
             vectors=np.zeros(3, np.float32),
                                  year=1990))
     with index:
         index.execute("UPDATE tracks SET mbz_year = 1994 WHERE id = 'a0'")
 
-    monkeypatch.setattr(ranker, "fetch", lambda *a, **k: None)
+    monkeypatch.setattr(ranker, "fetch", lambda *a, **k: tmp_path / "model")
     monkeypatch.setattr(ranker, "Ranker",
                         SimpleNamespace(load=lambda path: object()))
     monkeypatch.setattr(ranker, "model_id", lambda path: "model-1")

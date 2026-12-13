@@ -141,7 +141,9 @@ The startup log warns while either block is missing. The station `tagline`, `tag
 
 ## Model updates
 
-The ranker and the tagger are pinned in `state/models/manifest.json`:
+The image ships the revisions it was tested with in `spica/model-pins.json`, so a
+fresh deployment pins them without any setup. To move to other revisions, copy
+that file to `state/models/manifest.json` and edit it:
 
 ```json
 {
@@ -152,12 +154,17 @@ The ranker and the tagger are pinned in `state/models/manifest.json`:
 }
 ```
 
-At startup the picker and the worker sync the pin: the revision is downloaded into
-`state/models/revisions/<model>/<revision>`, the weights are checked against
-`sha256`, and `state/models/<model>` is repointed with an atomic symlink swap. The
-previous revision stays on disk. Without a manifest entry the old behaviour
-remains (download the published files when missing); `SPICA_RANKER_REVISION` and
-`SPICA_TAGGER_REVISION` override a pin for one deployment.
+The state file wins over the image's pins. `SPICA_RANKER_REVISION` /
+`SPICA_TAGGER_REVISION` override both for one run (optionally with
+`SPICA_<KIND>_SHA256`); a revision pinned without a `sha256` is refused.
+
+At startup -- and every minute in an idle worker -- the pin is synced: the
+revision is downloaded into `state/models/revisions/<model>/<revision>`, its
+weights are checked against `sha256` and its contract is checked before anything
+live is touched, and only then is `state/models/<model>` repointed with an atomic
+symlink swap (relative, so the host sees it too). A failed download or a bad hash
+leaves the installed model serving. The previous revision stays on disk; the
+folder it replaced is moved to `revisions/<model>/legacy-<epoch>`, not deleted.
 
 Nothing else has to be remembered: embeddings and tags are keyed by the model, so
 the worker sees that the store has no embeddings for the installed ranker and

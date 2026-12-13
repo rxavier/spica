@@ -54,7 +54,8 @@ class FakeTagger:
 
 def _analyzer():
     return pipeline.Analyzer(binary=None, ranker=FakeRanker(),
-                             tagger=FakeTagger(), model="model-1")
+                             tagger=FakeTagger(), model="model-1",
+                             tagger_version=tags.current_version())
 
 
 @pytest.fixture(autouse=True)
@@ -142,6 +143,31 @@ def test_md5_and_replay_gain_are_read_from_the_output():
     assert extractor.replay_gain(doc) == -7.5
     doc["metadata"]["audio_properties"]["replay_gain"] = None
     assert extractor.replay_gain(doc) is None
+
+
+class VectorTagger(FakeTagger):
+    vector_columns = ["mfcc_00"]
+
+    def __init__(self):
+        self.seen = None
+
+    def score_low(self, lowlevel, dims, vectors=None, vector_dims=None):
+        self.seen = (np.asarray(vectors), list(vector_dims or ()))
+        return np.full((1, 9), 0.5, dtype=np.float32)
+
+
+def test_analyze_hands_the_raw_vector_block_to_the_tagger(store, tmp_path, monkeypatch):
+    audio = tmp_path / "a.bin"
+    audio.write_bytes(b"one track")
+    monkeypatch.setattr(extractor, "run", lambda *args, **kwargs: _doc())
+    fake = VectorTagger()
+    analyzer = pipeline.Analyzer(binary=None, ranker=FakeRanker(), tagger=fake,
+                                 model="model-1", tagger_version="v1")
+    analyzer.analyze(store, {"id": "t1", "year": 1999}, audio)
+    vectors, dims = fake.seen
+    assert dims == extractor.vector_names()
+    assert len(vectors) == len(extractor.vector_names())
+    assert float(vectors[0]) == 0.0  # mfcc_00 is the first stored vector value
 
 
 def test_year_prefers_the_musicbrainz_first_release():

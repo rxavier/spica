@@ -205,8 +205,9 @@ class LibraryCaches:
         now = time.monotonic()
         if self._tags is None or now - (self._tags_at or 0.0) > 60:
             try:
-                version = tag_store.current_version()
-                self._tags = tag_queries.by_track(store, version)
+                version = tag_store.current_version_or_none()
+                self._tags = (tag_queries.by_track(store, version)
+                              if version else {})
             except Exception as exc:  # noqa: BLE001 - an old schema falls back
                 _warn("tags", exc)
                 return {}

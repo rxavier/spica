@@ -107,7 +107,7 @@ def test_tagger_select_appends_vectors_in_config_order():
 
 
 def test_tagger_config_requires_the_vector_block_when_it_declares_it():
-    with pytest.raises(KeyError):
+    with pytest.raises(ValueError):
         tagger.Tagger({
             "schema": "tagger-2",
             "feature_columns": ["a"], "targets": list(tagger.TARGETS),

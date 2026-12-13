@@ -35,7 +35,7 @@ KINDS = tuple(KIND_LABELS)
 
 # Kinds that can run out of a slice with work left: the worker requeues them for
 # the rest rather than treating the slice as the whole backlog.
-SLICED = frozenset({"analysis", "years", "musicbrainz", "reembed"})
+SLICED = frozenset({"analysis", "years", "musicbrainz", "reembed", "retag"})
 if not SLICED <= set(KINDS):
     raise RuntimeError(f"sliced kinds are not job kinds: {sorted(SLICED - set(KINDS))}")
 

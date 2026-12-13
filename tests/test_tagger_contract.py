@@ -38,6 +38,22 @@ def test_tagger_two_requires_and_appends_the_vector_block():
     assert out.tolist() == [2.0, 3.0]
 
 
+def test_the_declared_schema_must_match_the_config_shape():
+    with pytest.raises(ValueError):
+        tagger.Tagger(_config(schema="tagger-1", vector_columns=["v0"],
+                              vector_mean=[0.0], vector_std=[1.0]), {})
+    with pytest.raises(ValueError):
+        tagger.Tagger(_config(schema="tagger-2"), {})
+
+
+def test_the_weights_width_must_match_the_columns():
+    config = _config(vector_columns=["v0"], vector_mean=[0.0], vector_std=[1.0])
+    weights = {"net.0.weight": np.zeros((4, 3), dtype=np.float32)}
+    with pytest.raises(ValueError):
+        tagger.Tagger(config, weights)
+    tagger.Tagger(config, {"net.0.weight": np.zeros((4, 2), dtype=np.float32)})
+
+
 def test_an_unknown_contract_is_refused():
     with pytest.raises(models.UnsupportedSchema):
         tagger.Tagger(_config(schema="tagger-9"), {})
