@@ -193,10 +193,12 @@ def queue_model_work(conn: sqlite3.Connection) -> None:
         return
     try:
         model = ranker_module.model_id(config.RANKER_DIR)
-        coverage = features.embedding_coverage(conn, store, model)
-        if coverage["remaining"]:
-            print(f"{coverage['remaining']} track(s) to embed for {model} — queueing",
-                  flush=True)
+        # Feature rows without an embedding: the model changed, or the year did.
+        # Tracks that have no features at all are the analysis backlog's job, not
+        # a model mismatch — counting them queued a do-nothing re-embed forever.
+        remaining = features.count_embedding_todo(store, model)
+        if remaining:
+            print(f"{remaining} track(s) to embed for {model} — queueing", flush=True)
             jobs.create(conn, "reembed")
         version = tag_store.current_version_or_none()
         pending = tag_queries.pending(store, version) if version else 0

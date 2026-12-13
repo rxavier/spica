@@ -26,8 +26,8 @@ def _fake_modules(monkeypatch, *, remaining: int, pending: int) -> None:
     monkeypatch.setattr(worker.tagger_module, "fetch", lambda *a, **k: None)
     monkeypatch.setattr(worker.ranker_module, "model_id", lambda directory: "model-1")
     monkeypatch.setattr(worker.features, "connect", lambda **k: _Store())
-    monkeypatch.setattr(worker.features, "embedding_coverage",
-                        lambda index_conn, store, model: {"remaining": remaining})
+    monkeypatch.setattr(worker.features, "count_embedding_todo",
+                        lambda store, model: remaining)
     monkeypatch.setattr(worker.tag_store, "current_version_or_none", lambda: "v1")
     monkeypatch.setattr(worker.tag_queries, "pending", lambda store, version: pending)
 
