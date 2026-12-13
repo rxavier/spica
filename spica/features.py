@@ -281,6 +281,10 @@ def embedding_todo(conn, model: str, version: str = FEATURE_VERSION) -> list:
     return feature_queries.embedding_todo(conn, model, version)
 
 
+def count_embedding_todo(conn, model: str, version: str = FEATURE_VERSION) -> int:
+    return feature_queries.count_embedding_todo(conn, model, version)
+
+
 def sync_years(index_conn, conn, version: str = FEATURE_VERSION) -> int:
     """Copy the model's year from the index into the stored features.
 

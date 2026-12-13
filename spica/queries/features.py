@@ -197,6 +197,17 @@ def embedding_ids(conn: sqlite3.Connection, model: str) -> set[str]:
         "SELECT track_id FROM track_embeddings WHERE model = ?", (model,))}
 
 
+def count_embedding_todo(conn: sqlite3.Connection, model: str,
+                         version: str) -> int:
+    """How many feature rows still need an embedding (cheap: no blobs)."""
+    row = conn.execute(
+        "SELECT count(*) FROM track_features f"
+        " LEFT JOIN track_embeddings e ON e.track_id = f.track_id"
+        "   AND e.model = ? AND e.year = f.year"
+        " WHERE f.version = ? AND e.track_id IS NULL", (model, version)).fetchone()
+    return int(row[0]) if row else 0
+
+
 def embedding_todo(conn: sqlite3.Connection, model: str,
                    version: str) -> list[sqlite3.Row]:
     """Feature rows that have no current embedding: missing, old model, old year."""

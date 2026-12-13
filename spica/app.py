@@ -22,6 +22,8 @@ from . import enrich as enrich_mod
 from . import genres as genre_lib
 from . import jobs
 from . import liqgen
+from . import ranker as ranker_module
+from . import tagger as tagger_module
 from .queries import tracks as track_queries
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
@@ -134,9 +136,20 @@ def _close_if_silent(st: config.Station, states: dict) -> None:
             QUIET_SINCE.pop(key, None)
 
 
+def sync_models() -> None:
+    """Fetch the pinned model revisions before serving. Offline is not fatal."""
+    for module, directory in ((ranker_module, config.RANKER_DIR),
+                              (tagger_module, config.TAGGER_DIR)):
+        try:
+            module.fetch(directory, log=log.info)
+        except Exception as exc:  # noqa: BLE001 - keep serving the cached model
+            log.warning("model sync failed for %s: %s", directory.name, exc)
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bootstrap.ensure()
+    sync_models()
     # Build the one shared Library now so the loop and the web handlers agree on
     # its caches and this pick's draw seed.
     store.library()

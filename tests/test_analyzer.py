@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from spica import config, features
+from spica import config, features, tags
 from spica.queries import tags as tag_queries
 from spica_analyzer import audio, extractor
 from spica_analyzer import pipeline
@@ -46,13 +46,26 @@ class FakeRanker:
 
 
 class FakeTagger:
-    def score_low(self, lowlevel, dims):
+    vector_columns = []
+
+    def score_low(self, lowlevel, dims, vectors=None, vector_dims=None):
         return np.full((1, 9), 0.5, dtype=np.float32)
 
 
 def _analyzer():
     return pipeline.Analyzer(binary=None, ranker=FakeRanker(),
-                             tagger=FakeTagger(), model="model-1")
+                             tagger=FakeTagger(), model="model-1",
+                             tagger_version=tags.current_version())
+
+
+@pytest.fixture(autouse=True)
+def installed_tagger(tmp_path, monkeypatch):
+    directory = tmp_path / "tagger"
+    directory.mkdir()
+    (directory / "config.json").write_text("{}")
+    (directory / "model.safetensors").write_bytes(b"weights")
+    monkeypatch.setattr(config, "TAGGER_DIR", directory)
+    return directory
 
 
 @pytest.fixture()
@@ -132,6 +145,31 @@ def test_md5_and_replay_gain_are_read_from_the_output():
     assert extractor.replay_gain(doc) is None
 
 
+class VectorTagger(FakeTagger):
+    vector_columns = ["mfcc_00"]
+
+    def __init__(self):
+        self.seen = None
+
+    def score_low(self, lowlevel, dims, vectors=None, vector_dims=None):
+        self.seen = (np.asarray(vectors), list(vector_dims or ()))
+        return np.full((1, 9), 0.5, dtype=np.float32)
+
+
+def test_analyze_hands_the_raw_vector_block_to_the_tagger(store, tmp_path, monkeypatch):
+    audio = tmp_path / "a.bin"
+    audio.write_bytes(b"one track")
+    monkeypatch.setattr(extractor, "run", lambda *args, **kwargs: _doc())
+    fake = VectorTagger()
+    analyzer = pipeline.Analyzer(binary=None, ranker=FakeRanker(), tagger=fake,
+                                 model="model-1", tagger_version="v1")
+    analyzer.analyze(store, {"id": "t1", "year": 1999}, audio)
+    vectors, dims = fake.seen
+    assert dims == extractor.vector_names()
+    assert len(vectors) == len(extractor.vector_names())
+    assert float(vectors[0]) == 0.0  # mfcc_00 is the first stored vector value
+
+
 def test_year_prefers_the_musicbrainz_first_release():
     assert pipeline.year_for({"year": 1999}) == 1999
     assert pipeline.year_for({"year": 1999, "mbz_year": 1990}) == 1990
@@ -152,7 +190,7 @@ def test_analyze_saves_features_and_embedding(store, tmp_path, monkeypatch):
     stored = features.get(store, "t1")
     assert stored is not None and np.array_equal(stored.lowlevel, feature.lowlevel)
     from spica import tags
-    assert np.allclose(tag_queries.for_track(store, "t1", tags.VERSION), 0.5)
+    assert np.allclose(tag_queries.for_track(store, "t1", tags.current_version()), 0.5)
     embeddings = features.embeddings(store, "model-1")
     assert embeddings.ids == ("t1",)
     assert embeddings.vectors.shape == (1, 256)

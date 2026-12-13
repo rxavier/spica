@@ -139,6 +139,55 @@ Icecast container:
 The startup log warns while either block is missing. The station `tagline`, `tags`,
 `language`, `country` and `logo` fields are optional and need no migration.
 
+## Model updates
+
+The image ships the revisions it was tested with in `spica/model-pins.json`, so a
+fresh deployment pins them without any setup. To move to other revisions, copy
+that file to `state/models/manifest.json` and edit it:
+
+```json
+{
+ "ranker": {"repo": "rxavier/spica-ranker", "revision": "94efd238",
+            "sha256": "8bd8f3f77c8cd60b..."},
+ "tagger": {"repo": "rxavier/spica-tagger", "revision": "df324b5f",
+            "sha256": "8c0efef23a589400..."}
+}
+```
+
+The state file wins over the image's pins. `SPICA_RANKER_REVISION` /
+`SPICA_TAGGER_REVISION` override both for one run (optionally with
+`SPICA_<KIND>_SHA256`); a revision pinned without a `sha256` is refused.
+
+At startup -- and every minute in an idle worker -- the pin is synced: the
+revision is downloaded into `state/models/revisions/<model>/<revision>`, its
+weights are checked against `sha256` and its contract is checked before anything
+live is touched, and only then is `state/models/<model>` repointed with an atomic
+symlink swap (relative, so the host sees it too). A failed download or a bad hash
+leaves the installed model serving. The previous revision stays on disk; the
+folder it replaced is moved to `revisions/<model>/legacy-<epoch>`, not deleted.
+
+Nothing else has to be remembered: embeddings and tags are keyed by the model, so
+the worker sees that the store has no embeddings for the installed ranker and
+queues a `reembed` job, and the tag version is derived from the installed tagger,
+so the table has no rows for it and a `retag` job fills it. Both appear in the
+console's job list.
+
+An artifact declares its contract (`"schema": "ranker-1"` / `"tagger-2"`). The app
+refuses a contract it does not know at load time, naming both sides, instead of
+failing halfway through a job. Artifacts published before the field existed are
+derived from their shape (a tagger carrying `vector_columns` is `tagger-2`); one
+release tolerates the previous tagger contract, so the app and the artifact can be
+shipped in either order.
+
+```sh
+docker compose run --rm picker python -m spica.models status
+docker compose run --rm picker python -m spica.models rollback ranker
+```
+
+`status` prints each pin, the resolved directory, the schema and the model id.
+`rollback` pins the previous revision from `state/models/history.jsonl` and syncs
+it; the caches refill through the jobs above.
+
 ## Building the image yourself
 
 `compose.yaml` runs `ghcr.io/rxavier/spica:0.25.0` for the picker and init, and

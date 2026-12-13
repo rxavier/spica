@@ -258,8 +258,9 @@ def write_pools(conn: sqlite3.Connection, stations: list[config.Station], log=pr
     try:
         if store is not None:
             gains = feature_queries.replay_gains(store)
-            if any(st.exclude_instrumental for st in stations):
-                tag_map = tag_queries.by_track(store, tag_store.VERSION)
+            version = tag_store.current_version_or_none()
+            if version and any(st.exclude_instrumental for st in stations):
+                tag_map = tag_queries.by_track(store, version)
     finally:
         if store is not None:
             store.close()

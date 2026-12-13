@@ -11,16 +11,19 @@ from pathlib import Path
 from spica_analyzer import audio
 
 from .. import config, features, jobs, subsonic
+from ..queries import tags as tag_queries
 from .. import tagger as tagger_module
 from .. import tags as tag_store
 from .. import years as year_lib
 
 
 def run_reembed(conn, job_id: int, log=print) -> dict:
-    """Rebuild the embeddings whose year changed, without touching the audio.
+    """Rebuild the embeddings whose year or model changed, without the audio.
 
     The low-level vector is stored; only the encoder input moved. Syncing the
-    feature year makes `embedding_todo` select exactly those rows.
+    feature year makes `embedding_todo` select the rows whose year changed, and a
+    new model makes it select all of them. A slice is embedded per run so the
+    other follow-ups still get a turn.
     """
     if not config.ANALYSIS:
         return {"updated": 0, "embedded": 0, "note": "audio analysis is off"}
@@ -34,14 +37,43 @@ def run_reembed(conn, job_id: int, log=print) -> dict:
     try:
         jobs.progress(conn, job_id, 0, 2)
         updated = features.sync_years(conn, store)
-        jobs.progress(conn, job_id, 1, 2)
-        if not updated:
-            return {"updated": 0, "embedded": 0, "note": "no year changed"}
-        ranker_module.fetch(config.RANKER_DIR, log=log)
-        ranker = ranker_module.Ranker.load(config.RANKER_DIR)
-        embedded = embed_pending(store, ranker, ranker_module.model_id(config.RANKER_DIR))
+        directory = Path(ranker_module.fetch(config.RANKER_DIR, log=log)).resolve()
+        ranker = ranker_module.Ranker.load(directory)
+        model = ranker_module.model_id(directory)
+        embedded = embed_pending(store, ranker, model, limit=config.ANALYSIS_SLICE)
         jobs.progress(conn, job_id, 2, 2)
-        return {"updated": updated, "embedded": embedded}
+        remaining = features.count_embedding_todo(store, model)
+        if remaining:
+            log(f"reembed: {remaining} track(s) left")
+        return {"updated": updated, "embedded": embedded, "remaining": remaining}
+    finally:
+        store.close()
+
+
+def run_retag(conn, job_id: int, log=print) -> dict:
+    """Tag every feature row with the installed tagger.
+
+    The tag version is derived from the artifact, so a new model leaves the table
+    empty for the new version and this job fills it.
+    """
+    if not config.ANALYSIS:
+        return {"tagged": 0, "note": "audio analysis is off"}
+    directory = Path(tagger_module.fetch(config.TAGGER_DIR, log=log)).resolve()
+    tagger = tagger_module.Tagger.load(directory)
+    store = features.connect(create=True)
+    if store is None:
+        return {"tagged": 0, "note": "could not open the feature store"}
+    try:
+        version = tag_store.current_version(directory)
+        jobs.progress(conn, job_id, 0, 2)
+        tagged = tag_store.ensure(store, tagger, version=version,
+                                  limit=config.ANALYSIS_SLICE, log=log)
+        jobs.progress(conn, job_id, 1, 2)
+        remaining = tag_queries.pending(store, version)
+        if remaining:
+            log(f"retag: {remaining} track(s) left")
+        jobs.progress(conn, job_id, 2, 2)
+        return {"tagged": tagged, "version": version, "remaining": remaining}
     finally:
         store.close()
 

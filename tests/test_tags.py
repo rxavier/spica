@@ -5,13 +5,28 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from spica import features, tags, tagger
+from spica import config, features, tags, tagger
 from spica.queries import features as feature_queries
 from spica.queries import tags as tag_queries
 from spica.features import Feature
 
 LOW = [f"low.{i}" for i in range(4)]
 VEC = [f"vec.{i}" for i in range(3)]
+
+
+@pytest.fixture(autouse=True)
+def installed_tagger(tmp_path, monkeypatch):
+    """The tag version derives from the artifact; tests need one on disk."""
+    directory = tmp_path / "tagger"
+    directory.mkdir()
+    (directory / "config.json").write_text("{}")
+    (directory / "model.safetensors").write_bytes(b"weights")
+    monkeypatch.setattr(config, "TAGGER_DIR", directory)
+    return directory
+
+
+def version() -> str:
+    return tags.current_version()
 
 
 class FakeTagger:
@@ -40,12 +55,12 @@ def test_ensure_tags_every_feature_row(tmp_path):
     try:
         features.save(conn, _feature("a"))
         features.save(conn, _feature("b"))
-        assert tag_queries.pending(conn, tags.VERSION) == 2
+        assert tag_queries.pending(conn, version()) == 2
         assert tags.ensure(conn, FakeTagger(), log=lambda *_: None) == 2
-        assert tag_queries.pending(conn, tags.VERSION) == 0
-        row = tag_queries.for_track(conn, "a", tags.VERSION)
+        assert tag_queries.pending(conn, version()) == 0
+        row = tag_queries.for_track(conn, "a", version())
         assert row is not None and row[tags.TARGET["instrumentalness"]] == 0.9
-        assert set(tag_queries.by_track(conn, tags.VERSION)) == {"a", "b"}
+        assert set(tag_queries.by_track(conn, version())) == {"a", "b"}
         assert tags.instrumental(row)
     finally:
         conn.close()
@@ -91,9 +106,10 @@ def test_tagger_select_appends_vectors_in_config_order():
         t.select(np.array([10, 20], dtype=np.float32), ["ll_a", "ll_b"])
 
 
-def test_tagger_config_requires_the_vector_block():
-    with pytest.raises(KeyError):
+def test_tagger_config_requires_the_vector_block_when_it_declares_it():
+    with pytest.raises(ValueError):
         tagger.Tagger({
+            "schema": "tagger-2",
             "feature_columns": ["a"], "targets": list(tagger.TARGETS),
             "feature_mean": [0.0], "feature_std": [1.0],
             "target_mean": [0.0] * 9, "target_std": [1.0] * 9,
@@ -125,6 +141,6 @@ def test_forget_removes_tags(tmp_path):
         features.save(conn, _feature("a"))
         tags.ensure(conn, FakeTagger(), log=lambda *_: None)
         feature_queries.delete_tracks(conn, ["a"])
-        assert tag_queries.for_track(conn, "a", tags.VERSION) is None
+        assert tag_queries.for_track(conn, "a", version()) is None
     finally:
         conn.close()
