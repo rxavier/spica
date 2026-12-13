@@ -204,10 +204,10 @@ def test_the_reembed_job_syncs_and_rebuilds(index, store, monkeypatch):
     monkeypatch.setattr(ranker, "Ranker",
                         SimpleNamespace(load=lambda path: object()))
     monkeypatch.setattr(ranker, "model_id", lambda path: "model-1")
-    monkeypatch.setattr(pipeline, "embed_pending", lambda s, r, m: 7)
+    monkeypatch.setattr(pipeline, "embed_pending", lambda s, r, m, **k: 7)
 
     result = worker.run_reembed(index, 1, log=lambda *a: None)
-    assert result == {"updated": 1, "embedded": 7}
+    assert result == {"updated": 1, "embedded": 7, "remaining": 1}
     assert features.get(store, "a0").year == 1994
 
 

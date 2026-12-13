@@ -102,7 +102,9 @@ class Analyzer:
 
     def tag(self, conn, feature: features.Feature) -> None:
         dims = features.dimensions(conn)
-        values = self.tagger.score_low(feature.lowlevel, dims)[0]
+        vector_dims = features.dimensions(conn, features.VEC)
+        vectors = features.select_vectors(conn, feature, self.tagger.vector_columns)
+        values = self.tagger.score_low(feature.lowlevel, dims, vectors, vector_dims)[0]
         tag_store.save(conn, feature.track_id, values)
 
     def tag_pending(self, conn, *, log=print) -> int:

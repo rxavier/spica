@@ -17,6 +17,8 @@ from pathlib import Path
 
 from . import bootstrap
 from . import config, features, jobs, navidrome, subsonic
+from . import ranker as ranker_module
+from . import tagger as tagger_module
 from . import tags as tag_store
 from . import years as year_lib
 from .queries import jobs as job_queries
@@ -32,6 +34,7 @@ from .worker_jobs import (
     run_popularity,
     run_refresh,
     run_reembed,
+    run_retag,
     run_years,
 )
 
@@ -94,8 +97,10 @@ def _analysis_due(conn) -> bool:
             return track_queries.library_size(conn)
         try:
             pending = year_lib.pending_track_ids(conn)
+            version = tag_store.current_version_or_none()
+            tags_pending = tag_queries.pending(store, version) if version else 0
             return (len(features.todo(conn, store, skip=pending))
-                    + tag_queries.pending(store, tag_store.VERSION))
+                    + tags_pending)
         finally:
             store.close()
 
@@ -133,7 +138,8 @@ def stale_reason(conn) -> str:
 
 HANDLERS = {"refresh": run_refresh, "popularity": run_popularity,
             "musicbrainz": run_musicbrainz, "years": run_years,
-            "analysis": run_analysis, "reembed": run_reembed}
+            "analysis": run_analysis, "reembed": run_reembed,
+            "retag": run_retag}
 # Refuse to start when a queued kind has no handler, rather than failing with a
 # KeyError after the job has waited its turn.
 if set(HANDLERS) != set(jobs.KINDS):
@@ -162,6 +168,42 @@ def _retry_due(conn: sqlite3.Connection, kind: str, after: float = RETRY_S) -> b
     if last is None or last["status"] != "failed":
         return False
     return time.time() - float(last["finished_at"] or 0) > after
+
+
+def queue_model_work(conn: sqlite3.Connection) -> None:
+    """Queue the work a changed model implies: re-embed and re-tag.
+
+    The installed revision is the source of truth. Embeddings and tags are keyed
+    by the model id, so a mismatch means the caches describe a model that is no
+    longer installed. Nothing needs to be remembered at deploy time.
+    """
+    if not config.ANALYSIS:
+        return
+    try:
+        ranker_module.fetch(config.RANKER_DIR)
+        tagger_module.fetch(config.TAGGER_DIR)
+    except Exception as exc:  # noqa: BLE001 - offline is not fatal here
+        print(f"model sync failed: {exc}", flush=True)
+        return
+    store = features.connect(readonly=True)
+    if store is None:
+        return
+    try:
+        model = ranker_module.model_id(config.RANKER_DIR)
+        coverage = features.embedding_coverage(conn, store, model)
+        if coverage["remaining"]:
+            print(f"{coverage['remaining']} track(s) to embed for {model} — queueing",
+                  flush=True)
+            jobs.create(conn, "reembed")
+        version = tag_store.current_version_or_none()
+        pending = tag_queries.pending(store, version) if version else 0
+        if pending:
+            print(f"{pending} track(s) to tag for {version} — queueing", flush=True)
+            jobs.create(conn, "retag")
+    except Exception as exc:  # noqa: BLE001 - a cache check must not stop the worker
+        print(f"model caches: {exc}", flush=True)
+    finally:
+        store.close()
 
 
 def queue_followups(conn: sqlite3.Connection, seen: dict[str, int]) -> bool:
@@ -210,6 +252,7 @@ def main() -> int:
         stale = job_queries.requeue_running(conn)
     if stale:
         print(f"{stale} interrupted job(s) queued again", flush=True)
+    queue_model_work(conn)
     print(f"worker ready — polling for jobs every {POLL_SECONDS}s", flush=True)
     last_stale = 0.0
     last_idle = 0.0

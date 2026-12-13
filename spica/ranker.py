@@ -16,9 +16,9 @@ from pathlib import Path
 
 import numpy as np
 
+from . import models
 from .checkpoint import (
     MissingWeights,
-    fetch as _fetch,
     gelu as _gelu,
     load_safetensors,
     model_id as _model_id,
@@ -87,14 +87,14 @@ def _self_attention(x: np.ndarray, mask: np.ndarray, prefix: str,
     return x + _linear(ff, weights, prefix + ".linear2")
 
 
-WEIGHTS_BASE = "https://huggingface.co/rxavier/spica-ranker/resolve/main/"
+BASE_REPO = "rxavier/spica-ranker"
 WEIGHTS_FILES = ("config.json", "model.safetensors")
 
 
 def fetch(directory: str | Path, log=print) -> Path:
-    """Download the published checkpoint into ``directory`` on first use."""
-    return _fetch(directory, base=WEIGHTS_BASE, files=WEIGHTS_FILES,
-                  timeout=300, log=log)
+    """Make ``directory`` the pinned checkpoint revision (manifest or latest)."""
+    return models.sync("ranker", directory, repo=BASE_REPO,
+                       files=WEIGHTS_FILES, log=log)
 
 
 def model_id(directory: str | Path) -> str:
@@ -147,6 +147,7 @@ class Ranker:
             raise MissingWeights(
                 f"{directory} must hold config.json and model.safetensors")
         config = json.loads(config_path.read_text())
+        models.require_schema("ranker", config)
         return cls(config, load_safetensors(weights_path))
 
     # -------------------------------------------------------------- encoding

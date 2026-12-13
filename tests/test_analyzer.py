@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from spica import config, features
+from spica import config, features, tags
 from spica.queries import tags as tag_queries
 from spica_analyzer import audio, extractor
 from spica_analyzer import pipeline
@@ -46,13 +46,25 @@ class FakeRanker:
 
 
 class FakeTagger:
-    def score_low(self, lowlevel, dims):
+    vector_columns = []
+
+    def score_low(self, lowlevel, dims, vectors=None, vector_dims=None):
         return np.full((1, 9), 0.5, dtype=np.float32)
 
 
 def _analyzer():
     return pipeline.Analyzer(binary=None, ranker=FakeRanker(),
                              tagger=FakeTagger(), model="model-1")
+
+
+@pytest.fixture(autouse=True)
+def installed_tagger(tmp_path, monkeypatch):
+    directory = tmp_path / "tagger"
+    directory.mkdir()
+    (directory / "config.json").write_text("{}")
+    (directory / "model.safetensors").write_bytes(b"weights")
+    monkeypatch.setattr(config, "TAGGER_DIR", directory)
+    return directory
 
 
 @pytest.fixture()
@@ -152,7 +164,7 @@ def test_analyze_saves_features_and_embedding(store, tmp_path, monkeypatch):
     stored = features.get(store, "t1")
     assert stored is not None and np.array_equal(stored.lowlevel, feature.lowlevel)
     from spica import tags
-    assert np.allclose(tag_queries.for_track(store, "t1", tags.VERSION), 0.5)
+    assert np.allclose(tag_queries.for_track(store, "t1", tags.current_version()), 0.5)
     embeddings = features.embeddings(store, "model-1")
     assert embeddings.ids == ("t1",)
     assert embeddings.vectors.shape == (1, 256)

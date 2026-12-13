@@ -139,6 +139,48 @@ Icecast container:
 The startup log warns while either block is missing. The station `tagline`, `tags`,
 `language`, `country` and `logo` fields are optional and need no migration.
 
+## Model updates
+
+The ranker and the tagger are pinned in `state/models/manifest.json`:
+
+```json
+{
+ "ranker": {"repo": "rxavier/spica-ranker", "revision": "94efd238",
+            "sha256": "8bd8f3f77c8cd60b..."},
+ "tagger": {"repo": "rxavier/spica-tagger", "revision": "df324b5f",
+            "sha256": "8c0efef23a589400..."}
+}
+```
+
+At startup the picker and the worker sync the pin: the revision is downloaded into
+`state/models/revisions/<model>/<revision>`, the weights are checked against
+`sha256`, and `state/models/<model>` is repointed with an atomic symlink swap. The
+previous revision stays on disk. Without a manifest entry the old behaviour
+remains (download the published files when missing); `SPICA_RANKER_REVISION` and
+`SPICA_TAGGER_REVISION` override a pin for one deployment.
+
+Nothing else has to be remembered: embeddings and tags are keyed by the model, so
+the worker sees that the store has no embeddings for the installed ranker and
+queues a `reembed` job, and the tag version is derived from the installed tagger,
+so the table has no rows for it and a `retag` job fills it. Both appear in the
+console's job list.
+
+An artifact declares its contract (`"schema": "ranker-1"` / `"tagger-2"`). The app
+refuses a contract it does not know at load time, naming both sides, instead of
+failing halfway through a job. Artifacts published before the field existed are
+derived from their shape (a tagger carrying `vector_columns` is `tagger-2`); one
+release tolerates the previous tagger contract, so the app and the artifact can be
+shipped in either order.
+
+```sh
+docker compose run --rm picker python -m spica.models status
+docker compose run --rm picker python -m spica.models rollback ranker
+```
+
+`status` prints each pin, the resolved directory, the schema and the model id.
+`rollback` pins the previous revision from `state/models/history.jsonl` and syncs
+it; the caches refill through the jobs above.
+
 ## Building the image yourself
 
 `compose.yaml` runs `ghcr.io/rxavier/spica:0.25.0` for the picker and init, and

@@ -147,17 +147,26 @@ class LibraryCaches:
         return self._feature_conn
 
     def model(self) -> str | None:
+        """The installed ranker's id; a swap drops the caches keyed by the old one."""
         if not config.ANALYSIS:
             return None
-        if self._model is None:
-            try:
-                self._model = ranker_module.model_id(config.RANKER_DIR)
-            except OSError:
-                return None
+        try:
+            current = ranker_module.model_id(config.RANKER_DIR)
+        except OSError:
+            return None
+        if current != self._model:
+            if self._model is not None:
+                # A new revision: the loaded model and its embeddings are stale.
+                _warn("ranker", f"model changed to {current}; reloading")
+                self._ranker = None
+                self._embeddings = None
+            self._model = current
         return self._model
 
     def ranker(self):
         if not config.ANALYSIS:
+            return None
+        if self.model() is None:
             return None
         if self._ranker is None:
             try:
@@ -196,7 +205,8 @@ class LibraryCaches:
         now = time.monotonic()
         if self._tags is None or now - (self._tags_at or 0.0) > 60:
             try:
-                self._tags = tag_queries.by_track(store, tag_store.VERSION)
+                version = tag_store.current_version()
+                self._tags = tag_queries.by_track(store, version)
             except Exception as exc:  # noqa: BLE001 - an old schema falls back
                 _warn("tags", exc)
                 return {}
