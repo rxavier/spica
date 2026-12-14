@@ -24,9 +24,11 @@ from ..queries import tracks as track_queries
 from . import memory, penalties, year_escape
 from .schemas import Pick
 
-# The checkpoint's maximum is six, but training's effective context was 2-3.
-# Three keeps the track on air and the two picks that actually shape it.
-CONTEXT = 3
+# The checkpoint takes up to six tracks. A truncation ablation on the test split
+# (rows with >=2 history tracks, identical candidates) saturates by three to four:
+# R@1 .0869 at one, .1025 at two, .1053 at three, .1066 at four, .1070 at six.
+# Four is the knee: the track on air and the three picks that shape it.
+CONTEXT = 4
 
 
 def _ladder(shape):

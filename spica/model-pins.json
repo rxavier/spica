@@ -1,8 +1,8 @@
 {
  "ranker": {
   "repo": "rxavier/spica-ranker",
-  "revision": "94efd238",
-  "sha256": "8bd8f3f77c8cd60b0235c0fb4ef2356ee20f63bc47d82e3b556e32e108294297"
+  "revision": "b31e0048",
+  "sha256": "094a000bc34de34e2e159c5ecd2f07cd7b2ec574db89c2f56edf1730d37293e3"
  },
  "tagger": {
   "repo": "rxavier/spica-tagger",
