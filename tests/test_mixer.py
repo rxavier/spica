@@ -29,3 +29,77 @@ def test_pending_uris_unwraps_the_escaping_around_the_gain_annotation(monkeypatc
         'annotate:liq_amplify="-10.9 dB":http://host/rest/stream?id=abc123'
     ]
     assert mixer.queued_ids(station) == ["abc123"]
+
+
+def test_commands_share_one_telnet_connection(monkeypatch):
+    class FakeSocket:
+        def __init__(self):
+            self.sent: list[bytes] = []
+            self.replies = [b"28\r\nEND\r\n", b"784\r\nEND\r\n"]
+            self.closed = False
+
+        def settimeout(self, timeout):
+            return None
+
+        def sendall(self, data):
+            self.sent.append(data)
+
+        def recv(self, size):
+            return self.replies.pop(0) if self.replies else b""
+
+        def close(self):
+            self.closed = True
+
+    sock = FakeSocket()
+    created: list[tuple] = []
+
+    def fake_connect(addr, timeout=3.0):
+        created.append(addr)
+        return sock
+
+    monkeypatch.setattr(mixer.config, "LIQ_TELNET", "mixer:1234")
+    monkeypatch.setattr(mixer, "_session", None)
+    monkeypatch.setattr(mixer, "_session_addr", None)
+    monkeypatch.setattr(mixer.socket, "create_connection", fake_connect)
+
+    assert mixer.command("q_example.queue", timeout=2.0) == "28"
+    assert mixer.command("request.metadata 28", timeout=2.0) == "784"
+    assert created == [("mixer", 1234)]
+    assert sock.sent == [b"q_example.queue\n", b"request.metadata 28\n"]
+    assert not sock.closed
+
+
+def test_a_dropped_connection_is_reopened_once(monkeypatch):
+    class FakeSocket:
+        def __init__(self, reply: bytes, *, broken: bool = False):
+            self.reply = reply
+            self.broken = broken
+            self.closed = False
+
+        def settimeout(self, timeout):
+            return None
+
+        def sendall(self, data):
+            if self.broken:
+                raise BrokenPipeError("stale control connection")
+
+        def recv(self, size):
+            return self.reply
+
+        def close(self):
+            self.closed = True
+
+    old = FakeSocket(b"28\r\nEND\r\n")
+    fresh = FakeSocket(b"784\r\nEND\r\n")
+    sockets = iter([old, fresh])
+
+    monkeypatch.setattr(mixer.config, "LIQ_TELNET", "mixer:1234")
+    monkeypatch.setattr(mixer, "_session", None)
+    monkeypatch.setattr(mixer, "_session_addr", None)
+    monkeypatch.setattr(mixer.socket, "create_connection", lambda *a, **k: next(sockets))
+
+    assert mixer.command("q_example.queue") == "28"
+    old.broken = True
+    assert mixer.command("q_example.queue") == "784"
+    assert old.closed
+    assert not fresh.closed

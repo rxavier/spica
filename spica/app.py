@@ -27,6 +27,9 @@ from . import tagger as tagger_module
 from .queries import tracks as track_queries
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+# The Icecast status page is polled every 2 s; httpx logs each request at INFO.
+logging.getLogger("httpx").setLevel(logging.WARNING)
+logging.getLogger("httpcore").setLevel(logging.WARNING)
 log = logging.getLogger("radio")
 
 LAST = air.LAST

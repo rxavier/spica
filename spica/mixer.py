@@ -5,27 +5,65 @@ from __future__ import annotations
 
 import re
 import socket
+import threading
 
 from . import config, subsonic
 from .atomic import atomic_write
 
+# One long-lived telnet connection instead of one per command. The picker asks the
+# mixer for its queue every 20 s per station; a fresh connection each time made
+# Liquidsoap log "New client / disconnected without saying goodbye" all day, and
+# left the control server logging a connection per request. Commands are serialized
+# on the shared session; a dropped connection is reopened once.
+_session: socket.socket | None = None
+_session_addr: tuple[str, int] | None = None
+_session_lock = threading.Lock()
+
+
+def _drop_session() -> None:
+    global _session, _session_addr
+    sock, _session, _session_addr = _session, None, None
+    if sock is not None:
+        try:
+            sock.close()
+        except OSError:
+            pass
+
+
+def _exchange(sock: socket.socket, line: str, timeout: float) -> str:
+    sock.settimeout(timeout)
+    sock.sendall(line.encode() + b"\n")
+    buf = b""
+    while b"END\r\n" not in buf:
+        try:
+            chunk = sock.recv(4096)
+        except socket.timeout as exc:
+            raise ConnectionError("timed out waiting for mixer") from exc
+        if not chunk:
+            raise ConnectionError("mixer closed the control connection")
+        buf += chunk
+    return buf.decode(errors="replace").replace("END\r\n", "").replace("\r", "").strip()
+
 
 def command(line: str, timeout: float = 3.0) -> str:
     """Send one command and return its reply without the END sentinel."""
+    global _session, _session_addr
     host, _, port = config.LIQ_TELNET.rpartition(":")
-    with socket.create_connection((host, int(port)), timeout=timeout) as sock:
-        sock.settimeout(timeout)
-        sock.sendall(line.encode() + b"\n")
-        buf = b""
-        while b"END\r\n" not in buf:
+    addr = (host, int(port))
+    with _session_lock:
+        for attempt in (0, 1):
+            reused = _session is not None and _session_addr == addr
             try:
-                chunk = sock.recv(4096)
-            except socket.timeout:
-                break
-            if not chunk:
-                break
-            buf += chunk
-    return buf.decode(errors="replace").replace("END\r\n", "").replace("\r", "").strip()
+                if not reused:
+                    _drop_session()
+                    _session = socket.create_connection(addr, timeout=timeout)
+                    _session_addr = addr
+                return _exchange(_session, line, timeout)
+            except OSError:
+                _drop_session()
+                if not reused or attempt == 1:
+                    raise
+        raise AssertionError("unreachable")
 
 
 def _switches(station, codec, verb: str) -> bool:
@@ -231,3 +269,5 @@ def close() -> None:
         command("shutdown")
     except OSError:
         pass
+    with _session_lock:
+        _drop_session()
