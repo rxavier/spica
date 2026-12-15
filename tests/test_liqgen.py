@@ -104,7 +104,7 @@ def test_the_streams_run_at_the_library_rate(monkeypatch):
     # nothing audible at 192 kbit/s. Opus is the one that has to stay at 48.
     monkeypatch.setattr(config, "STREAM_RATE", 44100)
 
-    assert "samplerate=44100" in liqgen.encoder("mp3")
+    assert "ar=44100" in liqgen.encoder("mp3")
     assert "samplerate=44100" in liqgen.encoder("flac")
     assert "samplerate=48000" in liqgen.encoder("opus")
 
@@ -113,8 +113,21 @@ def test_a_rate_above_48_khz_comes_down_for_mp3(monkeypatch):
     # MPEG-1 Layer III stops at 48 kHz; FLAC can keep a hi-res library's own rate.
     monkeypatch.setattr(config, "STREAM_RATE", 96000)
 
-    assert "samplerate=48000" in liqgen.encoder("mp3")
+    assert "ar=48000" in liqgen.encoder("mp3")
     assert "samplerate=96000" in liqgen.encoder("flac")
+
+
+def test_mp3_uses_the_lower_cpu_ffmpeg_encoder(monkeypatch):
+    monkeypatch.setattr(config, "STREAM_RATE", 44100)
+    encoded = liqgen.encoder("mp3")
+
+    assert encoded.startswith("%ffmpeg(")
+    assert 'format="mp3"' in encoded
+    assert 'codec="libmp3lame"' in encoded
+    assert 'b="192k"' in encoded
+    assert "ar=44100" in encoded
+    assert "ac=2" in encoded
+    assert "compression_level=5" in encoded
 
 
 def test_main_refuses_to_default_the_source_password(tmp_path, monkeypatch, capsys):
