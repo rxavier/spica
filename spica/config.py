@@ -110,7 +110,9 @@ IDLE_STOP_S = 90
 REFRESH_CHECK_S = 900
 # How often the Icecast status page is read into the snapshot everything shares.
 # One read costs ~200 ms of wall clock, so this is the only place it happens; the
-# page poll, /status and the picker all read the snapshot instead.
+# page poll, /status and the picker all read the snapshot instead. Two seconds
+# keeps the snapshot fresh; three missed reads make it stale (6 s). Someone waiting
+# for a closed mount still reads out of turn, so tuning in does not wait on this.
 ICECAST_POLL_S = 2.0
 # Shortest track a station will play. Silent gaps and interludes are tracks to the
 # index but not music, so they are not eligible anywhere. Stations can add their own

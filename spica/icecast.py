@@ -6,6 +6,9 @@ and the picker's prompt context all want the same answer within a few seconds. S
 once, on a timer, into a snapshot every caller shares; nobody waits on Icecast
 inside a request any more.
 
+The reads share one persistent HTTP client. A fresh client per poll spent ~30 ms
+of the picker's CPU building the request, against Icecast's ~5 ms to answer it.
+
 The snapshot is a plain dict of frozen values, swapped whole, so a reader always
 sees one consistent picture and never a half-updated one.
 """
@@ -37,6 +40,17 @@ _snapshot: dict[str, MountState] = {}
 _fetched_at = 0.0
 _thread: threading.Thread | None = None
 _start_lock = threading.Lock()
+_client: httpx.Client | None = None
+_client_lock = threading.Lock()
+
+
+def _http() -> httpx.Client:
+    """The one client every status read shares, created on first use."""
+    global _client
+    with _client_lock:
+        if _client is None:
+            _client = httpx.Client(timeout=5.0)
+        return _client
 
 
 def _as_list(source) -> list[dict]:
@@ -49,7 +63,7 @@ def refresh() -> dict[str, MountState]:
     """Read the status page now and publish it. Returns the new (or previous) snapshot."""
     global _snapshot, _fetched_at
     try:
-        r = httpx.get(f"{config.ICECAST_URL}/status-json.xsl", timeout=5.0)
+        r = _http().get(f"{config.ICECAST_URL}/status-json.xsl")
         r.raise_for_status()
         body = r.json().get("icestats", {})
     except Exception:
