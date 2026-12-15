@@ -112,7 +112,7 @@ def render(stations: list[config.Station], password: str) -> str:
             "    end",
             "  end",
             "end",
-            f"thread.run(every=1.0, poll_{st.id})",
+            f"thread.run(every=0.25, poll_{st.id})",
             f"s_{st.id} = mksafe(fallback(id=\"src_{st.id}\", track_sensitive=true, [",
             f"  q_{st.id},",
             f"  playlist(id=\"pool_{st.id}\", mode=\"normal\", reload_mode=\"watch\", \"{st.pool_file}\")",
@@ -129,18 +129,30 @@ def render(stations: list[config.Station], password: str) -> str:
             # the station is stamped from the source rather than from Icecast: a
             # closed mount has no title. Same "artist - title" shape Icecast would
             # have shown, because that is what plays.note() already parses.
+            # Do not stamp a line that is already the tail: a live handoff starts
+            # the synthetic clock's current track at the listener's position, and
+            # its second announce must not reset now_file's start time or make a
+            # duplicate history entry.
             f"def stamp_{st.id}(m) =",
             '  a = m["artist"]',
             '  t = m["title"]',
             '  if a != "" and t != "" then',
-            f'    file.write("{st.now_file}", data=a ^ " - " ^ t ^ "\\n", append=true)',
+            '    line = a ^ " - " ^ t',
+            f'    prev = if file.exists("{st.now_file}") then list.last(default="", string.split(separator="\\n", string.trim(file.contents("{st.now_file}")))) else "" end',
+            "    if string.trim(prev) != line then",
+            f'      file.write("{st.now_file}", data=line ^ "\\n", append=true)',
+            "    end",
             "  end",
             "end",
             f"s_{st.id}.on_metadata(synchronous=true, stamp_{st.id})",
-            # A silent sink keeps the clock alive with no listeners: decoding only,
-            # about 1% of a core per station, instead of the ~12% the encoder costs.
-            f"output.dummy(id=\"clock_{st.id}\", fallible=true, s_{st.id})",
         ]
+        if not st.always_pick:
+            # Gated stations keep the old silent clock: they are not on the
+            # synthetic schedule, so the mixer is their only ledger witness.
+            out += [
+                "# always_pick is off, so keep the silent clock for this station.",
+                f"output.dummy(id=\"clock_{st.id}\", fallible=true, s_{st.id})",
+            ]
         out += outputs_for(st, password)
     return "\n".join(out)
 

@@ -31,6 +31,17 @@ def test_pending_uris_unwraps_the_escaping_around_the_gain_annotation(monkeypatc
     assert mixer.queued_ids(station) == ["abc123"]
 
 
+def test_write_now_advances_the_reader_past_synthetic_lines(tmp_path, monkeypatch):
+    station = type("S", (), {"id": "synthetic-test", "now_file": tmp_path / "now.txt"})()
+    station.now_file.write_text("Old - Song\n", encoding="utf-8")
+    monkeypatch.setattr(mixer, "_NOW_OFFSET", {})
+
+    mixer.write_now(station, "New - Track")
+
+    assert mixer.now_lines(station) == []
+    assert mixer.now_tail(station) == "New - Track"
+
+
 def test_commands_share_one_telnet_connection(monkeypatch):
     class FakeSocket:
         def __init__(self):

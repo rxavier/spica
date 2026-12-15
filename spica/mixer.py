@@ -6,6 +6,7 @@ from __future__ import annotations
 import re
 import socket
 import threading
+import time
 
 from . import config, subsonic
 from .atomic import atomic_write
@@ -92,6 +93,76 @@ def stop(station, codec=None) -> bool:
     return _switches(station, codec, "stop")
 
 
+def all_rids() -> set[int]:
+    """Every request id Liquidsoap currently knows, including resolved ones."""
+    try:
+        reply = command("request.all")
+    except OSError:
+        return set()
+    return {int(token) for token in reply.split() if token.isdigit()}
+
+
+def wait_new_request(before: set[int], timeout: float = 4.0) -> int | None:
+    """Wait for a freshly queued request to resolve; return its id."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            rids = command("request.all")
+        except OSError:
+            return None
+        for token in rids.split():
+            if not token.isdigit():
+                continue
+            rid = int(token)
+            if rid in before:
+                continue
+            try:
+                meta = command(f"request.metadata {rid}")
+            except OSError:
+                return None
+            if 'status="ready"' in meta:
+                return rid
+            if 'status="failed"' in meta:
+                return None
+        time.sleep(0.05)
+    return None
+
+
+def pending_rids(station) -> list[str] | None:
+    """Request ids still waiting in the station's queue; None on control failure."""
+    return _pending_rids(station)
+
+
+def clear_waiting(station) -> bool:
+    """Remove every waiting request from the station's queue, keeping the current one."""
+    rids = _pending_rids(station)
+    if rids is None:
+        return False
+    for rid in rids:
+        try:
+            reply = command(f"q_{station.id}.remove {rid}")
+        except OSError:
+            return False
+        if reply.startswith("ERROR"):
+            return False
+    return True
+
+
+def skip(station, codec: str | None = None) -> bool:
+    """Skip the station's current (possibly paused) track to the next request.
+
+    Used when a synthetic off-air station goes live: the source is parked on the
+    track it was playing when the last listener left, and the current synthetic
+    track has been pushed into the queue behind it.
+    """
+    one = codec or (station.stream_set[0] if station.stream_set else "mp3")
+    try:
+        reply = command(f"out_{station.id}_{one}.skip")
+    except OSError:
+        return False
+    return not reply.startswith("ERROR")
+
+
 def _pending_rids(station) -> list[str] | None:
     """Request ids the station's queue holds, in order. None if it did not answer."""
     try:
@@ -144,6 +215,7 @@ def queued_ids(station) -> list[str]:
 
 
 _NOW_OFFSET: dict[str, int] = {}
+_now_lock = threading.Lock()
 
 
 def _offset_file(station):
@@ -205,8 +277,33 @@ def now_tail(station) -> str:
     return ""
 
 
+def write_now(station, line: str) -> None:
+    """Append a synthetic track start and advance the reader past it.
+
+    `now_lines` owns the offset into the file. Writing a line and immediately moving
+    the offset is what keeps the app loop from recording a synthetic start a second
+    time when it next reads the same file.
+    """
+    line = (line or "").strip()
+    if not line:
+        return
+    path = station.now_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _now_lock:
+        with path.open("ab") as fh:
+            fh.write(line.encode("utf-8") + b"\n")
+        _NOW_OFFSET[station.id] = path.stat().st_size
+        _save_offset(station, _NOW_OFFSET[station.id])
+
+
 def now_lines(station) -> list[str]:
-    """Tracks the mixer has started since the last call, oldest first.
+    """Tracks the mixer has started since the last call, oldest first."""
+    with _now_lock:
+        return _now_lines(station)
+
+
+def _now_lines(station) -> list[str]:
+    """The unlocked reader behind `now_lines`.
 
     The ledger cannot come from Icecast once the clock outlives the mount: a closed
     mount has no title. The mixer appends "artist - title" to a file as each track

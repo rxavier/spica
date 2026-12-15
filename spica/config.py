@@ -183,9 +183,10 @@ class Station:
     pick_mode: str = "topk"
     pick_k: int = DEFAULT_PICK_K
     pick_temperature: float = DEFAULT_PICK_TEMPERATURE
-    # Program even while nobody is listening. The default is yes: the mixer's dummy
-    # sink keeps the clock moving and the encoders are demand-gated, so the only cost
-    # is the rank pass. A station can opt into picking only while a listener is there.
+    # Program even while nobody is listening. The default is yes: the picker's
+    # synthetic clock advances tracks and picks off air without decoding, and the
+    # encoders are demand-gated. A station can opt into picking only while a listener
+    # is there; those keep the old silent sink so the source still moves.
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the station's repeat window,

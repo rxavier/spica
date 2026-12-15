@@ -18,6 +18,7 @@ from fastapi import FastAPI, HTTPException, Request
 from . import air
 from . import bootstrap
 from . import config, features, icecast, mixer, navidrome, picker, plays, pool, presence, queue, store, subsonic, web
+from . import synthetic
 from . import enrich as enrich_mod
 from . import genres as genre_lib
 from . import jobs
@@ -65,12 +66,18 @@ async def loop() -> None:
                 else:
                     plays.observe(st, states.get(st.mount).title if states.get(st.mount) else "")
                 _close_if_silent(st, states)
+                if synthetic.is_synthetic(st):
+                    LAST[st.id] = {
+                        **LAST.get(st.id, {}),
+                        "listeners": 0,
+                        "why": "off air — synthetic clock",
+                    }
+                    continue
                 if queue.queued(st):
                     continue
                 # A station can ask to be programmed only while somebody can hear it.
-                # The default programs continuously: the mixer's dummy sink keeps the
-                # source (and the play ledger) moving, and the encoders stay
-                # demand-gated, so the only cost of always ranking is the rank pass.
+                # The default programs continuously: the synthetic clock advances
+                # off-air tracks without decoding, and the encoders stay demand-gated.
                 n = icecast.total_listeners(states, st)
                 if not st.always_pick:
                     if icecast.live_mount(states, st) is None:
@@ -122,8 +129,9 @@ def _close_if_silent(st: config.Station, states: dict) -> None:
     """Stop encoding any stream of this station that nobody is listening to.
 
     Per stream, not per station: an Opus listener should not keep the FLAC encoder
-    running.
+    running. When the last stream closes, hand the clock to the synthetic scheduler.
     """
+    stopped: set[str] = set()
     for codec in st.stream_set:
         mount = st.mount_for(codec)
         key = f"{st.id}/{codec}"
@@ -136,7 +144,24 @@ def _close_if_silent(st: config.Station, states: dict) -> None:
             if mixer.stop(st, codec):
                 log.info("[%s] closed %s after %ds without listeners",
                          st.id, codec, config.IDLE_STOP_S)
+                stopped.add(mount)
             QUIET_SINCE.pop(key, None)
+    if stopped:
+        # The stopped mounts are still in the snapshot; anything else for this
+        # station is still a live encoder and keeps the clock.
+        remaining = [m for m in st.mounts if m not in stopped and m in states]
+        if not remaining:
+            synthetic.enter(st)
+
+
+async def _synthetic_loop() -> None:
+    """Advance off-air stations on their own wall clock, off the event loop."""
+    while True:
+        try:
+            await asyncio.to_thread(synthetic.tick_all)
+        except Exception as exc:  # noqa: BLE001 - a clock error must not kill serving
+            log.warning("synthetic clock error: %s", exc)
+        await asyncio.sleep(1.0)
 
 
 def sync_models() -> None:
@@ -158,12 +183,16 @@ async def lifespan(app: FastAPI):
     store.library()
     # One thread reads Icecast's status page for everybody; see icecast.py.
     icecast.start_refresher()
+    states = icecast.refresh()
     # Outputs start closed, so this cannot disturb anyone: the pool simply
     # begins where the station left off instead of rewinding to line one.
     pool.resume_after_now_playing(store.conn(), store.stations(), log=log.info)
+    await asyncio.to_thread(synthetic.startup, store.stations(), states)
     task = asyncio.create_task(loop())
+    clock = asyncio.create_task(_synthetic_loop())
     yield
     task.cancel()
+    clock.cancel()
 
 
 app = FastAPI(title="radio", lifespan=lifespan)

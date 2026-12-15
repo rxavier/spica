@@ -72,7 +72,7 @@ def test_the_loop_picks_when_the_control_server_is_down(
 def test_the_loop_programs_with_no_listeners_and_no_live_mount(
     monkeypatch, station, tmp_path,
 ):
-    """Nobody listening must not stop the picker: the dummy sink keeps the clock."""
+    """Nobody listening must not stop the picker: the synthetic clock covers off air."""
     picked, calls, _ = _run_loop(
         monkeypatch, station, tmp_path,
         mount=None, listeners=0, listening=False)

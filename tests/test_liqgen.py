@@ -130,6 +130,25 @@ def test_mp3_uses_the_lower_cpu_ffmpeg_encoder(monkeypatch):
     assert "compression_level=5" in encoded
 
 
+def test_always_pick_stations_do_not_get_a_silent_clock(station):
+    script = liqgen.render([station], "secret")
+    assert "output.dummy" not in script
+
+
+def test_a_gated_station_keeps_its_silent_clock(station):
+    from dataclasses import replace
+
+    gated = replace(station, always_pick=False)
+    script = liqgen.render([gated], "secret")
+    assert 'output.dummy(id="clock_test"' in script
+
+
+def test_the_stamp_ignores_a_repeated_tail(station):
+    script = liqgen.render([station], "secret")
+    assert "list.last(default=\"\"" in script
+    assert "string.trim(prev) != line" in script
+
+
 def test_main_refuses_to_default_the_source_password(tmp_path, monkeypatch, capsys):
     from spica import liqgen
 

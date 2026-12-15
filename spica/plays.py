@@ -41,6 +41,24 @@ def record(st: config.Station, raw_title: str) -> None:
     _record(st, raw)
 
 
+def record_track(st: config.Station, track_id: str, title: str, artist: str) -> None:
+    """Record an airing when the caller already resolved the track.
+
+    The synthetic clock starts tracks by duration rather than by reading the mixer's
+    now file, so it already has the id and names; the ledger shape is still exactly
+    the one `_record` writes.
+    """
+    why = ledger.reason_for(st, track_id, title)
+    queue.record(
+        st,
+        track_id,
+        title,
+        artist,
+        "dj" if why else "fallback_rotation",
+        why,
+    )
+
+
 def observe(st: config.Station, raw_title: str) -> None:
     """Record a title seen on Icecast, once per change.
 

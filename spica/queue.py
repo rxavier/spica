@@ -59,6 +59,15 @@ def replace(station: config.Station, uri: str, label: str = "") -> str:
     return displaced
 
 
+def clear(station: config.Station) -> None:
+    """Drop an unconsumed queue slot, e.g. when a station goes off air."""
+    for path in (station.queue_file, station.queue_file.with_suffix(".label")):
+        try:
+            path.unlink()
+        except FileNotFoundError:
+            pass
+
+
 def queued(station: config.Station) -> str:
     """The track waiting for the mixer, by name — empty once it has been taken.
 

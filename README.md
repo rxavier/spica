@@ -501,12 +501,13 @@ The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. Th
 image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;
 the state lives in `state/analysis.db` and `state/models/`.
 
-A station nobody listens to is cheap: the mixers keep decoding, the encoders close after
-90 seconds without a listener, and by default the picker keeps programming (one rank pass
-every few minutes). Set `always_pick: false` on a station to pick only while a listener is
-present. Idle, the picker is about 190 MB and a few percent of one core with two stations
-on air. One analysis process adds ~10 MB for the ranker plus the extractor's own
-short-lived process.
+A station nobody listens to is cheap: after 90 seconds without a listener the encoders
+close and the picker's synthetic clock advances the station by track duration without
+decoding anything, recording picks and plays as usual; a listener joining mid-track gets
+the current track cue-in'ed to its position. Set `always_pick: false` on a station to
+pick only while a listener is present (those keep a silent sink so the rotation moves).
+Idle, the picker is about 190 MB and a fraction of one core with two stations. One
+analysis process adds ~10 MB for the ranker plus the extractor's own short-lived process.
 
 ## State
 
