@@ -146,13 +146,6 @@ def render(stations: list[config.Station], password: str) -> str:
             "end",
             f"s_{st.id}.on_metadata(synchronous=true, stamp_{st.id})",
         ]
-        if not st.always_pick:
-            # Gated stations keep the old silent clock: they are not on the
-            # synthetic schedule, so the mixer is their only ledger witness.
-            out += [
-                "# always_pick is off, so keep the silent clock for this station.",
-                f"output.dummy(id=\"clock_{st.id}\", fallible=true, s_{st.id})",
-            ]
         out += outputs_for(st, password)
     return "\n".join(out)
 

@@ -57,13 +57,7 @@ def _lock(st: config.Station) -> threading.Lock:
     return _locks.setdefault(st.id, threading.Lock())
 
 
-def enabled(st: config.Station) -> bool:
-    """Only always-pick stations get a synthetic clock.
 
-    `always_pick=False` means a station only programs while somebody can hear it;
-    those keep the old silent sink in the generated script and are left alone here.
-    """
-    return bool(st.always_pick)
 
 
 def _state(st: config.Station) -> State:
@@ -148,10 +142,16 @@ def _pick_from_pool(st: config.Station, lib) -> Pick | None:
 
 
 def _choose(st: config.Station) -> Pick | None:
+    """The next off-air track.
+
+    `always_pick` is only about programming: a gated station still moves through
+    its rotation off air, it just does not ask the picker for a new track.
+    """
     lib = store.library()
-    picked = picker.pick_next(lib, st, queued=[])
-    if picked is not None:
-        return picked
+    if st.always_pick:
+        picked = picker.pick_next(lib, st, queued=[])
+        if picked is not None:
+            return picked
     return _pick_from_pool(st, lib)
 
 
@@ -197,8 +197,6 @@ def _advance(st: config.Station, *, start: float | None = None) -> None:
 
 def enter(st: config.Station) -> None:
     """Take over a station that has just gone off air."""
-    if not enabled(st):
-        return
     with _lock(st):
         state = _state(st)
         now = _now(st)
@@ -220,7 +218,7 @@ def enter(st: config.Station) -> None:
 
 def is_synthetic(st: config.Station) -> bool:
     state = _states.get(st.id)
-    return bool(state is not None and state.mode == "synth" and enabled(st))
+    return bool(state is not None and state.mode == "synth")
 
 
 def startup(stations, states: dict | None = None) -> None:
@@ -229,9 +227,6 @@ def startup(stations, states: dict | None = None) -> None:
 
     snap = states if states is not None else icecast.listen_states()
     for st in stations:
-        if not enabled(st):
-            _state(st).mode = "live"
-            continue
         if icecast.live_mount(snap, st) is not None:
             _state(st).mode = "live"
         else:
@@ -241,8 +236,6 @@ def startup(stations, states: dict | None = None) -> None:
 def tick_all() -> None:
     """Advance every synthetic station whose current track has run out."""
     for st in store.stations():
-        if not enabled(st):
-            continue
         with _lock(st):
             state = _states.get(st.id)
             if state is None or state.mode != "synth":
@@ -262,9 +255,6 @@ def tick_all() -> None:
 
 def go_live(st: config.Station, codec: str | None = None) -> bool:
     """Start a listener stream at the synthetic current track's position."""
-    if not enabled(st):
-        return mixer.start(st, codec)
-
     with _lock(st):
         state = _state(st)
         if state.mode != "synth":

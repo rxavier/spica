@@ -186,7 +186,8 @@ class Station:
     # Program even while nobody is listening. The default is yes: the picker's
     # synthetic clock advances tracks and picks off air without decoding, and the
     # encoders are demand-gated. A station can opt into picking only while a listener
-    # is there; those keep the old silent sink so the source still moves.
+    # is there; they still advance through the rotation off air, they just do not
+    # ask the picker for a new track.
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the station's repeat window,

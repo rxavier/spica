@@ -157,13 +157,19 @@ def test_go_live_skips_a_paused_track_when_the_new_request_is_waiting(
     assert skipped == ["mp3"]
 
 
-def test_gated_stations_keep_the_normal_start_path(monkeypatch):
-    gated = config.Station(id="gated", name="Gated", always_pick=False)
-    started = []
-    monkeypatch.setattr(mixer, "start", lambda st, codec=None: started.append(codec) or True)
-    assert synthetic.go_live(gated, "mp3") is True
-    assert started == ["mp3"]
-    assert synthetic._states.get("gated") is None
+def test_always_pick_false_rotates_instead_of_picking(monkeypatch):
+    from dataclasses import replace
+
+    gated = replace(config.Station(id="gated", name="Gated"), always_pick=False)
+    pooled = Pick(track=_track("p1"), reason="Rotation", strategy="random")
+    monkeypatch.setattr(synthetic.store, "library", lambda: object())
+    monkeypatch.setattr(
+        synthetic.picker, "pick_next",
+        lambda *a, **k: pytest.fail("a gated station must not pick off air"),
+    )
+    monkeypatch.setattr(synthetic, "_pick_from_pool", lambda st, lib: pooled)
+
+    assert synthetic._choose(gated) is pooled
 
 
 def test_enter_takes_the_live_track_from_the_ledger(monkeypatch, station):

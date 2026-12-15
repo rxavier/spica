@@ -130,17 +130,12 @@ def test_mp3_uses_the_lower_cpu_ffmpeg_encoder(monkeypatch):
     assert "compression_level=5" in encoded
 
 
-def test_always_pick_stations_do_not_get_a_silent_clock(station):
-    script = liqgen.render([station], "secret")
-    assert "output.dummy" not in script
-
-
-def test_a_gated_station_keeps_its_silent_clock(station):
+def test_stations_do_not_get_a_silent_clock(station):
     from dataclasses import replace
 
     gated = replace(station, always_pick=False)
-    script = liqgen.render([gated], "secret")
-    assert 'output.dummy(id="clock_test"' in script
+    assert "output.dummy" not in liqgen.render([station], "secret")
+    assert "output.dummy" not in liqgen.render([gated], "secret")
 
 
 def test_the_stamp_ignores_a_repeated_tail(station):
