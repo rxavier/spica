@@ -369,8 +369,9 @@ def test_the_simulation_appends_each_pick_to_the_context(lib, station, monkeypat
 
     assert result["steps"] == 9
     assert result["distinct_tracks"] == 9
-    assert ranker.context_lengths[:3] == [1, 2, 3]
-    assert ranker.context_lengths[3:] == [3, 3, 3, 3, 3, 3]
+    cap = rank.CONTEXT
+    assert ranker.context_lengths[:cap] == list(range(1, cap + 1))
+    assert ranker.context_lengths[cap:] == [cap] * (len(ranker.context_lengths) - cap)
     assert result["artist_min_gap"] is None, "nine unique artists never repeat"
 
 

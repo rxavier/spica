@@ -147,8 +147,8 @@ that file to `state/models/manifest.json` and edit it:
 
 ```json
 {
- "ranker": {"repo": "rxavier/spica-ranker", "revision": "94efd238",
-            "sha256": "8bd8f3f77c8cd60b..."},
+ "ranker": {"repo": "rxavier/spica-ranker", "revision": "b31e0048",
+            "sha256": "094a000bc34de34e..."},
  "tagger": {"repo": "rxavier/spica-tagger", "revision": "df324b5f",
             "sha256": "8c0efef23a589400..."}
 }
