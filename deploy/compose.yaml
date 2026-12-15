@@ -75,6 +75,10 @@ services:
       - SPICA_STATE=/state
       - ICECAST_URL=http://icecast:8000
       - TZ=${TZ:-UTC}
+      # NumPy's BLAS threads cost more than they save on the picker's small
+      # candidate batches: 3-5x the CPU for the same pick wall time.
+      - OPENBLAS_NUM_THREADS=1
+      - OMP_NUM_THREADS=1
     ports:
       - "${SPICA_PORT:-8030}:8030"
     volumes:
@@ -99,6 +103,9 @@ services:
       - SPICA_CONFIG=/config
       - SPICA_STATE=/state
       - TZ=${TZ:-UTC}
+      # Embedding and tagging are single-row work; BLAS threads only add overhead.
+      - OPENBLAS_NUM_THREADS=1
+      - OMP_NUM_THREADS=1
     volumes:
       - ./config:/config:ro
       - ./state:/state
