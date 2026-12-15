@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 from dataclasses import replace
 
 from spica import app as application
@@ -100,3 +101,17 @@ def test_a_gated_station_picks_when_the_listener_arrives(
         mount=("test-mp3", object()), listeners=1, listening=True)
     assert picked, "a gated station must pick once somebody can hear it"
     assert calls == [[]]
+
+
+def test_the_loop_leaves_a_synthetic_station_to_its_clock(
+    monkeypatch, station, tmp_path,
+):
+    from spica import synthetic
+
+    synthetic._states[station.id] = synthetic.State(
+        mode="synth", track_id="t1", duration=120, started_at=time.time())
+    picked, calls, last = _run_loop(
+        monkeypatch, station, tmp_path,
+        mount=None, listeners=0, listening=False, wait=0.3)
+    assert not picked, "the loop must not also program off the synthetic clock"
+    assert last[station.id]["why"] == "off air — synthetic clock"

@@ -48,6 +48,7 @@ async def loop() -> None:
                     log.info("index changed on disk — reloaded the track lookup")
                 INDEX_STAMP[0] = stamp
             states = icecast.listen_states()
+            snapshot_current = icecast.snapshot_is_current()
             for st in store.stations():
                 # The mixer stamps every track it starts, which is the only witness
                 # that keeps working when the mount is closed and the station plays on.
@@ -65,7 +66,16 @@ async def loop() -> None:
                         plays.record(st, line)
                 else:
                     plays.observe(st, states.get(st.mount).title if states.get(st.mount) else "")
-                _close_if_silent(st, states)
+                stopped = await _close_if_silent(st, states)
+                if not synthetic.is_synthetic(st):
+                    remaining = [m for m in st.mounts if m not in stopped and m in states]
+                    off_air = bool(stopped) and not remaining
+                    if (not off_air and snapshot_current
+                            and icecast.live_mount(states, st) is None
+                            and not synthetic.recently_live(st)):
+                        off_air = True
+                    if off_air:
+                        await asyncio.to_thread(synthetic.enter, st)
                 if synthetic.is_synthetic(st):
                     LAST[st.id] = {
                         **LAST.get(st.id, {}),
@@ -125,11 +135,12 @@ async def loop() -> None:
         await asyncio.sleep(config.POLL_S)
 
 
-def _close_if_silent(st: config.Station, states: dict) -> None:
+async def _close_if_silent(st: config.Station, states: dict) -> set[str]:
     """Stop encoding any stream of this station that nobody is listening to.
 
     Per stream, not per station: an Opus listener should not keep the FLAC encoder
-    running. When the last stream closes, hand the clock to the synthetic scheduler.
+    running. Returns the mounts this tick stopped; the caller hands the clock to the
+    synthetic scheduler when nothing live remains.
     """
     stopped: set[str] = set()
     for codec in st.stream_set:
@@ -141,17 +152,12 @@ def _close_if_silent(st: config.Station, states: dict) -> None:
             continue
         since = QUIET_SINCE.setdefault(key, time.time())
         if time.time() - since >= config.IDLE_STOP_S:
-            if mixer.stop(st, codec):
+            if await asyncio.to_thread(mixer.stop, st, codec):
                 log.info("[%s] closed %s after %ds without listeners",
                          st.id, codec, config.IDLE_STOP_S)
                 stopped.add(mount)
             QUIET_SINCE.pop(key, None)
-    if stopped:
-        # The stopped mounts are still in the snapshot; anything else for this
-        # station is still a live encoder and keeps the clock.
-        remaining = [m for m in st.mounts if m not in stopped and m in states]
-        if not remaining:
-            synthetic.enter(st)
+    return stopped
 
 
 async def _synthetic_loop() -> None:
@@ -174,9 +180,26 @@ def sync_models() -> None:
             log.warning("model sync failed for %s: %s", directory.name, exc)
 
 
+def _warn_stale_script() -> None:
+    """An existing install keeps its old generated script until it is regenerated."""
+    path = os.environ.get("SPICA_LIQ") or str(config.CONFIG_DIR / "spica.liq")
+    try:
+        with open(path, encoding="utf-8") as fh:
+            text = fh.read()
+    except OSError:
+        return
+    if "output.dummy" in text:
+        log.warning(
+            "spica.liq still contains output.dummy; regenerate it (save a station "
+            "or POST /liq) and restart the mixer — the old script will run a "
+            "second clock beside the synthetic one"
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     bootstrap.ensure()
+    _warn_stale_script()
     sync_models()
     # Build the one shared Library now so the loop and the web handlers agree on
     # its caches and this pick's draw seed.
@@ -184,10 +207,11 @@ async def lifespan(app: FastAPI):
     # One thread reads Icecast's status page for everybody; see icecast.py.
     icecast.start_refresher()
     states = icecast.refresh()
+    confirmed = icecast.snapshot_is_current()
     # Outputs start closed, so this cannot disturb anyone: the pool simply
     # begins where the station left off instead of rewinding to line one.
     pool.resume_after_now_playing(store.conn(), store.stations(), log=log.info)
-    await asyncio.to_thread(synthetic.startup, store.stations(), states)
+    await asyncio.to_thread(synthetic.startup, store.stations(), states, confirmed)
     task = asyncio.create_task(loop())
     clock = asyncio.create_task(_synthetic_loop())
     yield

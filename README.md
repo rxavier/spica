@@ -508,6 +508,9 @@ the current track cue-in'ed to its position. Set `always_pick: false` on a stati
 pick only while a listener is present; it still moves through its rotation off air.
 Idle, the picker is about 190 MB and a fraction of one core with two stations. One
 analysis process adds ~10 MB for the ranker plus the extractor's own short-lived process.
+Upgrading an existing install needs regenerating `config/spica.liq` once and restarting
+the mixer so the old generated script drops its `output.dummy` clock — see the upgrade
+note in [`deploy/README.md`](deploy/README.md).
 
 ## State
 

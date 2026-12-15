@@ -41,22 +41,26 @@ def record(st: config.Station, raw_title: str) -> None:
     _record(st, raw)
 
 
-def record_track(st: config.Station, track_id: str, title: str, artist: str) -> None:
+def record_track(
+    st: config.Station,
+    track_id: str,
+    title: str,
+    artist: str,
+    *,
+    source: str | None = None,
+    why: str = "",
+) -> None:
     """Record an airing when the caller already resolved the track.
 
     The synthetic clock starts tracks by duration rather than by reading the mixer's
     now file, so it already has the id and names; the ledger shape is still exactly
-    the one `_record` writes.
+    the one `_record` writes. Rotation callers pass `source` explicitly so an old
+    pick for the same track cannot relabel an airing as a DJ pick.
     """
-    why = ledger.reason_for(st, track_id, title)
-    queue.record(
-        st,
-        track_id,
-        title,
-        artist,
-        "dj" if why else "fallback_rotation",
-        why,
-    )
+    if source is None:
+        why = ledger.reason_for(st, track_id, title)
+        source = "dj" if why else "fallback_rotation"
+    queue.record(st, track_id, title, artist, source, why)
 
 
 def observe(st: config.Station, raw_title: str) -> None:

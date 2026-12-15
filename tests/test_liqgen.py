@@ -138,10 +138,12 @@ def test_stations_do_not_get_a_silent_clock(station):
     assert "output.dummy" not in liqgen.render([gated], "secret")
 
 
-def test_the_stamp_ignores_a_repeated_tail(station):
+def test_the_stamp_swallows_only_the_handoff_marker(station):
     script = liqgen.render([station], "secret")
-    assert "list.last(default=\"\"" in script
-    assert "string.trim(prev) != line" in script
+    assert f'marker = "{station.handoff_file}"' in script
+    assert "file.remove(marker)" in script
+    assert "if mark != line then" in script
+    assert "try" in script  # queue poll is guarded against the file race
 
 
 def test_main_refuses_to_default_the_source_password(tmp_path, monkeypatch, capsys):

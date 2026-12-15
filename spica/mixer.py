@@ -3,6 +3,7 @@ queued, and closing the process so docker restarts it with a new script."""
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import threading
@@ -93,17 +94,22 @@ def stop(station, codec=None) -> bool:
     return _switches(station, codec, "stop")
 
 
-def all_rids() -> set[int]:
-    """Every request id Liquidsoap currently knows, including resolved ones."""
+def all_rids() -> set[int] | None:
+    """Every request id Liquidsoap currently knows, or None on control failure."""
     try:
         reply = command("request.all")
     except OSError:
-        return set()
+        return None
     return {int(token) for token in reply.split() if token.isdigit()}
 
 
-def wait_new_request(before: set[int], timeout: float = 4.0) -> int | None:
-    """Wait for a freshly queued request to resolve; return its id."""
+def wait_new_request(before: set[int] | None, uri: str,
+                     timeout: float = 4.0) -> int | None:
+    """Wait for *this* freshly queued request to resolve; return its id.
+
+    Request ids are global across all stations in the shared mixer process, so a
+    new numeric id alone is not enough: match the request's initial URI too.
+    """
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
@@ -114,12 +120,14 @@ def wait_new_request(before: set[int], timeout: float = 4.0) -> int | None:
             if not token.isdigit():
                 continue
             rid = int(token)
-            if rid in before:
+            if before is not None and rid in before:
                 continue
             try:
                 meta = command(f"request.metadata {rid}")
             except OSError:
                 return None
+            if _initial_uri(meta) != uri:
+                continue
             if 'status="ready"' in meta:
                 return rid
             if 'status="failed"' in meta:
@@ -250,7 +258,13 @@ def _save_offset(station, offset: int) -> None:
 
 
 def now_tail(station) -> str:
-    """The last track the mixer stamped, without consuming it.
+    """The last track the mixer stamped, without consuming it."""
+    with _now_lock:
+        return _now_tail(station)
+
+
+def _now_tail(station) -> str:
+    """The unlocked reader behind `now_tail`.
 
     Icecast carries a title only on the MP3 mount; Ogg streams (Opus, FLAC) carry
     their metadata inside the stream. The mixer writes this file the moment a track
@@ -277,23 +291,26 @@ def now_tail(station) -> str:
     return ""
 
 
-def write_now(station, line: str) -> None:
+def write_now(station, line: str) -> list[str]:
     """Append a synthetic track start and advance the reader past it.
 
-    `now_lines` owns the offset into the file. Writing a line and immediately moving
-    the offset is what keeps the app loop from recording a synthetic start a second
-    time when it next reads the same file.
+    Any live lines still waiting before this point are returned rather than skipped;
+    the caller records them first. `now_lines` owns the offset into the file, and
+    moving it past the new line keeps the app loop from recording the synthetic
+    start a second time.
     """
     line = (line or "").strip()
     if not line:
-        return
+        return []
     path = station.now_file
     path.parent.mkdir(parents=True, exist_ok=True)
     with _now_lock:
+        pending = _now_lines(station)
         with path.open("ab") as fh:
             fh.write(line.encode("utf-8") + b"\n")
         _NOW_OFFSET[station.id] = path.stat().st_size
         _save_offset(station, _NOW_OFFSET[station.id])
+        return pending
 
 
 def now_lines(station) -> list[str]:
@@ -348,13 +365,18 @@ def _now_lines(station) -> list[str]:
             _save_offset(station, offset)
 
     # Rotate only once everything has been consumed, so a full file cannot hide
-    # unread plays. A line appended between the read above and this truncation is
-    # lost; that is one track, and the alternative is a file that grows forever.
+    # unread plays. Keep the current line and its mtime: now_tail and now_timing
+    # read both for the track that is on air, including synthetic stations that
+    # keep offset == size.
     if size > 512_000 and offset >= size:
         try:
-            path.write_bytes(b"")
-            _NOW_OFFSET[station.id] = 0
-            _save_offset(station, 0)
+            tail = _now_tail(station)
+            kept = (tail + "\n").encode("utf-8") if tail else b""
+            stat = path.stat()
+            path.write_bytes(kept)
+            os.utime(path, (stat.st_atime, stat.st_mtime))
+            _NOW_OFFSET[station.id] = len(kept)
+            _save_offset(station, len(kept))
         except OSError:
             pass
     return out

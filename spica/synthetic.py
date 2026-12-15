@@ -33,10 +33,14 @@ from . import (
     store,
     subsonic,
 )
+from .atomic import atomic_write
 from .picker.schemas import Pick
 from .queries import tracks as track_queries
 
 log = logging.getLogger("radio")
+
+FAIL_BACKOFF_S = 30.0
+FALLBACK_DURATION_S = 180
 
 
 @dataclass
@@ -47,24 +51,28 @@ class State:
     line: str = ""
     started_at: float = 0.0
     duration: int = 0
+    retry_at: float = 0.0
+    live_at: float = 0.0
 
 
 _states: dict[str, State] = {}
 _locks: dict[str, threading.Lock] = {}
+_locks_guard = threading.Lock()
 
 
 def _lock(st: config.Station) -> threading.Lock:
-    return _locks.setdefault(st.id, threading.Lock())
-
-
-
+    with _locks_guard:
+        lock = _locks.get(st.id)
+        if lock is None:
+            lock = _locks[st.id] = threading.Lock()
+        return lock
 
 
 def _state(st: config.Station) -> State:
     return _states.setdefault(st.id, State())
 
 
-def _now(st: config.Station) -> float:
+def _now() -> float:
     return time.time()
 
 
@@ -85,8 +93,8 @@ def _row_for_id(track_id: str):
     return track_queries.track_by_id(store.conn(), track_id or "")
 
 
-def _current_from_ledger(st: config.Station, now: float) -> Pick | None:
-    """The track the ledger says is on air, if it has not finished yet."""
+def _current_from_ledger(st: config.Station, now: float):
+    """(pick, started_at, duration) from the ledger, if still on air."""
     played = queue.recent(st, 1)
     entry = played[-1] if played else {}
     track_id = str(entry.get("id") or "")
@@ -97,14 +105,14 @@ def _current_from_ledger(st: config.Station, now: float) -> Pick | None:
     track = _track(st, row)
     if track is None:
         return None
-    duration = _duration(row)
-    if duration and now >= started + duration:
+    duration = _duration(row) or int(track.duration or 0) or FALLBACK_DURATION_S
+    if now >= started + duration:
         return None
-    return track
+    return track, started, duration
 
 
-def _current_from_now(st: config.Station, now: float) -> Pick | None:
-    """The last stamped title, for a station whose ledger entry was not written yet."""
+def _current_from_now(st: config.Station, now: float):
+    """(pick, started_at, duration) from the stamped tail and its mtime."""
     raw = mixer.now_tail(st)
     if not raw:
         return None
@@ -119,10 +127,13 @@ def _current_from_now(st: config.Station, now: float) -> Pick | None:
         started = st.now_file.stat().st_mtime
     except OSError:
         return None
-    duration = _duration(row)
-    if duration and now >= started + duration:
+    track = _track(st, row)
+    if track is None:
         return None
-    return _track(st, row)
+    duration = _duration(row) or int(track.duration or 0) or FALLBACK_DURATION_S
+    if now >= started + duration:
+        return None
+    return track, started, duration
 
 
 def _pick_from_pool(st: config.Station, lib) -> Pick | None:
@@ -157,13 +168,17 @@ def _choose(st: config.Station) -> Pick | None:
 
 def _advance(st: config.Station, *, start: float | None = None) -> None:
     """Start one synthetic track: pick, rotate, stamp now, and record the play."""
-    start = time.time() if start is None else start
+    start = _now() if start is None else start
     state = _state(st)
     chosen = _choose(st)
     if chosen is None:
         log.warning("[%s] synthetic clock has nothing playable", st.id)
         state.duration = 0
         state.started_at = start
+        state.retry_at = start + FAIL_BACKOFF_S
+        state.track_id = ""
+        state.uri = ""
+        state.line = ""
         return
 
     track = chosen.track
@@ -179,39 +194,64 @@ def _advance(st: config.Station, *, start: float | None = None) -> None:
             detail=chosen.detail(),
         )
     pool.skip_past([st], track.id, log=log.info)
-    mixer.write_now(st, f"{track.artist} - {track.title}")
+    # Drain any live lines still waiting before this synthetic start, then record
+    # the ledger entry before writing the now line (the app loop seeds an empty
+    # ledger from the now file, so the ledger must exist first).
+    for line in mixer.now_lines(st):
+        plays.record(st, line)
+    line = f"{track.artist} - {track.title}"
+    if picked:
+        plays.record_track(st, track.id, track.title, track.artist)
+    else:
+        plays.record_track(
+            st, track.id, track.title, track.artist,
+            source="fallback_rotation", why="",
+        )
+    for old in mixer.write_now(st, line):
+        plays.record(st, old)
     try:
         os.utime(st.now_file, (start, start))
     except OSError:
         pass
-    plays.record_track(st, track.id, track.title, track.artist)
-    duration = int(track.duration or 0) or 180
+    duration = int(track.duration or 0) or FALLBACK_DURATION_S
     state.mode = "synth"
     state.track_id = track.id
     state.uri = track.uri
-    state.line = f"{track.artist} - {track.title}"
+    state.line = line
     state.started_at = start
     state.duration = duration
+    state.retry_at = 0.0
     log.info("[%s] synthetic %s — %s", st.id, track.artist, track.title)
+
+
+def _unlink(path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def enter(st: config.Station) -> None:
     """Take over a station that has just gone off air."""
     with _lock(st):
         state = _state(st)
-        now = _now(st)
+        if state.mode == "synth":
+            return
+        now = _now()
         # No stale live pick may air after the synthetic clock's track.
         queue.clear(st)
         mixer.clear_waiting(st)
-        current = _current_from_ledger(st, now) or _current_from_now(st, now)
+        current = _current_from_now(st, now) or _current_from_ledger(st, now)
         state.mode = "synth"
+        state.live_at = 0.0
         if current is not None:
-            state.track_id = current.track.id
-            state.uri = current.track.uri
-            state.line = f"{current.track.artist} - {current.track.title}"
-            row = _row_for_id(current.track.id)
-            state.duration = _duration(row) or int(current.track.duration or 0) or 180
-            state.started_at = st.now_file.stat().st_mtime if st.now_file.exists() else now
+            track, started, duration = current
+            state.track_id = track.track.id
+            state.uri = track.track.uri
+            state.line = f"{track.track.artist} - {track.track.title}"
+            state.started_at = started
+            state.duration = duration
+            state.retry_at = 0.0
             return
         _advance(st, start=now)
 
@@ -221,36 +261,59 @@ def is_synthetic(st: config.Station) -> bool:
     return bool(state is not None and state.mode == "synth")
 
 
-def startup(stations, states: dict | None = None) -> None:
-    """Initialise every station once the app has its first Icecast snapshot."""
-    from . import icecast
+def recently_live(st: config.Station, seconds: float = 5.0) -> bool:
+    """True just after a handoff while the first Icecast snapshot may lag."""
+    state = _states.get(st.id)
+    if state is None or state.mode != "live" or not state.live_at:
+        return False
+    return time.time() - state.live_at < seconds
 
+
+def startup(stations, states: dict | None = None, confirmed: bool = True) -> None:
+    """Initialise every station once the app has its first Icecast snapshot."""
     snap = states if states is not None else icecast.listen_states()
     for st in stations:
-        if icecast.live_mount(snap, st) is not None:
+        try:
+            if not confirmed:
+                _state(st).mode = "live"
+                continue
+            if icecast.live_mount(snap, st) is not None:
+                _state(st).mode = "live"
+            else:
+                enter(st)
+        except Exception as exc:  # noqa: BLE001 - one station must not stop startup
+            log.warning("[%s] synthetic startup failed: %s", st.id, exc)
             _state(st).mode = "live"
-        else:
-            enter(st)
 
 
 def tick_all() -> None:
     """Advance every synthetic station whose current track has run out."""
     for st in store.stations():
-        with _lock(st):
-            state = _states.get(st.id)
-            if state is None or state.mode != "synth":
-                continue
-            now = time.time()
-            if state.duration <= 0:
-                _advance(st, start=now)
-                continue
-            end = state.started_at + state.duration
-            if now < end:
-                continue
-            # A tick after a pause should not replay hours of missed tracks. If we
-            # are only a little late, keep the original boundary; otherwise start
-            # a fresh track now.
-            _advance(st, start=end if now - end <= 5 else now)
+        try:
+            with _lock(st):
+                state = _states.get(st.id)
+                if state is None or state.mode != "synth":
+                    continue
+                now = _now()
+                if state.duration <= 0:
+                    if now >= state.retry_at:
+                        _advance(st, start=now)
+                    continue
+                end = state.started_at + state.duration
+                if now < end:
+                    continue
+                # A tick after a pause should not replay hours of missed tracks. If
+                # we are only a little late, keep the original boundary; otherwise
+                # start a fresh track now.
+                _advance(st, start=end if now - end <= 5 else now)
+        except Exception as exc:  # noqa: BLE001 - one bad station must not stop all
+            log.warning("[%s] synthetic tick failed: %s", st.id, exc)
+
+
+def _discard_handoff(st: config.Station) -> None:
+    _unlink(st.handoff_file)
+    queue.clear(st)
+    mixer.clear_waiting(st)
 
 
 def go_live(st: config.Station, codec: str | None = None) -> bool:
@@ -260,44 +323,67 @@ def go_live(st: config.Station, codec: str | None = None) -> bool:
         if state.mode != "synth":
             return mixer.start(st, codec)
 
-        now = time.time()
-        if not state.track_id or not state.uri or state.duration <= 0:
+        now = _now()
+        if not (state.track_id and state.uri and state.duration > 0):
             _advance(st, start=now)
         elif now >= state.started_at + state.duration:
             _advance(st, start=now)
-        if not state.track_id or not state.uri:
-            return mixer.start(st, codec)
+        if not (state.track_id and state.uri and state.duration > 0):
+            log.warning("[%s] go_live without a synthetic track", st.id)
+            return False
 
         elapsed = max(0, int(now - state.started_at))
         elapsed = min(elapsed, max(0, state.duration - 1))
         uri = gain.with_cue(state.uri, elapsed)
+        try:
+            atomic_write(st.handoff_file, state.line + "\n")
+        except OSError:
+            pass
+
+        # Clear any stale live pick and tolerate a poll that had just parsed the
+        # old queue file before it was replaced.
+        had_queued = bool(queue.queued(st))
         queue.clear(st)
+        waiting_before = mixer.pending_rids(st)
         mixer.clear_waiting(st)
+        if had_queued or waiting_before:
+            time.sleep(0.3)
+            mixer.clear_waiting(st)
+
         before = mixer.all_rids()
         if not queue.push(st, uri, state.line):
             queue.replace(st, uri, state.line)
-        rid = mixer.wait_new_request(before)
+        rid = mixer.wait_new_request(before, uri)
         if rid is None:
             log.warning("[%s] synthetic handoff request was not ready", st.id)
-            mixer.skip(st, codec)
-        else:
-            # Give the fallback a moment to take the fresh request on its own.
-            # If it still sits waiting behind a paused old track, skip that track
-            # so the fallback moves to it; if it already became current, skipping
-            # would skip the new track itself.
-            deadline = time.monotonic() + 0.3
+            _discard_handoff(st)
+            return False
+
+        # Give the fallback a moment to take the fresh request on its own. If it
+        # still sits waiting behind a paused old track, skip that track so the
+        # fallback moves to it; if it already became current, skipping would skip
+        # the new track itself.
+        deadline = time.monotonic() + 0.3
+        waiting = mixer.pending_rids(st)
+        while (waiting is not None and str(rid) in waiting
+               and time.monotonic() < deadline):
+            time.sleep(0.05)
             waiting = mixer.pending_rids(st)
-            while (waiting is not None and str(rid) in waiting
-                   and time.monotonic() < deadline):
-                time.sleep(0.05)
-                waiting = mixer.pending_rids(st)
-            if waiting is None or str(rid) in waiting:
-                mixer.skip(st, codec)
+        if waiting is None or str(rid) in waiting:
+            mixer.skip(st, codec)
+
         started = mixer.start(st, codec)
-        if started:
-            state.mode = "live"
-            log.info("[%s] live at %ds of %s", st.id, elapsed, state.line)
-        return started
+        if not started:
+            log.warning("[%s] synthetic handoff could not start the encoder", st.id)
+            # Close any codec that a partial multi-codec start may have opened.
+            mixer.stop(st, codec)
+            _discard_handoff(st)
+            return False
+        state.mode = "live"
+        state.live_at = time.time()
+        state.retry_at = 0.0
+        log.info("[%s] live at %ds of %s", st.id, elapsed, state.line)
+        return True
 
 
 def reset() -> None:

@@ -103,13 +103,17 @@ def render(stations: list[config.Station], password: str) -> str:
             f"# ---- {st.id}: {st.name} " + "-" * max(0, 40 - len(st.id) - len(st.name)),
             f"q_{st.id} = request.queue(id=\"q_{st.id}\")",
             f"def poll_{st.id}() =",
-            f"  if file.exists(\"{st.queue_file}\") then",
-            f"    contents = string.trim(file.contents(\"{st.queue_file}\"))",
-            f"    file.remove(\"{st.queue_file}\")",
-            "    if contents != \"\" then",
-            f'      log("[{st.id}] queueing #{{contents}}")',
-            f"      ignore(q_{st.id}.push(request.create(contents)))",
+            "  try",
+            f"    if file.exists(\"{st.queue_file}\") then",
+            f"      contents = string.trim(file.contents(\"{st.queue_file}\"))",
+            f"      file.remove(\"{st.queue_file}\")",
+            "      if contents != \"\" then",
+            f'        log("[{st.id}] queueing #{{contents}}")',
+            f"        ignore(q_{st.id}.push(request.create(contents)))",
+            "      end",
             "    end",
+            "  catch err do",
+            f'    log(level=2, label="poll_{st.id}", "queue poll failed: #{{error.message(err)}}")',
             "  end",
             "end",
             f"thread.run(every=0.25, poll_{st.id})",
@@ -129,17 +133,22 @@ def render(stations: list[config.Station], password: str) -> str:
             # the station is stamped from the source rather than from Icecast: a
             # closed mount has no title. Same "artist - title" shape Icecast would
             # have shown, because that is what plays.note() already parses.
-            # Do not stamp a line that is already the tail: a live handoff starts
-            # the synthetic clock's current track at the listener's position, and
-            # its second announce must not reset now_file's start time or make a
-            # duplicate history entry.
+            # A live handoff carries a one-shot marker with the track it is
+            # replaying at a listener's position; that second announce is the only
+            # one swallowed, so a genuine repeated track still starts a new play.
             f"def stamp_{st.id}(m) =",
             '  a = m["artist"]',
             '  t = m["title"]',
             '  if a != "" and t != "" then',
             '    line = a ^ " - " ^ t',
-            f'    prev = if file.exists("{st.now_file}") then list.last(default="", string.split(separator="\\n", string.trim(file.contents("{st.now_file}")))) else "" end',
-            "    if string.trim(prev) != line then",
+            f'    marker = "{st.handoff_file}"',
+            "    if file.exists(marker) then",
+            "      mark = string.trim(file.contents(marker))",
+            "      file.remove(marker)",
+            "      if mark != line then",
+            f'        file.write("{st.now_file}", data=line ^ "\\n", append=true)',
+            "      end",
+            "    else",
             f'      file.write("{st.now_file}", data=line ^ "\\n", append=true)',
             "    end",
             "  end",

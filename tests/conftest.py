@@ -19,6 +19,22 @@ def _isolate(tmp_path, monkeypatch):
     genres.reset_cache()
 
 
+@pytest.fixture(autouse=True)
+def _reset_runtime_globals():
+    """Synthetic clocks and now-file offsets are process-wide; isolate every test."""
+    from spica import icecast, mixer, synthetic
+
+    synthetic.reset()
+    mixer._NOW_OFFSET.clear()
+    icecast._snapshot = {}
+    icecast._fetched_at = 0.0
+    yield
+    synthetic.reset()
+    mixer._NOW_OFFSET.clear()
+    icecast._snapshot = {}
+    icecast._fetched_at = 0.0
+
+
 @pytest.fixture
 def station(tmp_path, monkeypatch):
     _isolate(tmp_path, monkeypatch)

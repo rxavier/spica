@@ -269,6 +269,11 @@ class Station:
         """Where the mixer writes the track it has just started playing."""
         return STATE_DIR / "now" / f"{self.id}.txt"
 
+    @property
+    def handoff_file(self) -> Path:
+        """Marker telling the mixer's stamp to swallow one duplicate announce."""
+        return self.now_file.with_suffix(".handoff")
+
 def parse_tags(values) -> tuple[str, ...]:
     """Display tags as a clean, deduplicated list, from a list or a comma string."""
     if isinstance(values, str):

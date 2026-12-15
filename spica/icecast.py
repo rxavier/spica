@@ -95,6 +95,11 @@ def listen_states() -> dict[str, MountState]:
     return _snapshot
 
 
+def snapshot_is_current() -> bool:
+    """True after at least one successful status read that has not gone stale."""
+    return _fetched_at > 0.0 and time.monotonic() - _fetched_at <= STALE_S
+
+
 def start_refresher() -> None:
     """Keep the snapshot current from a daemon thread. Idempotent."""
     global _thread
