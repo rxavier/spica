@@ -9,10 +9,10 @@ import httpx
 
 from .. import config
 from .. import icecast
-from .. import mixer
 from .. import presence
 from .. import queue
 from .. import store
+from .. import synthetic
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import (
     HTMLResponse,
@@ -183,7 +183,7 @@ async def _relay(st, codec, request: Request):
     Icecast, and relays it.
     """
     mount = st.mount_for(codec)
-    await asyncio.to_thread(mixer.start, st, codec)
+    await asyncio.to_thread(synthetic.go_live, st, codec)
     for _ in range(40):
         # Somebody is waiting for a specific mount to appear, so this is the one
         # place worth reading Icecast out of turn — the shared snapshot is a couple
@@ -280,7 +280,7 @@ async def listen_stream(station_id: str, codec: str, request: Request):
 async def station_start(station_id: str, stream: str = ""):
     st = station_or_404(station_id)
     chosen = stream.strip().lower() if stream else ""
-    started = await asyncio.to_thread(mixer.start, st, chosen or None)
+    started = await asyncio.to_thread(synthetic.go_live, st, chosen or None)
     return JSONResponse({"started": started, "codec": chosen or st.stream_set[0]})
 
 

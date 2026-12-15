@@ -3,9 +3,11 @@ queued, and closing the process so docker restarts it with a new script."""
 
 from __future__ import annotations
 
+import os
 import re
 import socket
 import threading
+import time
 
 from . import config, subsonic
 from .atomic import atomic_write
@@ -92,6 +94,83 @@ def stop(station, codec=None) -> bool:
     return _switches(station, codec, "stop")
 
 
+def all_rids() -> set[int] | None:
+    """Every request id Liquidsoap currently knows, or None on control failure."""
+    try:
+        reply = command("request.all")
+    except OSError:
+        return None
+    return {int(token) for token in reply.split() if token.isdigit()}
+
+
+def wait_new_request(before: set[int] | None, uri: str,
+                     timeout: float = 4.0) -> int | None:
+    """Wait for *this* freshly queued request to resolve; return its id.
+
+    Request ids are global across all stations in the shared mixer process, so a
+    new numeric id alone is not enough: match the request's initial URI too.
+    """
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            rids = command("request.all")
+        except OSError:
+            return None
+        for token in rids.split():
+            if not token.isdigit():
+                continue
+            rid = int(token)
+            if before is not None and rid in before:
+                continue
+            try:
+                meta = command(f"request.metadata {rid}")
+            except OSError:
+                return None
+            if _initial_uri(meta) != uri:
+                continue
+            if 'status="ready"' in meta:
+                return rid
+            if 'status="failed"' in meta:
+                return None
+        time.sleep(0.05)
+    return None
+
+
+def pending_rids(station) -> list[str] | None:
+    """Request ids still waiting in the station's queue; None on control failure."""
+    return _pending_rids(station)
+
+
+def clear_waiting(station) -> bool:
+    """Remove every waiting request from the station's queue, keeping the current one."""
+    rids = _pending_rids(station)
+    if rids is None:
+        return False
+    for rid in rids:
+        try:
+            reply = command(f"q_{station.id}.remove {rid}")
+        except OSError:
+            return False
+        if reply.startswith("ERROR"):
+            return False
+    return True
+
+
+def skip(station, codec: str | None = None) -> bool:
+    """Skip the station's current (possibly paused) track to the next request.
+
+    Used when a synthetic off-air station goes live: the source is parked on the
+    track it was playing when the last listener left, and the current synthetic
+    track has been pushed into the queue behind it.
+    """
+    one = codec or (station.stream_set[0] if station.stream_set else "mp3")
+    try:
+        reply = command(f"out_{station.id}_{one}.skip")
+    except OSError:
+        return False
+    return not reply.startswith("ERROR")
+
+
 def _pending_rids(station) -> list[str] | None:
     """Request ids the station's queue holds, in order. None if it did not answer."""
     try:
@@ -144,6 +223,7 @@ def queued_ids(station) -> list[str]:
 
 
 _NOW_OFFSET: dict[str, int] = {}
+_now_lock = threading.Lock()
 
 
 def _offset_file(station):
@@ -178,7 +258,13 @@ def _save_offset(station, offset: int) -> None:
 
 
 def now_tail(station) -> str:
-    """The last track the mixer stamped, without consuming it.
+    """The last track the mixer stamped, without consuming it."""
+    with _now_lock:
+        return _now_tail(station)
+
+
+def _now_tail(station) -> str:
+    """The unlocked reader behind `now_tail`.
 
     Icecast carries a title only on the MP3 mount; Ogg streams (Opus, FLAC) carry
     their metadata inside the stream. The mixer writes this file the moment a track
@@ -205,8 +291,36 @@ def now_tail(station) -> str:
     return ""
 
 
+def write_now(station, line: str) -> list[str]:
+    """Append a synthetic track start and advance the reader past it.
+
+    Any live lines still waiting before this point are returned rather than skipped;
+    the caller records them first. `now_lines` owns the offset into the file, and
+    moving it past the new line keeps the app loop from recording the synthetic
+    start a second time.
+    """
+    line = (line or "").strip()
+    if not line:
+        return []
+    path = station.now_file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with _now_lock:
+        pending = _now_lines(station)
+        with path.open("ab") as fh:
+            fh.write(line.encode("utf-8") + b"\n")
+        _NOW_OFFSET[station.id] = path.stat().st_size
+        _save_offset(station, _NOW_OFFSET[station.id])
+        return pending
+
+
 def now_lines(station) -> list[str]:
-    """Tracks the mixer has started since the last call, oldest first.
+    """Tracks the mixer has started since the last call, oldest first."""
+    with _now_lock:
+        return _now_lines(station)
+
+
+def _now_lines(station) -> list[str]:
+    """The unlocked reader behind `now_lines`.
 
     The ledger cannot come from Icecast once the clock outlives the mount: a closed
     mount has no title. The mixer appends "artist - title" to a file as each track
@@ -251,13 +365,18 @@ def now_lines(station) -> list[str]:
             _save_offset(station, offset)
 
     # Rotate only once everything has been consumed, so a full file cannot hide
-    # unread plays. A line appended between the read above and this truncation is
-    # lost; that is one track, and the alternative is a file that grows forever.
+    # unread plays. Keep the current line and its mtime: now_tail and now_timing
+    # read both for the track that is on air, including synthetic stations that
+    # keep offset == size.
     if size > 512_000 and offset >= size:
         try:
-            path.write_bytes(b"")
-            _NOW_OFFSET[station.id] = 0
-            _save_offset(station, 0)
+            tail = _now_tail(station)
+            kept = (tail + "\n").encode("utf-8") if tail else b""
+            stat = path.stat()
+            path.write_bytes(kept)
+            os.utime(path, (stat.st_atime, stat.st_mtime))
+            _NOW_OFFSET[station.id] = len(kept)
+            _save_offset(station, len(kept))
         except OSError:
             pass
     return out

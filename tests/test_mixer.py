@@ -31,6 +31,74 @@ def test_pending_uris_unwraps_the_escaping_around_the_gain_annotation(monkeypatc
     assert mixer.queued_ids(station) == ["abc123"]
 
 
+def test_write_now_advances_the_reader_past_synthetic_lines(tmp_path, monkeypatch):
+    station = type("S", (), {"id": "synthetic-test", "now_file": tmp_path / "now.txt"})()
+    station.now_file.write_text("Old - Song\n", encoding="utf-8")
+    monkeypatch.setattr(mixer, "_NOW_OFFSET", {})
+
+    mixer.write_now(station, "New - Track")
+
+    assert mixer.now_lines(station) == []
+    assert mixer.now_tail(station) == "New - Track"
+
+
+def test_write_now_hands_back_unread_live_lines(tmp_path, monkeypatch):
+    station = type("S", (), {"id": "pending-test", "now_file": tmp_path / "now.txt"})()
+    station.now_file.write_text("Live - Aired\n", encoding="utf-8")
+    station.now_file.with_suffix(".offset").write_text("0\n", encoding="utf-8")
+    monkeypatch.setattr(mixer, "_NOW_OFFSET", {})
+
+    pending = mixer.write_now(station, "Synthetic - Next")
+
+    assert pending == ["Live - Aired"]
+    assert mixer.now_tail(station) == "Synthetic - Next"
+
+
+def test_wait_new_request_matches_the_pushed_uri(monkeypatch):
+    meta = {
+        1: 'status="ready"\ninitial_uri="http://old"',
+        2: 'status="ready"\ninitial_uri="http://new"',
+    }
+
+    def fake_command(line, timeout=3.0):
+        if line == "request.all":
+            return "1 2"
+        if line.startswith("request.metadata "):
+            return meta[int(line.rsplit(" ", 1)[1])]
+        raise AssertionError(line)
+
+    monkeypatch.setattr(mixer, "command", fake_command)
+    assert mixer.wait_new_request({1}, "http://new", timeout=0.5) == 2
+    assert mixer.wait_new_request({1}, "http://missing", timeout=0.05) is None
+
+
+def test_a_stale_control_session_returns_none_from_all_rids(monkeypatch):
+    def broken(line, timeout=3.0):
+        raise OSError("mixer down")
+
+    monkeypatch.setattr(mixer, "command", broken)
+    assert mixer.all_rids() is None
+    assert mixer.wait_new_request(set(), "annotate:liq_cue_in=1:http://x", timeout=0.01) is None
+
+
+def test_rotation_keeps_the_current_line_and_its_mtime(tmp_path, monkeypatch):
+    station = type("S", (), {"id": "rotation-test", "now_file": tmp_path / "now.txt"})()
+    old_mtime = 1_000_000.0
+    # Over the rotation threshold, then one more unread line.
+    station.now_file.write_text("A - B\n" * 100_000, encoding="utf-8")
+    station.now_file.write_text(station.now_file.read_text(encoding="utf-8") + "C - D\n", encoding="utf-8")
+    import os
+    os.utime(station.now_file, (old_mtime, old_mtime))
+    monkeypatch.setattr(mixer, "_NOW_OFFSET", {"rotation-test": 0})
+
+    lines = mixer.now_lines(station)
+
+    assert lines[0] == "A - B" and lines[-1] == "C - D"
+    assert mixer.now_tail(station) == "C - D"
+    assert station.now_file.stat().st_mtime == old_mtime
+    assert mixer.now_lines(station) == []
+
+
 def test_commands_share_one_telnet_connection(monkeypatch):
     class FakeSocket:
         def __init__(self):

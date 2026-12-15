@@ -41,3 +41,21 @@ def annotate(uri: str, replay_gain: float | None) -> str:
     if not uri or gain is None:
         return uri
     return f'annotate:{ANNOTATION}="{gain:.1f} dB":{uri}'
+
+
+def with_cue(uri: str, seconds: float) -> str:
+    """Start a request `seconds` into the track, before playback begins.
+
+    Liquidsoap applies `liq_cue_in` while resolving the request, so this is a real
+    cue-in rather than a seek after audio has started — no audible jump at a
+    synthetic-to-live handoff.
+    """
+    if not uri:
+        return uri
+    cue = f"liq_cue_in={max(0.0, float(seconds)):.1f}"
+    if uri.startswith("annotate:"):
+        body = uri[len("annotate:"):]
+        meta, sep, rest = body.partition(":")
+        if sep:
+            return f"annotate:{cue},{meta}:{rest}"
+    return f"annotate:{cue}:{uri}"

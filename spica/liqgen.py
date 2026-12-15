@@ -103,16 +103,20 @@ def render(stations: list[config.Station], password: str) -> str:
             f"# ---- {st.id}: {st.name} " + "-" * max(0, 40 - len(st.id) - len(st.name)),
             f"q_{st.id} = request.queue(id=\"q_{st.id}\")",
             f"def poll_{st.id}() =",
-            f"  if file.exists(\"{st.queue_file}\") then",
-            f"    contents = string.trim(file.contents(\"{st.queue_file}\"))",
-            f"    file.remove(\"{st.queue_file}\")",
-            "    if contents != \"\" then",
-            f'      log("[{st.id}] queueing #{{contents}}")',
-            f"      ignore(q_{st.id}.push(request.create(contents)))",
+            "  try",
+            f"    if file.exists(\"{st.queue_file}\") then",
+            f"      contents = string.trim(file.contents(\"{st.queue_file}\"))",
+            f"      file.remove(\"{st.queue_file}\")",
+            "      if contents != \"\" then",
+            f'        log("[{st.id}] queueing #{{contents}}")',
+            f"        ignore(q_{st.id}.push(request.create(contents)))",
+            "      end",
             "    end",
+            "  catch err do",
+            f'    log(level=2, label="poll_{st.id}", "queue poll failed: #{{error.message(err)}}")',
             "  end",
             "end",
-            f"thread.run(every=1.0, poll_{st.id})",
+            f"thread.run(every=0.25, poll_{st.id})",
             f"s_{st.id} = mksafe(fallback(id=\"src_{st.id}\", track_sensitive=true, [",
             f"  q_{st.id},",
             f"  playlist(id=\"pool_{st.id}\", mode=\"normal\", reload_mode=\"watch\", \"{st.pool_file}\")",
@@ -129,17 +133,27 @@ def render(stations: list[config.Station], password: str) -> str:
             # the station is stamped from the source rather than from Icecast: a
             # closed mount has no title. Same "artist - title" shape Icecast would
             # have shown, because that is what plays.note() already parses.
+            # A live handoff carries a one-shot marker with the track it is
+            # replaying at a listener's position; that second announce is the only
+            # one swallowed, so a genuine repeated track still starts a new play.
             f"def stamp_{st.id}(m) =",
             '  a = m["artist"]',
             '  t = m["title"]',
             '  if a != "" and t != "" then',
-            f'    file.write("{st.now_file}", data=a ^ " - " ^ t ^ "\\n", append=true)',
+            '    line = a ^ " - " ^ t',
+            f'    marker = "{st.handoff_file}"',
+            "    if file.exists(marker) then",
+            "      mark = string.trim(file.contents(marker))",
+            "      file.remove(marker)",
+            "      if mark != line then",
+            f'        file.write("{st.now_file}", data=line ^ "\\n", append=true)',
+            "      end",
+            "    else",
+            f'      file.write("{st.now_file}", data=line ^ "\\n", append=true)',
+            "    end",
             "  end",
             "end",
             f"s_{st.id}.on_metadata(synchronous=true, stamp_{st.id})",
-            # A silent sink keeps the clock alive with no listeners: decoding only,
-            # about 1% of a core per station, instead of the ~12% the encoder costs.
-            f"output.dummy(id=\"clock_{st.id}\", fallible=true, s_{st.id})",
         ]
         out += outputs_for(st, password)
     return "\n".join(out)

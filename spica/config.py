@@ -183,9 +183,11 @@ class Station:
     pick_mode: str = "topk"
     pick_k: int = DEFAULT_PICK_K
     pick_temperature: float = DEFAULT_PICK_TEMPERATURE
-    # Program even while nobody is listening. The default is yes: the mixer's dummy
-    # sink keeps the clock moving and the encoders are demand-gated, so the only cost
-    # is the rank pass. A station can opt into picking only while a listener is there.
+    # Program even while nobody is listening. The default is yes: the picker's
+    # synthetic clock advances tracks and picks off air without decoding, and the
+    # encoders are demand-gated. A station can opt into picking only while a listener
+    # is there; they still advance through the rotation off air, they just do not
+    # ask the picker for a new track.
     always_pick: bool = True
     # Soft repeat penalties. Each toggle lowers the ranker score of a candidate
     # whose genre, year bucket or artist is common in the station's repeat window,
@@ -266,6 +268,11 @@ class Station:
     def now_file(self) -> Path:
         """Where the mixer writes the track it has just started playing."""
         return STATE_DIR / "now" / f"{self.id}.txt"
+
+    @property
+    def handoff_file(self) -> Path:
+        """Marker telling the mixer's stamp to swallow one duplicate announce."""
+        return self.now_file.with_suffix(".handoff")
 
 def parse_tags(values) -> tuple[str, ...]:
     """Display tags as a clean, deduplicated list, from a list or a comma string."""

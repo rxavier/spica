@@ -33,6 +33,14 @@ def test_the_annotation_is_liquidsoaps(monkeypatch):
         'annotate:liq_amplify="-2.0 dB":http://navidrome/a')
 
 
+def test_cue_joins_the_existing_annotation(monkeypatch):
+    annotated = 'annotate:liq_amplify="-2.0 dB":http://navidrome/a'
+    assert gain.with_cue(annotated, 12.34) == (
+        'annotate:liq_cue_in=12.3,liq_amplify="-2.0 dB":http://navidrome/a')
+    assert gain.with_cue("http://navidrome/a", 0) == (
+        "annotate:liq_cue_in=0.0:http://navidrome/a")
+
+
 def test_station_picker_controls_are_validated():
     station = config.Station(id="x", name="X", pick_mode="argmax", pick_k=64,
                              pick_temperature=0.5)

@@ -1,6 +1,6 @@
 """Per-station queue and history on disk.
 
-The mixer reads queue/<id>.txt on a one-second timer, pushes it into a Liquidsoap
+The mixer reads queue/<id>.txt on its short poll timer, pushes it into a Liquidsoap
 request.queue and removes the file. One file is one slot: the first writer wins and a
 second push is refused rather than overwriting a track the mixer has not taken yet.
 
@@ -11,6 +11,7 @@ place, and the file disappearing means the mixer has it.
 from __future__ import annotations
 
 import json
+import threading
 import time
 from pathlib import Path
 
@@ -59,6 +60,25 @@ def replace(station: config.Station, uri: str, label: str = "") -> str:
     return displaced
 
 
+def clear(station: config.Station) -> None:
+    """Drop an unconsumed queue slot, e.g. when a station goes off air.
+
+    Overwrite with an empty slot instead of unlinking it: the Liquidsoap poll checks
+    for existence and then reads the file, so an unlink in between would raise inside
+    its polling thread and stop it until the mixer restarts.
+    """
+    if not station.queue_file.exists():
+        return
+    try:
+        atomic_write(station.queue_file, "")
+    except OSError:
+        pass
+    try:
+        station.queue_file.with_suffix(".label").unlink()
+    except OSError:
+        pass
+
+
 def queued(station: config.Station) -> str:
     """The track waiting for the mixer, by name — empty once it has been taken.
 
@@ -96,6 +116,10 @@ def _trim(path: Path, keep: int, max_bytes: int) -> None:
         pass
 
 
+_history_lock = threading.Lock()
+_picks_lock = threading.Lock()
+
+
 def record(station: config.Station, track_id: str, title: str, artist: str, source: str, why: str = "") -> None:
     station.history_file.parent.mkdir(parents=True, exist_ok=True)
     entry = {
@@ -106,9 +130,10 @@ def record(station: config.Station, track_id: str, title: str, artist: str, sour
         "source": source,
         "why": why,
     }
-    with station.history_file.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    _trim(station.history_file, PLAYS_KEPT, PLAYS_MAX_BYTES)
+    with _history_lock:
+        with station.history_file.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        _trim(station.history_file, PLAYS_KEPT, PLAYS_MAX_BYTES)
 
 
 def split_title(raw: str) -> tuple[str, str]:
@@ -162,9 +187,10 @@ def record_pick(station: config.Station, track_id: str, title: str, artist: str,
         if detail.get("top"):
             entry["top"] = list(detail["top"])[:64]
     path = picks_path(station)
-    with path.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
-    _trim(path, PICKS_KEPT, PICKS_MAX_BYTES)
+    with _picks_lock:
+        with path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        _trim(path, PICKS_KEPT, PICKS_MAX_BYTES)
 
 
 # A restart re-announces the track that is already playing, usually seconds later.
