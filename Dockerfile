@@ -22,8 +22,13 @@ RUN uv sync --frozen --no-dev --no-install-project --extra vectors
 FROM ${BASE} AS runtime
 
 WORKDIR /app
+# The ranker/tagger work is small single-row batches. OpenBLAS worker threads cost
+# 3-5x the CPU on the picker's candidate scoring for no wall-time gain, so keep
+# BLAS single-threaded in both the picker and worker images.
 ENV PYTHONUNBUFFERED=1 \
-    PATH="/app/.venv/bin:$PATH"
+    PATH="/app/.venv/bin:$PATH" \
+    OPENBLAS_NUM_THREADS=1 \
+    OMP_NUM_THREADS=1
 
 COPY --from=builder /app/.venv /app/.venv
 COPY spica ./spica
