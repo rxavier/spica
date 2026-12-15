@@ -268,6 +268,9 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         if merged:
             log(f"genres: {merged} spelling variant(s) merged")
         index_queries.replace_raw_genres(conn, raws)
+        orphans = (
+            index_queries.delete_orphan_track_rows(conn) if not failed else {}
+        )
         digest = _library_digest(rows, labels)
         index_queries.set_meta(conn, "digest", digest)
         if scan_mark:
@@ -288,6 +291,12 @@ def rebuild_index(conn: sqlite3.Connection, log=print, page_error: bool = True) 
         f"({', '.join(f'{k} {v}' for k, v in sorted(by_source.items()))})"
         f" · {replaygain} with ReplayGain"
     )
+    pruned_orphans = sum(orphans.values())
+    if pruned_orphans:
+        details = ", ".join(
+            f"{table} {count}" for table, count in sorted(orphans.items()) if count
+        )
+        log(f"pruned {pruned_orphans} orphan row(s) for tracks that left ({details})")
     return IndexResult(tracks=len(rows), albums=albums, failed=failed,
                        changed=digest != previous)
 

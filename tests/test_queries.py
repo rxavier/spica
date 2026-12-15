@@ -199,6 +199,90 @@ def test_a_rebuild_replaces_file_labels_and_keeps_provider_labels(tmp_path):
             ("Inferred", "inferred"), ("By hand", "manual")} <= rows
 
 
+def test_orphan_track_rows_are_deleted(tmp_path):
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_track(
+            conn, id="keep", uri="http://navidrome/keep.flac", title="Keep",
+            artist="Band",
+        )
+        conn.executemany(
+            "INSERT INTO track_genres (track_id, label, source) VALUES (?,?,?)",
+            [("keep", "Rock", "musicbrainz"), ("gone", "Rock", "musicbrainz"),
+             ("gone", "Old", "tag")],
+        )
+        conn.execute(
+            "INSERT INTO track_raw_genres (track_id, raw) VALUES (?,?)",
+            ("gone", "Raw"),
+        )
+        conn.executemany(
+            "INSERT INTO track_popularity (track_id, playcount, users, source, fetched_at)"
+            " VALUES (?,?,?,?,?)",
+            [("keep", 10, 1, "listenbrainz", 1), ("gone", 5, 1, "listenbrainz", 1)],
+        )
+        conn.execute(
+            "INSERT INTO track_genre_veto (track_id, label) VALUES (?,?)",
+            ("gone", "Rock"),
+        )
+
+    with conn:
+        counts = index_queries.delete_orphan_track_rows(conn)
+
+    assert counts == {
+        "track_genres": 2,
+        "track_raw_genres": 1,
+        "track_popularity": 1,
+        "track_genre_veto": 1,
+    }
+    assert {row["track_id"] for row in conn.execute(
+        "SELECT track_id FROM track_genres")} == {"keep"}
+    assert {row["track_id"] for row in conn.execute(
+        "SELECT track_id FROM track_popularity")} == {"keep"}
+    assert conn.execute("SELECT COUNT(*) FROM track_raw_genres").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM track_genre_veto").fetchone()[0] == 0
+
+
+def test_a_rebuild_prunes_orphans_only_after_a_clean_pass(tmp_path, monkeypatch):
+    conn = navidrome.connect(tmp_path / "index.db")
+    with conn:
+        insert_track(
+            conn, id="old", uri="http://navidrome/old.flac", title="Old",
+            artist="Band",
+        )
+        conn.execute(
+            "INSERT INTO track_genres (track_id, label, source) VALUES (?,?,?)",
+            ("old", "Rock", "musicbrainz"),
+        )
+        conn.execute(
+            "INSERT INTO track_popularity (track_id, playcount, users, source, fetched_at)"
+            " VALUES (?,?,?,?,?)",
+            ("old", 10, 1, "listenbrainz", 1),
+        )
+
+    monkeypatch.setattr(navidrome.subsonic, "scan_status", lambda: {
+        "scanning": False, "lastScan": "mark-1"})
+    monkeypatch.setattr(
+        navidrome.subsonic, "iter_albums",
+        lambda: [{"id": "bad", "name": "Bad album"}],
+    )
+    def broken(_album_id):
+        raise RuntimeError("album did not page")
+    monkeypatch.setattr(navidrome.subsonic, "album_songs", broken)
+
+    partial = navidrome.rebuild_index(conn, log=lambda *a: None, page_error=False)
+
+    assert partial.failed == 1
+    assert conn.execute("SELECT COUNT(*) FROM track_genres").fetchone()[0] == 1
+    assert conn.execute("SELECT COUNT(*) FROM track_popularity").fetchone()[0] == 1
+
+    monkeypatch.setattr(navidrome.subsonic, "iter_albums", lambda: [])
+    clean = navidrome.rebuild_index(conn, log=lambda *a: None, page_error=False)
+
+    assert clean.failed == 0
+    assert conn.execute("SELECT COUNT(*) FROM track_genres").fetchone()[0] == 0
+    assert conn.execute("SELECT COUNT(*) FROM track_popularity").fetchone()[0] == 0
+
+
 def test_index_meta_roundtrip(tmp_path):
     conn = navidrome.connect(tmp_path / "index.db")
     index_queries.set_meta(conn, "digest", "abc")

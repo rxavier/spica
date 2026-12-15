@@ -216,6 +216,24 @@ def replace_raw_genres(conn: sqlite3.Connection, rows) -> None:
     )
 
 
+def delete_orphan_track_rows(conn: sqlite3.Connection) -> dict[str, int]:
+    """Drop track-keyed rows whose track is no longer in the rebuilt library.
+
+    `tracks` and the file-derived projections are replaced wholesale by a rebuild,
+    but provider genres, popularity and operator vetoes are keyed by track id and
+    survive `replace_tracks`. Once a clean rebuild has removed an album from
+    `tracks`, those rows are dead weight; clear them too.
+    """
+    counts: dict[str, int] = {}
+    for table in ("track_genres", "track_raw_genres", "track_popularity",
+                  "track_genre_veto"):
+        cursor = conn.execute(
+            f"DELETE FROM {table} WHERE track_id NOT IN (SELECT id FROM tracks)"
+        )
+        counts[table] = max(0, cursor.rowcount)
+    return counts
+
+
 def meta(conn: sqlite3.Connection, key: str, default: str = "") -> str:
     row = conn.execute("SELECT value FROM index_meta WHERE key = ?", (key,)).fetchone()
     return str(row["value"]) if row else default
