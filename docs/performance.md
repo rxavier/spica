@@ -16,7 +16,7 @@ host and state. This file records the methodology and the measured results.
   context (3 x 256) and 100 / 8192 candidate embeddings. Published checkpoints:
   ranker `b31e0048`, tagger `df324b5f`.
 
-## Results (AMD Ryzen 5 PRO 2400G, Linux, Go 1.27 / Python 3.14)
+## Results (AMD Ryzen 5 PRO 2400G, Linux amd64, Go 1.27 / Python 3.14)
 
 | workload | Python 0.27.1 | Go port | gate |
 |---|---|---|---|
@@ -27,13 +27,13 @@ host and state. This file records the methodology and the measured results.
 | Ranker score, 100 candidates | 5.63 ms | **4.90 ms** | pass |
 | Ranker score, 8192 candidates | 296.97 ms | **259.43 ms** | pass |
 
-### Live container measurements (dev Go vs prod Python, both MP3 192k)
+### Live container measurements (Python baseline vs Go port, both MP3 192k)
 
-Measured on the dev and production containers with one listener each on the same
-station (`alt`, MP3 192k), 30-second windows, using cgroup `cpu.stat` and
-`memory.stat` (`anon`):
+Measured on two equivalent container stacks — the Python 0.27.1 baseline and the Go
+port — against the same library and station configuration (MP3 192k), one listener
+each, over 30-second windows, using cgroup `cpu.stat` and `memory.stat` (`anon`):
 
-| container | Prod Python | Dev Go |
+| container | Python baseline | Go port |
 |---|---:|---:|
 | picker | 1.87% avg CPU, 0.56 CPU-s, 103.0 MiB | 0.54%, 0.16 CPU-s, 106.1 MiB peak (75.9 MiB once idle) |
 | worker | 0.16%, 0.05 CPU-s, 35.3 MiB | 0.02%, 0.01 CPU-s, 15.5 MiB |

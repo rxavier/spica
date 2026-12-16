@@ -60,7 +60,7 @@ Out of scope (stays external and untouched):
    pure Go for static cross-compilation.
 4. **Templates:** plain `html/template` rewrite of the 17 Jinja templates. No new
    templating dependency. Static assets embedded with `go:embed` (or served from disk
-   in dev, matching current `spica/static`).
+   during development, matching the original static tree).
 5. **Compatibility bar:** Go must operate on existing `state/` and `config/`
    directories in both directions where practical (at minimum read existing state and
    roll back to 0.27.0 on the same state without data loss). Routes, JSON shapes,
@@ -516,7 +516,7 @@ archived) without dangling build references.
 
 ## Implementation notes (cutover)
 
-- Go tree is live; Python packages, Python tests and the old dev scripts were removed.
+- The Go tree replaced the Python implementation; Python packages, Python tests and the old Python utility scripts were removed.
   Development tools were ported to subcommands: `spica audit`, `spica simulate`,
   `spica-worker reflatten`, `spica-worker compare-extractor`; `tools/bench.py` is the
   stdlib-only benchmark harness.
