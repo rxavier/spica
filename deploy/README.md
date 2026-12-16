@@ -109,9 +109,9 @@ the worker image can still fetch the published binary at runtime.
 The MIT ranker weights (~7 MB) and the Spotify-style tagger weights (~1.3 MB,
 research licence) are fetched into `state/models/` on first use. The released ranker
 uses the 377 low-level descriptors, the 133 vector means and the year; the old
-high-level classifier models are not fetched or run. The tagger supplies the station's
-instrumental filter and the energy, valence, acousticness and danceability transition
-axes; BPM comes directly from Essentia. Set
+high-level classifier models are not fetched or run. The tagger supplies the tag table
+ranges used to curate a station line-up and the energy, valence, acousticness and
+danceability transition axes; BPM comes directly from Essentia. Set
 `SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
 See [`docs/models.md`](../docs/models.md) and
 [`docs/extractor.md`](../docs/extractor.md) for the analysis pipeline, model
@@ -218,12 +218,12 @@ it; the caches refill through the jobs above.
 
 ## Building the image yourself
 
-`compose.yaml` runs `ghcr.io/rxavier/spica:0.28.1` for the picker and init, and
-`ghcr.io/rxavier/spica:0.28.1-worker` for the worker. To build from source instead,
+`compose.yaml` runs `ghcr.io/rxavier/spica:0.29.0` for the picker and init, and
+`ghcr.io/rxavier/spica:0.29.0-worker` for the worker. To build from source instead,
 replace the `image:` lines in `init`, `picker` and `worker` with:
 
 ```yaml
-    build: https://github.com/rxavier/spica.git#v0.28.1
+    build: https://github.com/rxavier/spica.git#v0.29.0
 ```
 
 and give the worker a `build.target: worker`. With a local clone, use the two `dev`
@@ -304,19 +304,19 @@ process.
 
 Genres live in `track_genres` (canonical, with source) and `track_raw_genres` (as the
 library spells it). The console merges and renames labels; a removed label is a veto a
-rebuild will not put back. Genres are the station rule; file tags, MusicBrainz artist
-genres and release-group genres fill the gaps, then the artist's own labels are copied
-onto the last untagged tracks. File-tag inheritance runs at rebuild time (album and
+rebuild will not put back. Genres are a library facet for filtering the station line-up
+table; file tags, MusicBrainz artist genres and release-group genres fill the gaps, then
+the artist's own labels are copied onto the last untagged tracks. File-tag inheritance runs at rebuild time (album and
 artist majority); the genre job copies the artist's existing provider labels. Both use
 the same frequency-and-share rule. What none of those can answer stays unknown.
 
 The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
 index, which is a disposable projection. Every track keeps two names: `artist`, the
 credit on the recording, and `album_artist`, the identity everything groups by — the
-station rules, the guards, counts and genres.
+line-up, the guards, counts and genres.
 
 Popularity comes from ListenBrainz and is kept in the index. The ranker does not read it
-as a model input; stations use it as a relative band (see
+as a model input; the station table uses it as a filter when curating a line-up (see
 [`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md)).
 
 ## State and backups

@@ -24,8 +24,8 @@ The worker analyses each track once and stores what the picker needs:
 3. **Spotify-style tags.** The small tagger predicts nine attributes from the same
    low-level features: valence, energy, danceability, instrumentalness,
    acousticness, speechiness, liveness, tempo and loudness. `liveness` and `tempo`
-   are weak and unused; the rest drive the station's instrumental filter and
-   transition smoothness.
+   are weak and unused; the rest drive the station table's tag filters and the
+   transition smoothness penalty.
 4. **The embedding.** The ranker's track encoder turns `377 + 133 + year` into one
    256-d vector, stored beside the features. The 71 AcousticBrainz high-level
    classifier probabilities are not used.
@@ -119,10 +119,12 @@ inference.
   danceability loses .002 and tempo .007. `tempo` and `liveness` are documented
   as weak and should not be used.
 - **In Spica:** the worker runs the tagger alongside analysis and stores the
-  nine outputs. The picker uses instrumentalness for the optional instrumental
-  filter and energy, valence, acousticness and danceability for the transition
-  penalty; BPM comes directly from Essentia, not from this model's `tempo`
-  target. The weights are fetched into `state/models/tagger`.
+  nine outputs. The station line-up table exposes the seven reliable tags as
+  columns and filters (including instrumentalness, which can be filtered and
+  bulk-excluded) and the picker uses energy, valence, acousticness and
+  danceability for the transition penalty; BPM comes directly from Essentia,
+  not from this model's `tempo` target. The weights are fetched into
+  `state/models/tagger`.
 - **Licence:** the model card grants no licence over the underlying
   Spotify-derived targets; it is published for research use, not as an MIT
   artifact.

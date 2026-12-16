@@ -361,9 +361,6 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		scoreRatio = round3(s / float64(len(ratios)))
 	}
 	penaltyLabels := picker.Enabled(station)
-	if station.ExcludeInstrumental {
-		penaltyLabels = append(penaltyLabels, "instrumental")
-	}
 	if station.PenalizeTransitionVal() {
 		penaltyLabels = append(penaltyLabels, "transition")
 	}
@@ -474,7 +471,6 @@ func Main(args []string) int {
 	penalizeGenre := fs.Bool("penalize-genre", false, "")
 	penalizeYear := fs.Bool("penalize-year", false, "")
 	penalizeArtist := fs.Bool("penalize-artist", false, "")
-	excludeInstrumental := fs.Bool("exclude-instrumental", false, "")
 	penalizeTransition := fs.Bool("penalize-transition", false, "")
 	yearEscape := fs.Bool("year-escape", false, "")
 	noChain := fs.Bool("no-chain", false, "")
@@ -522,9 +518,6 @@ func Main(args []string) int {
 	}
 	if *penalizeArtist {
 		st.PenalizeArtistVal = true
-	}
-	if *excludeInstrumental {
-		st.ExcludeInstrumental = true
 	}
 	if *penalizeTransition {
 		st.PenalizeTransition = true

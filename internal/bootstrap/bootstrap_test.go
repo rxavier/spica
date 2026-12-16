@@ -73,18 +73,14 @@ func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
     {
       "id": "main",
       "name": "Everything",
-      "include_genres": [],
-      "exclude_genres": [],
-      "include_artists": [],
-      "exclude_artists": [],
+      "include_tracks": [],
+      "exclude_tracks": [],
       "pick_mode": "topk",
       "pick_k": 16,
       "pick_temperature": 0.5,
       "always_pick": true,
       "penalize_year": true,
-      "penalize_artist": true,
-      "year_from": null,
-      "year_to": null
+      "penalize_artist": true
     }
   ]
 }

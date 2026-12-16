@@ -68,11 +68,12 @@ proxy notes and operations live in [`deploy/README.md`](deploy/README.md).
 
 ## Stations
 
-A station is a set of tracks and rules that shape how transitions work around the
-ranker's predictions. Admins choose which genres, artists, years, durations and
-popularity band define the tracks, and tune sampling, repeat and transition penalties,
-the instrumental filter and whether the station keeps programming off air. The full
-rules, guards, penalties and sampling behaviour are in
+A station's line-up is an explicit set of tracks. The console's track table is the
+source of truth: filter the library by artist, album, track, genre, year, length,
+popularity or tag ranges, include or exclude rows — or everything in the filtered
+view — and save. Empty includes mean the whole library; excludes always win. Sampling,
+repeat penalties and the transition penalty are tuned alongside. The full line-up,
+guard, penalty and sampling reference is in
 [Picker guards, penalties and raw model rankings](docs/picker-guards-and-penalties.md);
 station identity and stream controls are in [Streams and station identity](docs/streams.md).
 

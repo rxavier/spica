@@ -8,7 +8,6 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/store"
@@ -137,77 +136,4 @@ func TestProfilesGuards(t *testing.T) {
 			t.Fatal("another source is not a popularity source")
 		}
 	})
-}
-
-func TestFilterRowsBandAndGuards(t *testing.T) {
-	ranked, rankedRows := seed("Ranked", []int{0, 100, 200, 300, 400}, "listenbrainz")
-	guarded, guardedRows := seed("Guarded", []int{0, 0, 0, 5, 9}, "listenbrainz")
-	conn := newPopularityDB(t, append(ranked, guarded...), append(rankedRows, guardedRows...))
-	all := append(append([]model.Track{}, ranked...), guarded...)
-	rows := make([]*model.Track, len(all))
-	for i := range all {
-		rows[i] = &all[i]
-	}
-	station := &config.Station{ID: "x", Name: "X", MinPopularity: intPtr(50), MaxPopularity: intPtr(100)}
-	kept := FilterRows(conn, rows, station)
-	ids := map[string]bool{}
-	for _, row := range kept {
-		ids[row.ID] = true
-	}
-	want := map[string]bool{
-		"Ranked2": true, "Ranked3": true, "Ranked4": true,
-		"Guarded0": true, "Guarded1": true, "Guarded2": true,
-		"Guarded3": true, "Guarded4": true,
-	}
-	if !reflect.DeepEqual(ids, want) {
-		t.Fatalf("kept = %v", ids)
-	}
-	// A band that matches nothing is ignored entirely (when no guarded artist
-	// passes through and keeps the result non-empty).
-	only, onlyRows := seed("Only", []int{0, 100, 200, 300, 400}, "listenbrainz")
-	conn = newPopularityDB(t, only, onlyRows)
-	onlyRowsP := make([]*model.Track, len(only))
-	for i := range only {
-		onlyRowsP[i] = &only[i]
-	}
-	emptyBand := &config.Station{ID: "x", Name: "X", MinPopularity: intPtr(90), MaxPopularity: intPtr(90)}
-	if got := FilterRows(conn, onlyRowsP, emptyBand); len(got) != len(onlyRowsP) {
-		t.Fatalf("empty band kept %d of %d", len(got), len(onlyRowsP))
-	}
-	// Too few figures station ignores the band too.
-	tooFewTracks, tooFewRows := seed("Few", []int{0, 10, 20, 30}, "listenbrainz")
-	conn = newPopularityDB(t, tooFewTracks, tooFewRows)
-	few := make([]*model.Track, len(tooFewTracks))
-	for i := range tooFewTracks {
-		few[i] = &tooFewTracks[i]
-	}
-	high := &config.Station{ID: "x", Name: "X", MinPopularity: intPtr(90)}
-	if got := FilterRows(conn, few, high); len(got) != len(few) {
-		t.Fatalf("too few kept %d", len(got))
-	}
-}
-
-func TestBand(t *testing.T) {
-	cases := []struct {
-		min, max *int
-		want     *Limits
-	}{
-		{nil, nil, nil},
-		{intPtr(0), intPtr(100), nil},
-		{intPtr(0), nil, nil},
-		{nil, intPtr(100), nil},
-		{intPtr(1), nil, &Limits{1, 100}},
-		{nil, intPtr(99), &Limits{0, 99}},
-		{intPtr(10), intPtr(90), &Limits{10, 90}},
-	}
-	for _, tc := range cases {
-		got := Band(&config.Station{ID: "x", Name: "X", MinPopularity: tc.min, MaxPopularity: tc.max})
-		if !reflect.DeepEqual(got, tc.want) {
-			t.Errorf("Band(%v,%v) = %#v, want %#v", tc.min, tc.max, got, tc.want)
-		}
-	}
-	// No band or no rows returns rows unchanged.
-	if got := FilterRows(nil, nil, &config.Station{ID: "x", Name: "X"}); got != nil {
-		t.Fatalf("nil rows = %v", got)
-	}
 }

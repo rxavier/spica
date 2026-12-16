@@ -146,33 +146,24 @@ const (
 
 // Station is one row of stations.json.
 type Station struct {
-	ID                  string   `json:"id"`
-	Name                string   `json:"name"`
-	Tagline             string   `json:"tagline,omitempty"`
-	Tags                []string `json:"tags,omitempty"`
-	Language            string   `json:"language,omitempty"`
-	Country             string   `json:"country,omitempty"`
-	Logo                string   `json:"logo,omitempty"`
-	Genres              []string `json:"include_genres,omitempty"`
-	Artists             []string `json:"include_artists,omitempty"`
-	ExcludeGenres       []string `json:"exclude_genres,omitempty"`
-	ExcludeArtists      []string `json:"exclude_artists,omitempty"`
-	YearFrom            *int     `json:"year_from,omitempty"`
-	YearTo              *int     `json:"year_to,omitempty"`
-	MinDuration         *int     `json:"min_duration,omitempty"`
-	MaxDuration         *int     `json:"max_duration,omitempty"`
-	MinPopularity       *int     `json:"min_popularity,omitempty"`
-	MaxPopularity       *int     `json:"max_popularity,omitempty"`
-	Streams             []string `json:"streams,omitempty"`
-	PickMode            string   `json:"pick_mode,omitempty"`
-	PickK               int      `json:"pick_k,omitempty"`
-	PickTemperature     float64  `json:"pick_temperature,omitempty"`
-	AlwaysPick          *bool    `json:"always_pick,omitempty"`
-	PenalizeGenre       *bool    `json:"penalize_genre,omitempty"`
-	PenalizeYear        *bool    `json:"penalize_year,omitempty"`
-	PenalizeArtist      *bool    `json:"penalize_artist,omitempty"`
-	ExcludeInstrumental bool     `json:"exclude_instrumental,omitempty"`
-	PenalizeTransition  bool     `json:"penalize_transition,omitempty"`
+	ID                 string   `json:"id"`
+	Name               string   `json:"name"`
+	Tagline            string   `json:"tagline,omitempty"`
+	Tags               []string `json:"tags,omitempty"`
+	Language           string   `json:"language,omitempty"`
+	Country            string   `json:"country,omitempty"`
+	Logo               string   `json:"logo,omitempty"`
+	IncludeTracks      []string `json:"include_tracks,omitempty"`
+	ExcludeTracks      []string `json:"exclude_tracks,omitempty"`
+	Streams            []string `json:"streams,omitempty"`
+	PickMode           string   `json:"pick_mode,omitempty"`
+	PickK              int      `json:"pick_k,omitempty"`
+	PickTemperature    float64  `json:"pick_temperature,omitempty"`
+	AlwaysPick         *bool    `json:"always_pick,omitempty"`
+	PenalizeGenre      *bool    `json:"penalize_genre,omitempty"`
+	PenalizeYear       *bool    `json:"penalize_year,omitempty"`
+	PenalizeArtist     *bool    `json:"penalize_artist,omitempty"`
+	PenalizeTransition bool     `json:"penalize_transition,omitempty"`
 
 	// resolved defaults
 	StreamSet         []string `json:"-"`
@@ -192,25 +183,41 @@ func (s *Station) Validate() error {
 	if s.PickTemperature < 0.05 || s.PickTemperature > 5.0 {
 		return fmt.Errorf("pick_temperature must be 0.05..5, got %g", s.PickTemperature)
 	}
-	if s.MinDuration != nil && *s.MinDuration < 0 {
-		return fmt.Errorf("min_duration must be >= 0, got %d", *s.MinDuration)
-	}
-	if s.MaxDuration != nil && *s.MaxDuration < 0 {
-		return fmt.Errorf("max_duration must be >= 0, got %d", *s.MaxDuration)
-	}
-	if s.MinDuration != nil && s.MaxDuration != nil && *s.MinDuration > *s.MaxDuration {
-		return fmt.Errorf("min_duration %d > max_duration %d", *s.MinDuration, *s.MaxDuration)
-	}
-	if s.MinPopularity != nil && (*s.MinPopularity < 0 || *s.MinPopularity > 100) {
-		return fmt.Errorf("min_popularity must be 0..100, got %d", *s.MinPopularity)
-	}
-	if s.MaxPopularity != nil && (*s.MaxPopularity < 0 || *s.MaxPopularity > 100) {
-		return fmt.Errorf("max_popularity must be 0..100, got %d", *s.MaxPopularity)
-	}
-	if s.MinPopularity != nil && s.MaxPopularity != nil && *s.MinPopularity > *s.MaxPopularity {
-		return fmt.Errorf("min_popularity %d > max_popularity %d", *s.MinPopularity, *s.MaxPopularity)
-	}
 	return nil
+}
+
+func cleanTrackIDs(vals []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(vals))
+	for _, v := range vals {
+		id := strings.TrimSpace(v)
+		if id != "" && !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	return out
+}
+
+// NormalizeLineup trims and deduplicates the track lists, and makes excludes win
+// over includes so a track is never in both.
+func NormalizeLineup(include, exclude []string) ([]string, []string) {
+	exclude = cleanTrackIDs(exclude)
+	blocked := map[string]bool{}
+	for _, id := range exclude {
+		blocked[id] = true
+	}
+	cleanInclude := cleanTrackIDs(include)
+	if len(blocked) > 0 {
+		kept := cleanInclude[:0]
+		for _, id := range cleanInclude {
+			if !blocked[id] {
+				kept = append(kept, id)
+			}
+		}
+		cleanInclude = kept
+	}
+	return cleanInclude, exclude
 }
 
 // PenalizeTransitionVal reports the resolved transition-penalty toggle.
@@ -449,28 +456,19 @@ func LoadStations(path string) ([]*Station, error) {
 	out := make([]*Station, 0, len(doc.Stations))
 	for _, item := range doc.Stations {
 		st := &Station{
-			ID:                  asString(item["id"]),
-			Name:                asString(item["name"]),
-			Tagline:             strings.TrimSpace(asString(item["tagline"])),
-			Tags:                ParseTags(item["tags"]),
-			Language:            strings.TrimSpace(asString(item["language"])),
-			Country:             strings.ToUpper(strings.TrimSpace(asString(item["country"]))),
-			Logo:                strings.TrimSpace(asString(item["logo"])),
-			Genres:              asStringSlice(item["include_genres"]),
-			Artists:             asStringSlice(item["include_artists"]),
-			ExcludeGenres:       asStringSlice(item["exclude_genres"]),
-			ExcludeArtists:      asStringSlice(item["exclude_artists"]),
-			YearFrom:            asIntPtr(item["year_from"]),
-			YearTo:              asIntPtr(item["year_to"]),
-			MinDuration:         asIntPtr(item["min_duration"]),
-			MaxDuration:         asIntPtr(item["max_duration"]),
-			MinPopularity:       asIntPtr(item["min_popularity"]),
-			MaxPopularity:       asIntPtr(item["max_popularity"]),
-			Streams:             ParseCodecs(item["streams"]),
-			PickMode:            strings.ToLower(asString(item["pick_mode"])),
-			ExcludeInstrumental: boolField(item, "exclude_instrumental", false),
-			PenalizeTransition:  boolField(item, "penalize_transition", false),
+			ID:                 asString(item["id"]),
+			Name:               asString(item["name"]),
+			Tagline:            strings.TrimSpace(asString(item["tagline"])),
+			Tags:               ParseTags(item["tags"]),
+			Language:           strings.TrimSpace(asString(item["language"])),
+			Country:            strings.ToUpper(strings.TrimSpace(asString(item["country"]))),
+			Logo:               strings.TrimSpace(asString(item["logo"])),
+			Streams:            ParseCodecs(item["streams"]),
+			PickMode:           strings.ToLower(asString(item["pick_mode"])),
+			PenalizeTransition: boolField(item, "penalize_transition", false),
 		}
+		st.IncludeTracks, st.ExcludeTracks = NormalizeLineup(
+			asStringSlice(item["include_tracks"]), asStringSlice(item["exclude_tracks"]))
 		if st.PickMode == "" {
 			st.PickMode = "topk"
 		}

@@ -37,10 +37,10 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 			"id": "a", "name": "A",
 			"always_pick": nil, "penalize_year": nil,
 			"pick_k": "7", "pick_temperature": "1.25",
-			"max_duration": 0, "min_duration": nil,
-			"streams":   []any{map[string]any{"codec": "opus"}, "mp3", "bogus"},
-			"tags":      []any{" Indie ", nil, "indie", "Post-Punk"},
-			"year_from": "1990", "year_to": nil,
+			"streams":        []any{map[string]any{"codec": "opus"}, "mp3", "bogus"},
+			"tags":           []any{" Indie ", nil, "indie", "Post-Punk"},
+			"include_tracks": []any{" t1 ", "", "t1", "t2", "t3"},
+			"exclude_tracks": []any{"t2", "t2"},
 		},
 	}}
 	data, _ := json.Marshal(raw)
@@ -64,11 +64,11 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	if len(st.Tags) != 2 || st.Tags[0] != "Indie" || st.Tags[1] != "Post-Punk" {
 		t.Fatalf("tags: %v", st.Tags)
 	}
-	if st.YearFrom == nil || *st.YearFrom != 1990 || st.YearTo != nil {
-		t.Fatalf("year coercion: %v %v", st.YearFrom, st.YearTo)
+	if len(st.IncludeTracks) != 2 || st.IncludeTracks[0] != "t1" || st.IncludeTracks[1] != "t3" {
+		t.Fatalf("include_tracks normalize: %v", st.IncludeTracks)
 	}
-	if st.MaxDuration == nil || *st.MaxDuration != 0 {
-		t.Fatal("zero duration bound should stay zero (treated as unset by rules)")
+	if len(st.ExcludeTracks) != 1 || st.ExcludeTracks[0] != "t2" {
+		t.Fatalf("exclude_tracks normalize: %v", st.ExcludeTracks)
 	}
 	if got := (&Station{ID: "x"}).Mount(); got != "/x.mp3" {
 		t.Fatalf("empty stream set Mount()=%q", got)

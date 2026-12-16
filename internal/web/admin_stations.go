@@ -3,28 +3,22 @@ package web
 import (
 	"bytes"
 	"crypto/sha256"
-	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"io"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 
-	"golang.org/x/text/cases"
-
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
 )
-
-const stationArtistsPerPage = 30
 
 const maxLogoBytes = 2 * 1024 * 1024
 
@@ -35,92 +29,6 @@ func parseAnyForm(r *http.Request) {
 		return
 	}
 	_ = r.ParseForm()
-}
-
-// stationArtistPage builds one page of the artists a station's saved rules can
-// play.
-func stationArtistPage(conn *sql.DB, station *config.Station, q string, page int) map[string]any {
-	q = truncRunes(strings.TrimSpace(q), 80)
-	rows := rules.RowsForStation(conn, station)
-	counts := map[string]int{}
-	for _, row := range rows {
-		artist := row.AlbumArtist
-		if artist == "" {
-			artist = row.Artist
-		}
-		if artist == "" {
-			artist = "?"
-		}
-		counts[artist]++
-	}
-	if q != "" {
-		folded := navidrome.NameKey(q)
-		filtered := map[string]int{}
-		for name, n := range counts {
-			if strings.Contains(navidrome.NameKey(name), folded) {
-				filtered[name] = n
-			}
-		}
-		counts = filtered
-	}
-	type item struct {
-		name string
-		n    int
-	}
-	ordered := make([]item, 0, len(counts))
-	for name, n := range counts {
-		ordered = append(ordered, item{name: name, n: n})
-	}
-	fold := cases.Fold()
-	sort.SliceStable(ordered, func(i, j int) bool {
-		if ordered[i].n != ordered[j].n {
-			return ordered[i].n > ordered[j].n
-		}
-		return fold.String(ordered[i].name) < fold.String(ordered[j].name)
-	})
-	total := len(ordered)
-	pages := (total + stationArtistsPerPage - 1) / stationArtistsPerPage
-	if pages < 1 {
-		pages = 1
-	}
-	if page < 1 {
-		page = 1
-	}
-	if page > pages {
-		page = pages
-	}
-	start := (page - 1) * stationArtistsPerPage
-	end := start + stationArtistsPerPage
-	if end > total {
-		end = total
-	}
-	items := make([]map[string]any, 0, end-start)
-	for _, entry := range ordered[start:end] {
-		items = append(items, map[string]any{"name": entry.name, "tracks": entry.n})
-	}
-	return map[string]any{
-		"station_id": station.ID,
-		"items":      items,
-		"page":       page,
-		"pages":      pages,
-		"q":          q,
-		"total":      total,
-	}
-}
-
-func handleAdminStationArtists(w http.ResponseWriter, r *http.Request) {
-	station, ok := StationOr404(w, r.PathValue("station_id"))
-	if !ok {
-		return
-	}
-	conn, err := state.Conn()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	q := queryFirst(r, "q")
-	page := queryInt(r, "page", 1)
-	renderFragment(w, r, "_station_artists.html", stationArtistPage(conn, station, q, page))
 }
 
 func handleAdminStations(w http.ResponseWriter, r *http.Request) {
@@ -185,54 +93,24 @@ func pruneLogos(raw []map[string]any) {
 }
 
 func stationFormContext(item map[string]any, st *config.Station) map[string]any {
-	copied := make(map[string]any, len(item)+1)
+	copied := make(map[string]any, len(item)+2)
 	for k, v := range item {
 		copied[k] = v
 	}
 	copied["tags"] = config.ParseTags(item["tags"])
+	sets := lineupFromItem(item)
+	itemWith := itemWithLineup(copied, sets)
 	conn, _ := state.Conn()
-
-	labelRows, _ := store.LabelCountsByTracks(conn)
-	allLabels := make([]map[string]any, 0, len(labelRows))
-	for _, row := range labelRows {
-		allLabels = append(allLabels, map[string]any{"label": row.Label, "n": row.Count})
-	}
-	artistRows, _ := store.RecordArtistCounts(conn)
-	artists := make([]string, 0, len(artistRows))
-	have := map[string]bool{}
-	for _, row := range artistRows {
-		artists = append(artists, row.Artist)
-		have[row.Artist] = true
-	}
-	chosen := map[string]bool{}
-	for _, name := range anyStringSlice(copied["include_artists"]) {
-		chosen[name] = true
-	}
-	for _, name := range anyStringSlice(copied["exclude_artists"]) {
-		chosen[name] = true
-	}
-	extra := make([]string, 0)
-	for name := range chosen {
-		if !have[name] {
-			extra = append(extra, name)
-		}
-	}
-	fold := cases.Fold()
-	sort.SliceStable(extra, func(i, j int) bool {
-		return fold.String(extra[i]) < fold.String(extra[j])
-	})
-	artists = append(artists, extra...)
-
+	view := buildLibrary(conn, st.ID, itemWith, url.Values{}, sets)
 	return map[string]any{
-		"item":                 copied,
-		"station":              stationToMap(st),
-		"preview":              poolPreview(st),
-		"all_labels":           allLabels,
-		"all_artists":          artists,
-		"station_artists_page": stationArtistPage(conn, st, "", 1),
-		"codecs":               config.Codecs,
-		"labels":               config.CodecLabel,
-		"extensions":           config.CodecExt,
+		"item":       itemWith,
+		"station":    stationToMap(st),
+		"preview":    poolPreview(st),
+		"lineup":     lineupSummaryFor(sets),
+		"library":    view,
+		"codecs":     config.Codecs,
+		"labels":     config.CodecLabel,
+		"extensions": config.CodecExt,
 	}
 }
 
@@ -273,31 +151,20 @@ func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
 }
 
 type stationFormData struct {
-	name                string
-	tagline             string
-	tags                string
-	language            string
-	country             string
-	genres              []string
-	excludeGenres       []string
-	includeArtists      []string
-	excludeArtists      []string
-	pickMode            string
-	pickK               string
-	pickTemperature     string
-	alwaysPick          string
-	penalizeGenre       string
-	penalizeYear        string
-	penalizeArtist      string
-	excludeInstrumental string
-	penalizeTransition  string
-	yearFrom            string
-	yearTo              string
-	minDuration         string
-	maxDuration         string
-	minPopularity       string
-	maxPopularity       string
-	streamCodec         []string
+	name               string
+	tagline            string
+	tags               string
+	language           string
+	country            string
+	pickMode           string
+	pickK              string
+	pickTemperature    string
+	alwaysPick         string
+	penalizeGenre      string
+	penalizeYear       string
+	penalizeArtist     string
+	penalizeTransition string
+	streamCodec        []string
 }
 
 func sliceEqual(a, b []string) bool {
@@ -349,64 +216,21 @@ func flagValue(value string) bool {
 	return true
 }
 
-func durationsForm(minimum, maximum string) (*int, *int) {
-	low, high := intOrNone(minimum), intOrNone(maximum)
-	if low != nil && *low < 0 {
-		low = nil
-	}
-	if high != nil && *high < 0 {
-		high = nil
-	}
-	if low != nil && high != nil && *low > *high {
-		v := *low
-		*low = *high
-		*high = v
-	}
-	return low, high
-}
-
-func percentileBand(minimum, maximum string) (*int, *int) {
-	low, high := intOrNone(minimum), intOrNone(maximum)
-	clamp := func(v *int) *int {
-		if v == nil {
-			return nil
-		}
-		n := *v
-		if n < 0 {
-			n = 0
-		}
-		if n > 100 {
-			n = 100
-		}
-		return &n
-	}
-	low, high = clamp(low), clamp(high)
-	if low != nil && high != nil && *low > *high {
-		v := *low
-		*low = *high
-		*high = v
-	}
-	return low, high
-}
-
-func intValueOrNil(v *int) any {
-	if v == nil {
-		return nil
-	}
-	return *v
-}
-
-func applyStationForm(item map[string]any, stationID string, f stationFormData) bool {
+func applyStationForm(item map[string]any, stationID string, f stationFormData, sets lineupSets) bool {
 	wantedStreams := config.ParseCodecs(f.streamCodec)
 	beforeStreams := config.ParseCodecs(item["streams"])
 	beforeName := pyStr(item["name"])
 	beforeTagline := pyStr(item["tagline"])
 	beforeTags := config.ParseTags(item["tags"])
 
-	durationMin, durationMax := durationsForm(f.minDuration, f.maxDuration)
-	popMin, popMax := percentileBand(f.minPopularity, f.maxPopularity)
-	delete(item, "description")
-	delete(item, "popularity")
+	for _, key := range []string{
+		"description", "popularity", "include_genres", "exclude_genres",
+		"include_artists", "exclude_artists", "include_albums", "exclude_albums",
+		"year_from", "year_to", "min_duration", "max_duration",
+		"min_popularity", "max_popularity", "exclude_instrumental",
+	} {
+		delete(item, key)
+	}
 
 	cleanName := strings.TrimSpace(f.name)
 	if cleanName == "" {
@@ -415,29 +239,14 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData) 
 	cleanTagline := strings.TrimSpace(f.tagline)
 	cleanTags := config.ParseTags(f.tags)
 
-	includeArtists := []string{}
-	for _, a := range f.includeArtists {
-		if a = strings.TrimSpace(a); a != "" {
-			includeArtists = append(includeArtists, a)
-		}
-	}
-	excludeArtists := []string{}
-	for _, a := range f.excludeArtists {
-		if a = strings.TrimSpace(a); a != "" {
-			excludeArtists = append(excludeArtists, a)
-		}
-	}
-
 	item["streams"] = wantedStreams
 	item["name"] = cleanName
 	item["tagline"] = cleanTagline
 	item["tags"] = cleanTags
 	item["language"] = strings.TrimSpace(f.language)
 	item["country"] = strings.ToUpper(strings.TrimSpace(f.country))
-	item["include_genres"] = KnownLabels(f.genres)
-	item["exclude_genres"] = KnownLabels(f.excludeGenres)
-	item["include_artists"] = includeArtists
-	item["exclude_artists"] = excludeArtists
+	item["include_tracks"] = append([]string{}, sets.Include...)
+	item["exclude_tracks"] = append([]string{}, sets.Exclude...)
 	item["pick_mode"] = pickMode(f.pickMode)
 	item["pick_k"] = pickK(f.pickK)
 	item["pick_temperature"] = pickTemperature(f.pickTemperature)
@@ -445,14 +254,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData) 
 	item["penalize_genre"] = flagValue(f.penalizeGenre)
 	item["penalize_year"] = flagValue(f.penalizeYear)
 	item["penalize_artist"] = flagValue(f.penalizeArtist)
-	item["exclude_instrumental"] = flagValue(f.excludeInstrumental)
 	item["penalize_transition"] = flagValue(f.penalizeTransition)
-	item["year_from"] = intValueOrNil(intOrNone(f.yearFrom))
-	item["year_to"] = intValueOrNil(intOrNone(f.yearTo))
-	item["min_duration"] = intValueOrNil(durationMin)
-	item["max_duration"] = intValueOrNil(durationMax)
-	item["min_popularity"] = intValueOrNil(popMin)
-	item["max_popularity"] = intValueOrNil(popMax)
 
 	afterTags := config.ParseTags(cleanTags)
 	return !sliceEqual(beforeStreams, wantedStreams) ||
@@ -497,34 +299,61 @@ func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]
 func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	parseAnyForm(r)
 	originalID := r.PathValue("station_id")
-	form := stationFormData{
-		name:                postValue(r, "name"),
-		tagline:             postValue(r, "tagline"),
-		tags:                postValue(r, "tags"),
-		language:            postValue(r, "language"),
-		country:             postValue(r, "country"),
-		genres:              postValues(r, "genres"),
-		excludeGenres:       postValues(r, "exclude_genres"),
-		includeArtists:      postValues(r, "include_artists"),
-		excludeArtists:      postValues(r, "exclude_artists"),
-		pickMode:            postValue(r, "pick_mode"),
-		pickK:               postValue(r, "pick_k"),
-		pickTemperature:     postValue(r, "pick_temperature"),
-		alwaysPick:          postValue(r, "always_pick"),
-		penalizeGenre:       postValue(r, "penalize_genre"),
-		penalizeYear:        postValue(r, "penalize_year"),
-		penalizeArtist:      postValue(r, "penalize_artist"),
-		excludeInstrumental: postValue(r, "exclude_instrumental"),
-		penalizeTransition:  postValue(r, "penalize_transition"),
-		yearFrom:            postValue(r, "year_from"),
-		yearTo:              postValue(r, "year_to"),
-		minDuration:         postValue(r, "min_duration"),
-		maxDuration:         postValue(r, "max_duration"),
-		minPopularity:       postValue(r, "min_popularity"),
-		maxPopularity:       postValue(r, "max_popularity"),
-		streamCodec:         postValues(r, "stream_codec"),
+	rawBefore := rawStations()
+	var baseItem map[string]any
+	for _, item := range rawBefore {
+		if pyStr(item["id"]) == originalID {
+			baseItem = item
+			break
+		}
 	}
-	raw, stationID, note, errMsg := renameStation(rawStations(), originalID, postValue(r, "new_id"))
+	if baseItem == nil {
+		fastAPIError(w, http.StatusNotFound, "no such station")
+		return
+	}
+	sets := lineupFromRequest(r, baseItem)
+	form := stationFormData{
+		name:               postValue(r, "name"),
+		tagline:            postValue(r, "tagline"),
+		tags:               postValue(r, "tags"),
+		language:           postValue(r, "language"),
+		country:            postValue(r, "country"),
+		pickMode:           postValue(r, "pick_mode"),
+		pickK:              postValue(r, "pick_k"),
+		pickTemperature:    postValue(r, "pick_temperature"),
+		alwaysPick:         postValue(r, "always_pick"),
+		penalizeGenre:      postValue(r, "penalize_genre"),
+		penalizeYear:       postValue(r, "penalize_year"),
+		penalizeArtist:     postValue(r, "penalize_artist"),
+		penalizeTransition: postValue(r, "penalize_transition"),
+		streamCodec:        postValues(r, "stream_codec"),
+	}
+
+	// A non-empty line-up that resolves to nothing would put a silent station on
+	// air; refuse it before a rename can move any state files.
+	if conn, err := state.Conn(); err == nil {
+		playable := 0
+		if rows, err := store.PlayableTracks(conn); err == nil {
+			for i := range rows {
+				if rules.Usable(&rows[i]) {
+					playable++
+				}
+			}
+		}
+		candidate := &config.Station{
+			ID: originalID, Name: originalID,
+			IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude,
+		}
+		if playable > 0 && len(rules.RowsForStation(conn, candidate)) == 0 {
+			renderFragment(w, r, "_saved.html", map[string]any{
+				"message":    "Nothing would play: this line-up matches no playable tracks. Nothing was saved.",
+				"station_id": originalID,
+			})
+			return
+		}
+	}
+
+	raw, stationID, note, errMsg := renameStation(rawBefore, originalID, postValue(r, "new_id"))
 	if errMsg != "" {
 		renderFragment(w, r, "_saved.html", map[string]any{
 			"message":    errMsg,
@@ -535,7 +364,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	scriptChanged := false
 	for _, item := range raw {
 		if pyStr(item["id"]) == stationID {
-			scriptChanged = applyStationForm(item, stationID, form)
+			scriptChanged = applyStationForm(item, stationID, form, sets)
 			break
 		}
 	}
@@ -581,32 +410,23 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		cleanName = stationID
 	}
 	raw = append(raw, map[string]any{
-		"id":                   stationID,
-		"name":                 cleanName,
-		"tagline":              "",
-		"tags":                 []string{},
-		"language":             "",
-		"country":              "",
-		"logo":                 "",
-		"include_genres":       []string{},
-		"exclude_genres":       []string{},
-		"include_artists":      []string{},
-		"exclude_artists":      []string{},
-		"pick_mode":            "topk",
-		"pick_k":               config.DefaultPickK,
-		"pick_temperature":     config.DefaultPickTemperature,
-		"always_pick":          true,
-		"penalize_genre":       false,
-		"penalize_year":        true,
-		"penalize_artist":      true,
-		"exclude_instrumental": false,
-		"penalize_transition":  false,
-		"year_from":            nil,
-		"year_to":              nil,
-		"min_duration":         nil,
-		"max_duration":         nil,
-		"min_popularity":       nil,
-		"max_popularity":       nil,
+		"id":                  stationID,
+		"name":                cleanName,
+		"tagline":             "",
+		"tags":                []string{},
+		"language":            "",
+		"country":             "",
+		"logo":                "",
+		"include_tracks":      []string{},
+		"exclude_tracks":      []string{},
+		"pick_mode":           "topk",
+		"pick_k":              config.DefaultPickK,
+		"pick_temperature":    config.DefaultPickTemperature,
+		"always_pick":         true,
+		"penalize_genre":      false,
+		"penalize_year":       true,
+		"penalize_artist":     true,
+		"penalize_transition": false,
 	})
 	if err := writeStations(raw); err != nil {
 		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)

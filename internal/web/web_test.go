@@ -21,11 +21,14 @@ import (
 
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/synthetic"
 )
@@ -219,7 +222,7 @@ func fakeNavidrome(t *testing.T) *httptest.Server {
 }
 
 const twoStations = `{"stations":[
- {"id":"example","name":"Example","include_genres":["Rock"]},
+ {"id":"example","name":"Example"},
  {"id":"library","name":"Everything"}
 ]}`
 
@@ -304,7 +307,7 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	}
 	for _, target := range []string{
 		"/admin/queue?station=example", "/admin/genres", "/admin/stations",
-		"/admin/stations/example", "/admin/stations/example/artists",
+		"/admin/stations/example",
 	} {
 		rec = e.do(http.MethodGet, target, "", "", cookie)
 		if rec.Code != 200 || rec.Body.Len() == 0 {
@@ -314,7 +317,8 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	formPage := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
 	for _, want := range []string{
 		"data-multiselect", `name="tagline"`, `name="tags"`, `name="language"`,
-		`name="country"`, "/example.pls", "All stations (M3U)", "station-artist-results",
+		`name="country"`, "/example.pls", "All stations (M3U)", `id="station-library"`,
+		`name="include_tracks"`, `name="artist"`, `name="album"`, `name="track"`,
 	} {
 		if !strings.Contains(formPage, want) {
 			t.Fatalf("station form missing %q", want)
@@ -403,7 +407,7 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 }
 
 func TestAdminGenresAndReload(t *testing.T) {
-	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
 	conn := e.conn(t)
 	for _, row := range []struct {
 		id, title, artist, album string
@@ -563,9 +567,8 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		"name": {"Example"}, "tagline": {"Example radio"}, "tags": {"indie, post-punk"},
 		"language": {"en"}, "country": {"gb"},
 		"always_pick": {"on"}, "penalize_artist": {"on"},
-		"exclude_instrumental": {"on"}, "penalize_transition": {"on"},
-		"min_duration": {"90"}, "max_duration": {"600"},
-		"min_popularity": {"10"}, "max_popularity": {"90"},
+		"penalize_transition": {"on"},
+		"include_tracks":      {`["t1", "t2", "t2"]`}, "exclude_tracks": {`["t2"]`},
 		"stream_codec": {"mp3", "opus"},
 	}
 	rec = e.do(http.MethodPost, "/admin/stations/example", form.Encode(),
@@ -586,13 +589,11 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		t.Fatalf("saved tags=%v", ex["tags"])
 	}
 	if ex["always_pick"] != true || ex["penalize_artist"] != true ||
-		ex["penalize_genre"] != false || ex["exclude_instrumental"] != true ||
-		ex["penalize_transition"] != true {
+		ex["penalize_genre"] != false || ex["penalize_transition"] != true {
 		t.Fatalf("saved flags=%v", ex)
 	}
-	if intOrZero(ex["min_duration"]) != 90 || intOrZero(ex["max_duration"]) != 600 ||
-		intOrZero(ex["min_popularity"]) != 10 || intOrZero(ex["max_popularity"]) != 90 {
-		t.Fatalf("saved bounds=%v", ex)
+	if fmt.Sprint(ex["include_tracks"]) != "[t1]" || fmt.Sprint(ex["exclude_tracks"]) != "[t2]" {
+		t.Fatalf("saved lineup=%v", ex)
 	}
 	if fmt.Sprint(ex["streams"]) != "[mp3 opus]" {
 		t.Fatalf("saved streams=%v", ex["streams"])
@@ -722,28 +723,113 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	}
 }
 
-func TestStationArtistList(t *testing.T) {
+func TestStationLibraryFiltersAndActions(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	conn := e.conn(t)
-	for i := 1; i <= 35; i++ {
-		seedTrack(t, conn, fmt.Sprintf("t%03d", i), fmt.Sprintf("Track %d", i),
-			fmt.Sprintf("Artist %03d", i), fmt.Sprintf("Artist %03d", i), 2000, 200)
+	seedTrack(t, conn, "t1", "AlphaSong", "Alpha", "First", 2001, 210)
+	seedTrack(t, conn, "t2", "BetaSong", "Beta", "Second", 2002, 220)
+	seedTrack(t, conn, "t3", "AlphaOther", "Alpha", "First", 2003, 230)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag'),('t2','Pop','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
 	}
 	cookie := e.login(t)
-	rec := e.do(http.MethodGet, "/admin/stations/example/artists?q=artist%20035", "", "", cookie)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Artist 035") || strings.Contains(rec.Body.String(), "Artist 034") {
-		t.Fatalf("artist search => %d %s", rec.Code, rec.Body.String())
+
+	form := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
+	if form.Code != 200 {
+		t.Fatalf("station form => %d", form.Code)
 	}
-	rec = e.do(http.MethodGet, "/admin/stations/example/artists?page=2", "", "", cookie)
-	page := rec.Body.String()
-	if rec.Code != 200 || !strings.Contains(page, "page 2 of 2") ||
-		!strings.Contains(page, "Artist 031") || strings.Contains(page, "Artist 001") {
-		t.Fatalf("artist page 2 => %d %s", rec.Code, page)
+	page := form.Body.String()
+	for _, want := range []string{
+		"AlphaSong", "BetaSong", "Include all 3", "whole library",
+		`name="include_tracks"`, `hx-post="/admin/stations/example/library`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("library page missing %q", want)
+		}
 	}
-	form := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
-	if !strings.Contains(form, `data-exclude-artist="Artist 001"`) ||
-		!strings.Contains(form, `data-exclude-artist="Artist 002"`) {
-		t.Fatal("station form artist list missing seeded artists")
+
+	// Dropdown filters narrow the table.
+	for query, pair := range map[string][2]string{
+		"artist=alpha": {"AlphaSong", "BetaSong"},
+		"album=alb-t2": {"BetaSong", "AlphaSong"},
+		"track=t3":     {"AlphaOther", "AlphaSong"},
+		"q=beta":       {"BetaSong", "AlphaSong"},
+		"genre=rock":   {"AlphaSong", "BetaSong"},
+	} {
+		want, deny := pair[0], pair[1]
+		rec := e.do(http.MethodGet, "/admin/stations/example/library?"+query, "", "", cookie)
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, want) || strings.Contains(body, deny) {
+			t.Fatalf("filter %s want %s deny %s => %d %s", query, want, deny, rec.Code, body)
+		}
+	}
+	// Empty include list means whole library; status=included still shows all.
+	// status=excluded should show nothing.
+	rec := e.do(http.MethodGet, "/admin/stations/example/library?status=excluded", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "No rows match") {
+		t.Fatalf("status excluded => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Row include edits the draft and returns the OOB hidden state.
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=include&key=t1",
+		url.Values{"include_tracks": {`[]`}, "exclude_tracks": {`[]`}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("row include => %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `hx-swap-oob="true"`) || !strings.Contains(body, "1 track included") ||
+		!strings.Contains(body, `value="&#34;t1&#34;"`) && !strings.Contains(body, `value="[&#34;t1&#34;]"`) {
+		t.Fatalf("row include body = %s", body)
+	}
+	if !strings.Contains(body, "not playing") {
+		t.Fatal("explicit line-up should mark non-included rows as not playing")
+	}
+
+	// Bulk exclude applies to every matching row, not just the visible page.
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=exclude_all&artist=alpha",
+		url.Values{"include_tracks": {`[]`}, "exclude_tracks": {`[]`}, "artist": {"alpha"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("bulk exclude => %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "2 tracks excluded") {
+		t.Fatalf("bulk exclude body=%s", rec.Body.String())
+	}
+
+	// Clear lineup removes all rules.
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=clear_all&page=1",
+		url.Values{"include_tracks": {`["t1"]`}, "exclude_tracks": {`["t2"]`}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "whole library") {
+		t.Fatalf("clear lineup => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// A line-up that resolves to nothing is refused by Save.
+	bad := url.Values{"name": {"Example"}, "include_tracks": {`["missing"]`}, "exclude_tracks": {`[]`},
+		"stream_codec": {"mp3"}}
+	rec = e.do(http.MethodPost, "/admin/stations/example", bad.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Nothing would play") {
+		t.Fatalf("invalid lineup save => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" && fmt.Sprint(st["include_tracks"]) == "[missing]" {
+			t.Fatal("invalid lineup was written")
+		}
+	}
+	good := url.Values{"name": {"Example"}, "include_tracks": {`["t1","t2"]`}, "exclude_tracks": {`["t2"]`},
+		"stream_codec": {"mp3"}}
+	rec = e.do(http.MethodPost, "/admin/stations/example", good.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") {
+		t.Fatalf("valid lineup save => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" &&
+			(fmt.Sprint(st["include_tracks"]) != "[t1]" || fmt.Sprint(st["exclude_tracks"]) != "[t2]") {
+			t.Fatalf("saved lineup=%v", st)
+		}
 	}
 }
 
@@ -1226,5 +1312,40 @@ func TestStationAndAdminFormFragments(t *testing.T) {
 	rec = e.do(http.MethodPost, "/enrich", "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"requested":0`) {
 		t.Fatalf("/enrich => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStationLibraryTagFilters(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Bright", "A", "A", 2020, 200)
+	seedTrack(t, conn, "t2", "Dark", "B", "B", 2020, 200)
+	oldTagID := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "fake", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagID })
+	storeConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeConn.Close()
+	version := features.TagVersion("fake")
+	if err := store.InsertTags(storeConn, []store.TagRow{
+		{TrackID: "t1", Version: version, Values: [9]float32{0.9, 0.8, 0.7, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+		{TrackID: "t2", Version: version, Values: [9]float32{0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/stations/example/library?valence_min=0.5", "", "", cookie)
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "Bright") || strings.Contains(body, "Dark") {
+		t.Fatalf("valence filter => %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, "0.90") || !strings.Contains(body, "2 of 2 tracks tagged") {
+		t.Fatalf("tag column/coverage missing: %s", body)
+	}
+	rec = e.do(http.MethodGet, "/admin/stations/example/library", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Dark") || !strings.Contains(rec.Body.String(), "0.10") {
+		t.Fatalf("unfiltered tags => %d %s", rec.Code, rec.Body.String())
 	}
 }

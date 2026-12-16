@@ -6,7 +6,6 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/tags"
 )
 
 // Scorer is the ranker inference surface the picker needs.
@@ -218,7 +217,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 
 	axes := Enabled(station)
 	var tagMap map[string][]float32
-	if station.ExcludeInstrumental || station.PenalizeTransitionVal() {
+	if station.PenalizeTransitionVal() {
 		tagMap = lib.Tags()
 	}
 	var bpmMap map[string]float64
@@ -229,18 +228,6 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if station.PenalizeTransitionVal() {
 		s := lib.TransitionScale(station)
 		transitionScale = &s
-	}
-	if station.ExcludeInstrumental && len(tagMap) > 0 {
-		kept := make([]*model.Track, 0, len(rows))
-		for _, row := range rows {
-			vals, ok := tagMap[row.ID]
-			if !ok || !tags.Instrumental(vals) {
-				kept = append(kept, row)
-			}
-		}
-		if len(kept) > 0 {
-			rows = kept
-		}
 	}
 
 	escapeFired := false
