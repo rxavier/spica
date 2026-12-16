@@ -115,6 +115,10 @@ def test_go_live_cues_the_current_track_without_skipping_when_already_current(
     monkeypatch.setattr(synthetic.queue, "push", lambda st, uri, line: pushed.append(uri) or True)
     monkeypatch.setattr(mixer, "wait_new_request", lambda before, uri: 2)
     monkeypatch.setattr(mixer, "pending_rids", lambda st: [])
+    stage = []
+    monkeypatch.setattr(mixer, "start_stage", lambda st: stage.append("start") or True)
+    monkeypatch.setattr(mixer, "stop_stage", lambda st: stage.append("stop") or True)
+    monkeypatch.setattr(mixer, "live_line", lambda st: "Artist - Song t1")
     skipped = []
     monkeypatch.setattr(mixer, "skip", lambda st, codec=None: skipped.append(codec) or True)
     started = []
@@ -126,9 +130,10 @@ def test_go_live_cues_the_current_track_without_skipping_when_already_current(
         "http://navidrome/rest/stream?id=t1"
     ]
     assert skipped == []
+    assert stage == ["start", "stop"]
     assert started == ["mp3"]
     assert synthetic._states[station.id].mode == "live"
-    assert station.handoff_file.read_text(encoding="utf-8") == "Artist - Song t1\n"
+    assert not station.handoff_file.exists()
 
 
 def test_go_live_skips_a_paused_track_when_the_new_request_is_waiting(
@@ -153,6 +158,9 @@ def test_go_live_skips_a_paused_track_when_the_new_request_is_waiting(
     monkeypatch.setattr(synthetic.queue, "push", lambda st, uri, line: True)
     monkeypatch.setattr(mixer, "wait_new_request", lambda before, uri: 2)
     monkeypatch.setattr(mixer, "pending_rids", lambda st: ["2"])
+    monkeypatch.setattr(mixer, "start_stage", lambda st: True)
+    monkeypatch.setattr(mixer, "stop_stage", lambda st: True)
+    monkeypatch.setattr(mixer, "live_line", lambda st: "Artist - Song t1")
     skipped = []
     monkeypatch.setattr(mixer, "skip", lambda st, codec=None: skipped.append(codec) or True)
     monkeypatch.setattr(mixer, "start", lambda st, codec=None: True)
@@ -281,6 +289,9 @@ def test_go_live_start_failure_rolls_back_and_keeps_synth_mode(monkeypatch, stat
     monkeypatch.setattr(mixer, "wait_new_request", lambda before, uri: 2)
     monkeypatch.setattr(mixer, "pending_rids", lambda st: [])
     monkeypatch.setattr(mixer, "clear_waiting", lambda st: True)
+    monkeypatch.setattr(mixer, "start_stage", lambda st: True)
+    monkeypatch.setattr(mixer, "stop_stage", lambda st: True)
+    monkeypatch.setattr(mixer, "live_line", lambda st: "Artist - Song t1")
     monkeypatch.setattr(mixer, "skip", lambda st, codec=None: True)
     stopped = []
     monkeypatch.setattr(mixer, "start", lambda st, codec=None: False)
@@ -288,6 +299,37 @@ def test_go_live_start_failure_rolls_back_and_keeps_synth_mode(monkeypatch, stat
 
     assert synthetic.go_live(station, "mp3") is False
     assert stopped == ["mp3"]
+    assert synthetic._states[station.id].mode == "synth"
+    assert not station.handoff_file.exists()
+
+
+def test_go_live_aborts_when_staging_never_reaches_the_handoff_track(
+    monkeypatch, station,
+):
+    _prepare_dirs(station)
+    synthetic._states[station.id] = synthetic.State(
+        mode="synth", track_id="t1", uri="http://navidrome/rest/stream?id=t1",
+        line="Artist - Song t1", started_at=1000.0, duration=100,
+    )
+    monkeypatch.setattr(
+        synthetic, "time",
+        SimpleNamespace(time=lambda: 1010.0, monotonic=time.monotonic,
+                        sleep=time.sleep),
+    )
+    monkeypatch.setattr(mixer, "all_rids", lambda: {1})
+    monkeypatch.setattr(mixer, "clear_waiting", lambda st: True)
+    monkeypatch.setattr(synthetic.queue, "push", lambda st, uri, line: True)
+    monkeypatch.setattr(mixer, "wait_new_request", lambda before, uri: 2)
+    monkeypatch.setattr(mixer, "pending_rids", lambda st: [])
+    monkeypatch.setattr(mixer, "start_stage", lambda st: True)
+    stopped = []
+    monkeypatch.setattr(mixer, "stop_stage", lambda st: stopped.append("stage") or True)
+    monkeypatch.setattr(mixer, "live_line", lambda st: "Old - Other")
+    monkeypatch.setattr(mixer, "skip", lambda st, codec=None: True)
+    monkeypatch.setattr(mixer, "start", lambda *a, **k: pytest.fail("must not start"))
+
+    assert synthetic.go_live(station, "mp3") is False
+    assert stopped == ["stage"]
     assert synthetic._states[station.id].mode == "synth"
     assert not station.handoff_file.exists()
 

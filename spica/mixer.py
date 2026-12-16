@@ -94,6 +94,32 @@ def stop(station, codec=None) -> bool:
     return _switches(station, codec, "stop")
 
 
+def start_stage(station) -> bool:
+    """Start the silent staging clock used to settle a synthetic handoff."""
+    try:
+        reply = command(f"stage_{station.id}.start")
+    except OSError:
+        return False
+    return not reply.startswith("ERROR")
+
+
+def stop_stage(station) -> bool:
+    """Stop the staging clock after it has switched the source to the cue-in track."""
+    try:
+        reply = command(f"stage_{station.id}.stop")
+    except OSError:
+        return False
+    return not reply.startswith("ERROR")
+
+
+def live_line(station) -> str:
+    """The line the station source most recently stamped."""
+    try:
+        return command(f"live_line_{station.id}").strip()
+    except OSError:
+        return ""
+
+
 def all_rids() -> set[int] | None:
     """Every request id Liquidsoap currently knows, or None on control failure."""
     try:
@@ -159,13 +185,13 @@ def clear_waiting(station) -> bool:
 def skip(station, codec: str | None = None) -> bool:
     """Skip the station's current (possibly paused) track to the next request.
 
-    Used when a synthetic off-air station goes live: the source is parked on the
-    track it was playing when the last listener left, and the current synthetic
-    track has been pushed into the queue behind it.
+    Used while the staging clock is running in a synthetic->live handoff. Skipping
+    through the stopped Icecast output is deferred until that output starts, which
+    lets the old track leak into the encoder; the active staging output executes
+    the skip immediately and the handoff waits for the source line to change.
     """
-    one = codec or (station.stream_set[0] if station.stream_set else "mp3")
     try:
-        reply = command(f"out_{station.id}_{one}.skip")
+        reply = command(f"stage_{station.id}.skip")
     except OSError:
         return False
     return not reply.startswith("ERROR")

@@ -130,19 +130,22 @@ def test_mp3_uses_the_lower_cpu_ffmpeg_encoder(monkeypatch):
     assert "compression_level=5" in encoded
 
 
-def test_stations_do_not_get_a_silent_clock(station):
+def test_stations_do_not_get_an_always_on_silent_clock(station):
     from dataclasses import replace
 
     gated = replace(station, always_pick=False)
-    assert "output.dummy" not in liqgen.render([station], "secret")
-    assert "output.dummy" not in liqgen.render([gated], "secret")
+    for st in (station, gated):
+        script = liqgen.render([st], "secret")
+        assert 'id="clock_' not in script
+        assert f'output.dummy(id="stage_{st.id}", start=false' in script
 
 
 def test_the_stamp_swallows_only_the_handoff_marker(station):
     script = liqgen.render([station], "secret")
     assert f'marker = "{station.handoff_file}"' in script
-    assert "file.remove(marker)" in script
-    assert "if mark != line then" in script
+    assert "if not file.exists(marker) then" in script
+    assert f"last_{station.id} := line" in script
+    assert f'"live_line_{station.id}"' in script
     assert "try" in script  # queue poll is guarded against the file race
 
 

@@ -311,9 +311,19 @@ def tick_all() -> None:
 
 
 def _discard_handoff(st: config.Station) -> None:
+    mixer.stop_stage(st)
     _unlink(st.handoff_file)
     queue.clear(st)
     mixer.clear_waiting(st)
+
+
+def _wait_live_line(st: config.Station, line: str, timeout: float = 2.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if mixer.live_line(st) == line:
+            return True
+        time.sleep(0.05)
+    return False
 
 
 def go_live(st: config.Station, codec: str | None = None) -> bool:
@@ -359,18 +369,21 @@ def go_live(st: config.Station, codec: str | None = None) -> bool:
             _discard_handoff(st)
             return False
 
-        # Give the fallback a moment to take the fresh request on its own. If it
-        # still sits waiting behind a paused old track, skip that track so the
-        # fallback moves to it; if it already became current, skipping would skip
-        # the new track itself.
-        deadline = time.monotonic() + 0.3
+        # Drive the source with the silent staging clock while no encoder is
+        # connected: apply a skip if the fresh request is waiting behind a paused
+        # track, then wait until the source proves the handoff line is current.
+        if not mixer.start_stage(st):
+            log.warning("[%s] synthetic handoff could not start staging", st.id)
+            _discard_handoff(st)
+            return False
         waiting = mixer.pending_rids(st)
-        while (waiting is not None and str(rid) in waiting
-               and time.monotonic() < deadline):
-            time.sleep(0.05)
-            waiting = mixer.pending_rids(st)
         if waiting is None or str(rid) in waiting:
             mixer.skip(st, codec)
+        if not _wait_live_line(st, state.line, timeout=2.0):
+            log.warning("[%s] synthetic handoff did not switch the source", st.id)
+            _discard_handoff(st)
+            return False
+        mixer.stop_stage(st)
 
         started = mixer.start(st, codec)
         if not started:
@@ -379,6 +392,8 @@ def go_live(st: config.Station, codec: str | None = None) -> bool:
             mixer.stop(st, codec)
             _discard_handoff(st)
             return False
+        time.sleep(0.1)
+        _unlink(st.handoff_file)
         state.mode = "live"
         state.live_at = time.time()
         state.retry_at = 0.0
