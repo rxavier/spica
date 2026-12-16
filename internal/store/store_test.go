@@ -604,13 +604,13 @@ func TestFeatureStore(t *testing.T) {
 	if err != nil || len(vecNames) != 2 || vecNames[1] != "v2" {
 		t.Fatalf("dims vec = %v, %v", vecNames, err)
 	}
-	// The cache is invalidated when dims are rewritten.
+	// Dims are read from the table each call (no connection-keyed cache to leak).
 	if _, err := conn.Exec("DELETE FROM feature_dims WHERE kind = 'low'"); err != nil {
 		t.Fatal(err)
 	}
 	cached, err := Dims(conn, "low")
-	if err != nil || len(cached) != 3 {
-		t.Fatalf("cached dims = %v, %v", cached, err)
+	if err != nil || len(cached) != 0 {
+		t.Fatalf("dims after delete = %v, %v", cached, err)
 	}
 	if err := SetDims(conn, "low", []string{"x", "y"}); err != nil {
 		t.Fatal(err)

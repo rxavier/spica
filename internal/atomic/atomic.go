@@ -2,6 +2,7 @@
 package atomic
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 )
@@ -16,8 +17,27 @@ func Write(path, text string, mode *os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
+	return writeFile(path, []byte(text), mode)
+}
+
+func writeFile(path string, data []byte, mode *os.FileMode) error {
 	tmp := TempPath(path)
-	if err := os.WriteFile(tmp, []byte(text), 0o644); err != nil {
+	_ = os.Remove(tmp)
+	perm := os.FileMode(0o644)
+	if mode != nil {
+		perm = *mode
+	}
+	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.WriteString(f, string(data)); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
+		return err
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
 		return err
 	}
 	if mode != nil {
@@ -26,7 +46,11 @@ func Write(path, text string, mode *os.FileMode) error {
 			return err
 		}
 	}
-	return os.Rename(tmp, path)
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // WriteBytes is Write for raw bytes.
@@ -34,15 +58,5 @@ func WriteBytes(path string, data []byte, mode *os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	tmp := TempPath(path)
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	if mode != nil {
-		if err := os.Chmod(tmp, *mode); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-	}
-	return os.Rename(tmp, path)
+	return writeFile(path, data, mode)
 }

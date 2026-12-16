@@ -290,7 +290,7 @@ func fastExp32(z float32) float32 {
 }
 
 // erfApprox is erf, Abramowitz-Stegun 7.1.26, in float32 (max error < 5e-7).
-// It mirrors the in-place numpy operations in spica/checkpoint.py.
+// It mirrors the in-place float32 operations of the original numpy port.
 func erfApprox(x float32) float32 {
 	a := x
 	if a < 0 {

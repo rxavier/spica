@@ -86,7 +86,7 @@ Measured on 0.20.0:
 | `StreamTitle` | `Artist - Title` | **missing** |
 | Ogg comments | n/a (MP3 only) | n/a |
 
-The relay in `spica/web/listen.py` opens its own upstream request with
+The relay in `internal/web/listen.go` opens its own upstream request with
 `client.build_request("GET", …)` and no headers, then returns a fixed header set. It
 never forwards `Icy-MetaData: 1`, and it never copies `icy-metaint` or any of the other
 `icy-*` headers back. The bytes it relays therefore contain no metadata.

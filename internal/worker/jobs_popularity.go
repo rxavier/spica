@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"time"
 
@@ -13,7 +14,8 @@ func MissingPopularity(conn *sql.DB) (int, error) {
 	return store.MissingPopularity(conn)
 }
 
-func RunPopularity(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}

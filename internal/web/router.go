@@ -51,7 +51,7 @@ func (c *cacheWriter) Unwrap() http.ResponseWriter {
 	return c.ResponseWriter
 }
 
-// cacheControl implements the no-store policy for HTML and JS/CSS assets.
+// cacheControl applies the no-store policy to HTML and JS/CSS assets.
 func cacheControl(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		cw := &cacheWriter{ResponseWriter: w, r: r}

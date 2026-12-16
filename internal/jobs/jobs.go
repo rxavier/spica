@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -186,9 +187,14 @@ func note(row store.Job) string {
 				key, value := p.key, p.val
 				if key == "pools" {
 					if m, ok := value.(map[string]any); ok && len(m) > 0 {
+						keys := make([]string, 0, len(m))
+						for k := range m {
+							keys = append(keys, k)
+						}
+						sort.Strings(keys)
 						sub := make([]string, 0, len(m))
-						for k, v := range m {
-							sub = append(sub, fmt.Sprintf("%s %s", k, comma(toInt(v))))
+						for _, k := range keys {
+							sub = append(sub, fmt.Sprintf("%s %s", k, comma(toInt(m[k]))))
 						}
 						parts = append(parts, strings.Join(sub, ", ")+" in pools")
 					}
@@ -276,10 +282,8 @@ func Recent(conn *sql.DB, limit int) ([]map[string]any, error) {
 			item["started_iso"] = ""
 		}
 		finished := row.CreatedAt
-		if row.FinishedAt != nil {
+		if row.FinishedAt != nil && *row.FinishedAt != 0 {
 			finished = *row.FinishedAt
-		} else if row.StartedAt != nil {
-			finished = *row.StartedAt
 		}
 		item["finished_iso"] = UTCStamp(finished)
 		item["took"] = took(row)

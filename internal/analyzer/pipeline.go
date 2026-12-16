@@ -2,6 +2,7 @@ package analyzer
 
 import (
 	"compress/gzip"
+	"context"
 	"crypto/md5"
 	"database/sql"
 	"encoding/hex"
@@ -43,6 +44,7 @@ type Analyzer struct {
 	Tagger        TaggerLike
 	Model         string
 	TaggerVersion string
+	Context       context.Context
 	// RunExtractor runs the extractor; overridable in tests.
 	RunExtractor func(binary, audio, output string) (map[string]any, error)
 }
@@ -51,7 +53,11 @@ func (a *Analyzer) runExtractor(binary, audio, output string) (map[string]any, e
 	if a.RunExtractor != nil {
 		return a.RunExtractor(binary, audio, output)
 	}
-	return Run(binary, audio, output, 900*time.Second)
+	ctx := a.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return RunContext(ctx, binary, audio, output, 900*time.Second)
 }
 
 func FileMD5(path string) (string, error) {

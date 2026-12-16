@@ -4,11 +4,13 @@ package db
 import (
 	"database/sql"
 	"fmt"
+	"math"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	_ "modernc.org/sqlite"
 )
@@ -75,36 +77,51 @@ var (
 	ready   = map[string]bool{}
 )
 
-// OpenStore opens an optional store: nil when it does not exist and create is false.
-// ensure runs once per (path, inode) when creating.
+func fileKey(path string, info os.FileInfo) string {
+	inode := uint64(0)
+	if info != nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			inode = st.Ino
+		}
+	}
+	return fmt.Sprintf("%s:%d", path, inode)
+}
+
+// OpenStore opens an optional store: nil when it does not exist and create is
+// false, or when it is opened read-only and missing. ensure runs once per
+// (path, inode) on writable opens so legacy stores migrate consistently.
 func OpenStore(path string, create, readonly bool, timeout float64, ensure func(*sql.DB) error) (*sql.DB, error) {
 	if path == "" {
 		return nil, nil
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			if !create {
-				return nil, nil
-			}
-			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-				return nil, err
-			}
-		} else {
+		if !os.IsNotExist(err) {
 			return nil, err
 		}
+		if readonly || !create {
+			return nil, nil
+		}
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			return nil, err
+		}
+	} else if !create && readonly && info.IsDir() {
+		return nil, nil
 	}
-	conn, err := OpenDB(path, readonly && info != nil, timeout)
+	conn, err := OpenDB(path, readonly, timeout)
 	if err != nil {
 		return nil, err
 	}
 	if !readonly && ensure != nil {
-		if existed := info != nil; !existed || !isReady(path) {
+		// Re-stat so a file created above has its real inode identity.
+		infoAfter, _ := os.Stat(path)
+		key := fileKey(path, infoAfter)
+		if info == nil || !isReady(key) {
 			if err := ensure(conn); err != nil {
 				conn.Close()
 				return nil, err
 			}
-			markReady(path)
+			markReady(key)
 		}
 	}
 	return conn, nil
@@ -130,7 +147,7 @@ func Coverage(known, total int) map[string]any {
 	}
 	percent := 0.0
 	if total != 0 {
-		percent = float64(int(float64(known)*1000.0/float64(total)+0.5)) / 10.0
+		percent = math.RoundToEven(float64(known)*1000.0/float64(total)) / 10.0
 	}
 	return map[string]any{
 		"known":     known,

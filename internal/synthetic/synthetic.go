@@ -46,24 +46,65 @@ type stateEntry struct {
 }
 
 var (
-	mu     sync.Mutex
-	states = map[string]*stateEntry{}
-	nowFn  = time.Now
+	stateMu sync.RWMutex
+	states  = map[string]*stateEntry{}
+	opsMu   sync.Mutex
+	ops     = map[string]*sync.Mutex{}
+	nowFn   = time.Now
 )
 
 func Reset() {
-	mu.Lock()
+	stateMu.Lock()
 	states = map[string]*stateEntry{}
-	mu.Unlock()
+	stateMu.Unlock()
+	opsMu.Lock()
+	ops = map[string]*sync.Mutex{}
+	opsMu.Unlock()
 }
 
-func entryFor(st *config.Station) *stateEntry {
-	e := states[st.ID]
-	if e == nil {
-		e = &stateEntry{Mode: "live"}
-		states[st.ID] = e
+func lockFor(stationID string) *sync.Mutex {
+	opsMu.Lock()
+	defer opsMu.Unlock()
+	l := ops[stationID]
+	if l == nil {
+		l = &sync.Mutex{}
+		ops[stationID] = l
+	}
+	return l
+}
+
+func loadState(stationID string) (stateEntry, bool) {
+	stateMu.RLock()
+	defer stateMu.RUnlock()
+	e, ok := states[stationID]
+	if !ok || e == nil {
+		return stateEntry{}, false
+	}
+	return *e, true
+}
+
+func storeState(stationID string, e stateEntry) {
+	stateMu.Lock()
+	copyEntry := e
+	states[stationID] = &copyEntry
+	stateMu.Unlock()
+}
+
+func entryFor(st *config.Station) stateEntry {
+	e, ok := loadState(st.ID)
+	if !ok {
+		return stateEntry{Mode: "live"}
 	}
 	return e
+}
+
+// ensureLiveState marks a station live if it has no recorded clock yet.
+func ensureLiveState(stationID string) {
+	stateMu.Lock()
+	if states[stationID] == nil {
+		states[stationID] = &stateEntry{Mode: "live"}
+	}
+	stateMu.Unlock()
 }
 
 func now() float64 { return float64(nowFn().UnixNano()) / 1e9 }
@@ -215,6 +256,7 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 		e.StartedAt = startAt
 		e.RetryAt = startAt + FailBackoffS
 		e.TrackID, e.URI, e.Line = "", "", ""
+		storeState(st.ID, e)
 		return
 	}
 	track := chosen.Track
@@ -253,6 +295,7 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 	e.StartedAt = startAt
 	e.Duration = duration
 	e.RetryAt = 0
+	storeState(st.ID, e)
 	Logf("[%s] synthetic %s — %s", st.ID, track.Artist, track.Title)
 }
 
@@ -267,8 +310,9 @@ func entryString(e map[string]any, key string) string {
 
 // Enter takes over a station that has just gone off air.
 func Enter(st *config.Station) {
-	mu.Lock()
-	defer mu.Unlock()
+	op := lockFor(st.ID)
+	op.Lock()
+	defer op.Unlock()
 	e := entryFor(st)
 	if e.Mode == "synth" {
 		return
@@ -293,26 +337,25 @@ func Enter(st *config.Station) {
 		e.StartedAt = started
 		e.Duration = duration
 		e.RetryAt = 0
+		storeState(st.ID, e)
 		return
 	}
+	e.TrackID, e.URI, e.Line, e.Duration, e.RetryAt = "", "", "", 0, 0
+	storeState(st.ID, e)
 	advance(st, lib, &at)
 }
 
 func IsSynthetic(st *config.Station) bool {
-	mu.Lock()
-	defer mu.Unlock()
-	e := states[st.ID]
-	return e != nil && e.Mode == "synth"
+	e, ok := loadState(st.ID)
+	return ok && e.Mode == "synth"
 }
 
 func RecentlyLive(st *config.Station, seconds float64) bool {
 	if seconds == 0 {
 		seconds = 5.0
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	e := states[st.ID]
-	if e == nil || e.Mode != "live" || e.LiveAt == 0 {
+	e, ok := loadState(st.ID)
+	if !ok || e.Mode != "live" || e.LiveAt == 0 {
 		return false
 	}
 	return now()-e.LiveAt < seconds
@@ -328,21 +371,15 @@ func Startup(stations []*config.Station, snap map[string]icecast.MountState, con
 			defer func() {
 				if r := recover(); r != nil {
 					Logf("[%s] synthetic startup failed: %v", st.ID, r)
-					mu.Lock()
-					entryFor(st).Mode = "live"
-					mu.Unlock()
+					ensureLiveState(st.ID)
 				}
 			}()
 			if !confirmed {
-				mu.Lock()
-				entryFor(st).Mode = "live"
-				mu.Unlock()
+				ensureLiveState(st.ID)
 				return
 			}
 			if _, _, live := icecast.LiveMount(snap, st); live {
-				mu.Lock()
-				entryFor(st).Mode = "live"
-				mu.Unlock()
+				ensureLiveState(st.ID)
 			} else {
 				Enter(st)
 			}
@@ -363,10 +400,11 @@ func TickAll() {
 					Logf("[%s] synthetic tick failed: %v", st.ID, r)
 				}
 			}()
-			mu.Lock()
-			e := states[st.ID]
-			if e == nil || e.Mode != "synth" {
-				mu.Unlock()
+			op := lockFor(st.ID)
+			op.Lock()
+			defer op.Unlock()
+			e, ok := loadState(st.ID)
+			if !ok || e.Mode != "synth" {
 				return
 			}
 			at := now()
@@ -377,17 +415,14 @@ func TickAll() {
 						advance(st, lib, &at)
 					}
 				}
-				mu.Unlock()
 				return
 			}
 			end := e.StartedAt + float64(e.Duration)
 			if at < end {
-				mu.Unlock()
 				return
 			}
 			lib, err := state.Library()
 			if err != nil {
-				mu.Unlock()
 				return
 			}
 			start := at
@@ -395,7 +430,6 @@ func TickAll() {
 				start = end
 			}
 			advance(st, lib, &start)
-			mu.Unlock()
 		}()
 	}
 }
@@ -423,8 +457,9 @@ func waitLiveLine(st *config.Station, line string, timeout float64) bool {
 
 // GoLive starts a listener stream at the synthetic current track's position.
 func GoLive(st *config.Station, codec string) bool {
-	mu.Lock()
-	defer mu.Unlock()
+	op := lockFor(st.ID)
+	op.Lock()
+	defer op.Unlock()
 	e := entryFor(st)
 	if e.Mode != "synth" {
 		if codec == "" {
@@ -439,8 +474,10 @@ func GoLive(st *config.Station, codec string) bool {
 	at := now()
 	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) {
 		advance(st, lib, &at)
+		e = entryFor(st)
 	} else if at >= e.StartedAt+float64(e.Duration) {
 		advance(st, lib, &at)
+		e = entryFor(st)
 	}
 	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) {
 		Logf("[%s] go_live without a synthetic track", st.ID)
@@ -519,6 +556,7 @@ func GoLive(st *config.Station, codec string) bool {
 	e.Mode = "live"
 	e.LiveAt = now()
 	e.RetryAt = 0
+	storeState(st.ID, e)
 	Logf("[%s] live at %ds of %s", st.ID, elapsed, e.Line)
 	return true
 }

@@ -18,21 +18,37 @@ import (
 
 const Cookie = "radio_admin"
 
-func secret() []byte {
+func secret() ([]byte, error) {
 	path := config.SessionSecretFile
-	_ = os.MkdirAll(dirOf(path), 0o755)
+	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
+		return nil, err
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err == nil {
 		buf := make([]byte, 32)
-		_, _ = rand.Read(buf)
-		_, _ = f.WriteString(hex.EncodeToString(buf) + "\n")
-		f.Close()
+		if _, rerr := rand.Read(buf); rerr != nil {
+			f.Close()
+			return nil, rerr
+		}
+		if _, werr := f.WriteString(hex.EncodeToString(buf) + "\n"); werr != nil {
+			f.Close()
+			return nil, werr
+		}
+		if cerr := f.Close(); cerr != nil {
+			return nil, cerr
+		}
+	} else if !os.IsExist(err) {
+		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		return nil, err
 	}
-	return []byte(strings.TrimSpace(string(data)))
+	key := []byte(strings.TrimSpace(string(data)))
+	if len(key) == 0 {
+		return nil, os.ErrInvalid
+	}
+	return key, nil
 }
 
 func dirOf(path string) string {
@@ -43,17 +59,25 @@ func dirOf(path string) string {
 	return path[:idx]
 }
 
-func sign(payload string) string {
-	mac := hmac.New(sha256.New, secret())
+func sign(payload string) (string, error) {
+	key, err := secret()
+	if err != nil {
+		return "", err
+	}
+	mac := hmac.New(sha256.New, key)
 	mac.Write([]byte(payload))
-	return hex.EncodeToString(mac.Sum(nil))
+	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
 // Issue creates a new admin session token.
-func Issue() string {
+func Issue() (string, error) {
 	expiry := time.Now().Unix() + int64(config.SessionHours*3600)
 	payload := "admin|" + strconv.FormatInt(expiry, 10)
-	return payload + "|" + sign(payload)
+	sig, err := sign(payload)
+	if err != nil {
+		return "", err
+	}
+	return payload + "|" + sig, nil
 }
 
 // Valid checks a session token.
@@ -69,8 +93,8 @@ func Valid(token string) bool {
 	if kind != "admin" {
 		return false
 	}
-	expected := sign(kind + "|" + expiry)
-	if subtle.ConstantTimeCompare([]byte(expected), []byte(sig)) != 1 {
+	expected, err := sign(kind + "|" + expiry)
+	if err != nil || subtle.ConstantTimeCompare([]byte(expected), []byte(sig)) != 1 {
 		return false
 	}
 	exp, err := strconv.ParseInt(expiry, 10, 64)

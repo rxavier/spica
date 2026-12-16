@@ -28,6 +28,8 @@ FROM alpine:3.22 AS runtime
 RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /out/spica /usr/local/bin/spica
+COPY deploy/extractor/NOTICE /usr/share/doc/spica/NOTICE
+COPY deploy/extractor/build.sh deploy/extractor/decode-once.patch /usr/share/doc/spica/
 
 EXPOSE 8030
 CMD ["/usr/local/bin/spica"]

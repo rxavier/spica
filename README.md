@@ -395,7 +395,7 @@ gain on the request, as Liquidsoap's `liq_amplify` annotation, before the crossf
 - **No gain, no change.** A track without features plays untouched.
 
 `SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` sets the target.
-The +6/−12 dB clamps are fixed safety margins in `config.py`. There is no ffmpeg
+The +6/−12 dB clamps are fixed safety margins in `internal/config/config.go`. There is no ffmpeg
 measurement job and no `loudness.db`: one source of gain, computed with the features.
 
 ## Genres and the library
@@ -480,7 +480,7 @@ rack.
 
 `PUID`, `PGID`, `SPICA_TAG`, `ICECAST_PORT` and `SPICA_PORT` are compose settings.
 The slice sizes, MusicBrainz TTL, poll cadence, gain margins, encoder idle window and
-the 30 s minimum track are constants in `spica/config.py`; they are tuned together
+the 30 s minimum track are constants in `internal/config/config.go`; they are tuned together
 rather than per install.
 
 The station's picker controls (`pick_mode`, `pick_k`, `pick_temperature`, `always_pick`)

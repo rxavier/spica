@@ -16,6 +16,10 @@ func handleLoginForm(w http.ResponseWriter, r *http.Request) {
 
 func handleLogin(w http.ResponseWriter, r *http.Request) {
 	parseURLForm(r)
+	if _, ok := r.Form["password"]; !ok {
+		fastAPIError(w, http.StatusUnprocessableEntity, "field required")
+		return
+	}
 	password := postValue(r, "password")
 	if !auth.CheckPassword(password) {
 		renderPage(w, r, http.StatusUnauthorized, "login.html", map[string]any{
@@ -23,9 +27,14 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	token, err := auth.Issue()
+	if err != nil {
+		http.Error(w, "admin session unavailable", http.StatusInternalServerError)
+		return
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.Cookie,
-		Value:    auth.Issue(),
+		Value:    token,
 		Path:     "/",
 		MaxAge:   config.SessionHours * 3600,
 		HttpOnly: true,

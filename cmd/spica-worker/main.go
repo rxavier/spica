@@ -2,8 +2,11 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/rxavier/spica/internal/compare"
 	"github.com/rxavier/spica/internal/reflatten"
@@ -13,11 +16,11 @@ import (
 func main() {
 	args := os.Args[1:]
 	if len(args) == 0 {
-		os.Exit(worker.Main())
+		os.Exit(runWorker())
 	}
 	switch args[0] {
 	case "worker":
-		os.Exit(worker.Main())
+		os.Exit(runWorker())
 	case "reflatten":
 		os.Exit(reflatten.Main(args[1:]))
 	case "compare-extractor":
@@ -26,4 +29,10 @@ func main() {
 		fmt.Fprintf(os.Stderr, "unknown command %q (usage: spica-worker [worker|reflatten|compare-extractor])\n", args[0])
 		os.Exit(2)
 	}
+}
+
+func runWorker() int {
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+	return worker.MainContext(ctx)
 }

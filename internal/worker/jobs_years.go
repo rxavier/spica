@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"fmt"
 	"time"
@@ -40,7 +41,8 @@ func yearForUnit(u years.Unit) (string, int, error) {
 	return "", 0, nil
 }
 
-func RunYears(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}
@@ -78,13 +80,18 @@ func RunYears(conn *sql.DB, jobID int64, log func(string)) (map[string]any, erro
 		} else {
 			streak = 0
 			now := time.Now().Unix()
-			if err := store.RememberYear(conn, unit.Key, mbid, year, now); err != nil {
-				return nil, err
-			}
-			if year != 0 && unit.Kind != "track" {
-				if _, err := store.SetMBZYears(conn, unit.TrackIDs, year); err != nil {
-					return nil, err
+			if err := store.WithTx(conn, func(tx *sql.Tx) error {
+				if err := store.RememberYearTx(tx, unit.Key, mbid, year, now); err != nil {
+					return err
 				}
+				if year != 0 && unit.Kind != "track" {
+					if _, err := store.SetMBZYearsTx(tx, unit.TrackIDs, year); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return nil, err
 			}
 			if year != 0 {
 				filledUnits++

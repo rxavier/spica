@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/models"
-	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/years"
 )
@@ -57,7 +55,8 @@ func tagPending(conn *sql.DB, tagger *models.Tagger, version string, limit int, 
 	return features.EnsureTags(conn, version, limit, log, scoreRowsWithTagger(tagger))
 }
 
-func RunReembed(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}
@@ -101,7 +100,8 @@ func RunReembed(conn *sql.DB, jobID int64, log func(string)) (map[string]any, er
 	return map[string]any{"updated": updated, "embedded": embedded, "remaining": remaining}, nil
 }
 
-func RunRetag(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}
@@ -149,7 +149,7 @@ type analysisTask struct {
 	Suffix  string
 }
 
-func RunAnalysis(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
 	if log == nil {
 		log = func(string) {}
 	}
@@ -224,7 +224,8 @@ func RunAnalysis(conn *sql.DB, jobID int64, log func(string)) (map[string]any, e
 	errs := make([]string, 0)
 	started := time.Now()
 	analysis := &analyzer.Analyzer{
-		Binary: binary, Ranker: ranker, Tagger: tagger, Model: model, TaggerVersion: taggerVersion,
+		Binary: binary, Ranker: ranker, Tagger: tagger, Model: model,
+		TaggerVersion: taggerVersion, Context: ctx,
 	}
 	if total > 0 {
 		tasks := make([]analysisTask, len(rows))
@@ -249,7 +250,7 @@ func RunAnalysis(conn *sql.DB, jobID int64, log func(string)) (map[string]any, e
 				defer wg.Done()
 				for idx := range taskCh {
 					task := tasks[idx]
-					err := analyzeOne(featureStore, analysis, task, log)
+					err := safeAnalyzeOne(ctx, featureStore, analysis, task, log)
 					progressMu.Lock()
 					if err != nil {
 						var silent *analyzer.SilentAudioError
@@ -274,8 +275,13 @@ func RunAnalysis(conn *sql.DB, jobID int64, log func(string)) (map[string]any, e
 			}()
 		}
 		for i := range tasks {
-			taskCh <- i
+			select {
+			case taskCh <- i:
+			case <-ctx.Done():
+				goto tasksDone
+			}
 		}
+	tasksDone:
 		close(taskCh)
 		wg.Wait()
 	}
@@ -301,7 +307,22 @@ func RunAnalysis(conn *sql.DB, jobID int64, log func(string)) (map[string]any, e
 	}, nil
 }
 
-func analyzeOne(featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, log func(string)) error {
+func safeAnalyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, log func(string)) error {
+	return runTask(func() error { return analyzeOne(ctx, featureStore, analysis, task, log) })
+}
+
+// runTask turns a panic in a per-track analysis goroutine into a normal error
+// so one malformed track cannot kill the whole worker process.
+func runTask(fn func() error) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("analysis panic: %v", r)
+		}
+	}()
+	return fn()
+}
+
+func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, log func(string)) error {
 	tmp, err := os.MkdirTemp("", "spica-analysis-*")
 	if err != nil {
 		return err
@@ -312,7 +333,7 @@ func analyzeOne(featureStore *sql.DB, analysis *analyzer.Analyzer, task analysis
 		name = "track." + task.Suffix
 	}
 	path := filepath.Join(tmp, name)
-	if _, err := subsonic.Download(context.Background(), task.TrackID, path); err != nil {
+	if _, err := subsonic.Download(ctx, task.TrackID, path); err != nil {
 		return err
 	}
 	prepared, err := analyzer.PrepareAudio(path, task.Suffix)
@@ -322,6 +343,3 @@ func analyzeOne(featureStore *sql.DB, analysis *analyzer.Analyzer, task analysis
 	_, err = analysis.Analyze(featureStore, analyzer.TrackInfo{ID: task.TrackID, Year: task.Year}, prepared)
 	return err
 }
-
-var _ = strconv.Itoa
-var _ = store.PlayableRow{}

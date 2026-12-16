@@ -64,11 +64,42 @@ func (e *UnsupportedSchemaError) Unwrap() error { return &e.ModelError }
 // UnsupportedSchema is an alias kept for callers that mirror the Python name.
 type UnsupportedSchema = UnsupportedSchemaError
 
-// Pin is one model kind's manifest entry.
+// Pin is one model kind's manifest entry. Extra preserves unknown manifest keys
+// across rollback rewrites.
 type Pin struct {
-	Repo     string `json:"repo,omitempty"`
-	Revision string `json:"revision,omitempty"`
-	SHA256   string `json:"sha256,omitempty"`
+	Repo     string                     `json:"repo,omitempty"`
+	Revision string                     `json:"revision,omitempty"`
+	SHA256   string                     `json:"sha256,omitempty"`
+	Extra    map[string]json.RawMessage `json:"-"`
+}
+
+// MarshalJSON preserves unknown fields from the manifest entry.
+func (p Pin) MarshalJSON() ([]byte, error) {
+	out := make(map[string]json.RawMessage, len(p.Extra)+3)
+	for k, v := range p.Extra {
+		out[k] = v
+	}
+	put := func(key, value string) error {
+		if value == "" {
+			return nil
+		}
+		data, err := json.Marshal(value)
+		if err != nil {
+			return err
+		}
+		out[key] = data
+		return nil
+	}
+	if err := put("repo", p.Repo); err != nil {
+		return nil, err
+	}
+	if err := put("revision", p.Revision); err != nil {
+		return nil, err
+	}
+	if err := put("sha256", p.SHA256); err != nil {
+		return nil, err
+	}
+	return json.Marshal(out)
 }
 
 // Manifest is the deployment's pins by model kind.
@@ -185,26 +216,37 @@ func parseManifest(data []byte, path string) (Manifest, error) {
 	if !ok {
 		return nil, modelErrorf("%s: expected an object of model pins", path)
 	}
+	var rawObj map[string]json.RawMessage
+	if err := json.Unmarshal(data, &rawObj); err != nil {
+		return nil, modelErrorf("%s: %v", path, err)
+	}
 	out := make(Manifest, len(obj))
-	for kind, value := range obj {
-		entry, ok := value.(map[string]any)
-		if !ok {
+	for kind := range obj {
+		var entry map[string]json.RawMessage
+		if err := json.Unmarshal(rawObj[kind], &entry); err != nil {
 			return nil, modelErrorf("%s: %s must be an object", path, kind)
 		}
-		if revision, exists := entry["revision"]; exists && revision != nil {
-			if _, ok := revision.(string); !ok {
+		if entry == nil {
+			return nil, modelErrorf("%s: %s must be an object", path, kind)
+		}
+		if revision, exists := entry["revision"]; exists && string(revision) != "null" {
+			var rev string
+			if err := json.Unmarshal(revision, &rev); err != nil {
 				return nil, modelErrorf("%s: %s.revision must be a string", path, kind)
 			}
 		}
-		pin := Pin{}
-		if repo, ok := entry["repo"].(string); ok {
-			pin.Repo = repo
-		}
-		if revision, ok := entry["revision"].(string); ok {
-			pin.Revision = revision
-		}
-		if sum, ok := entry["sha256"].(string); ok {
-			pin.SHA256 = sum
+		pin := Pin{Extra: map[string]json.RawMessage{}}
+		for key, rawValue := range entry {
+			switch key {
+			case "repo":
+				_ = json.Unmarshal(rawValue, &pin.Repo)
+			case "revision":
+				_ = json.Unmarshal(rawValue, &pin.Revision)
+			case "sha256":
+				_ = json.Unmarshal(rawValue, &pin.SHA256)
+			default:
+				pin.Extra[key] = rawValue
+			}
 		}
 		out[kind] = pin
 	}
@@ -604,6 +646,16 @@ type SyncOptions struct {
 	Timeout      time.Duration
 }
 
+func validRevision(revision string) bool {
+	if revision == "" || revision == "." || revision == ".." {
+		return false
+	}
+	if strings.ContainsAny(revision, "/\\\x00") {
+		return false
+	}
+	return filepath.Base(revision) == revision
+}
+
 // Sync makes directory the pinned revision of kind. Returns the path.
 func Sync(kind, directory string, opts SyncOptions) (string, error) {
 	return DefaultManager().Sync(kind, directory, opts)
@@ -648,6 +700,9 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 300 * time.Second
+	}
+	if revision != "" && !validRevision(revision) {
+		return "", modelErrorf("%s revision %q is not a safe revision name", kind, revision)
 	}
 	var result string
 	err = m.withLock(log, func() error {
@@ -882,6 +937,9 @@ func (m *Manager) Rollback(kind string, log func(string)) (string, error) {
 	pin := manifest[kind]
 	if previous.Repo != nil && *previous.Repo != "" {
 		pin.Repo = *previous.Repo
+	}
+	if !validRevision(*previous.Revision) {
+		return "", modelErrorf("%s revision %q is not a safe revision name", kind, *previous.Revision)
 	}
 	pin.Revision = *previous.Revision
 	sha := ""

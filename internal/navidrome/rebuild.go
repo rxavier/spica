@@ -348,53 +348,64 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 		return IndexResult{}, err
 	}
 
-	if err := store.ReplaceTracks(conn, rows); err != nil {
-		return IndexResult{}, err
-	}
-	labels = append(labels, inheritedLabels(meta, native)...)
-	if err := store.ReplaceFileLabels(conn, labels); err != nil {
-		return IndexResult{}, err
-	}
-	if err := store.ReplaceAlbumArt(conn, albumArt); err != nil {
-		return IndexResult{}, err
-	}
-	if _, err := ApplyGenrePrecedence(conn, logf); err != nil {
-		return IndexResult{}, err
-	}
-	if merged := genres.UnifySpellings(conn); merged > 0 {
-		logf(fmt.Sprintf("genres: %d spelling variant(s) merged", merged))
-	}
-	if err := store.ReplaceRawGenres(conn, raws); err != nil {
-		return IndexResult{}, err
-	}
 	orphans := map[string]int{}
-	if failed == 0 {
-		orphans, err = store.DeleteOrphanTrackRows(conn)
-		if err != nil {
-			return IndexResult{}, err
+	merged := 0
+	var digest string
+	err = store.WithTx(conn, func(tx *sql.Tx) error {
+		if err := store.ReplaceTracksTx(tx, rows); err != nil {
+			return err
 		}
-	}
-	digest := LibraryDigest(rows, labels)
-	if err := store.SetMeta(conn, "digest", digest); err != nil {
-		return IndexResult{}, err
-	}
-	if scanMark != "" {
-		// Advance the mark even when an album failed: the partial projection is
-		// not pruned and a retry is scheduled below, so one unreadable album does
-		// not rebuild the library on every check.
-		if err := store.SetMeta(conn, "last_scan", scanMark); err != nil {
-			return IndexResult{}, err
+		labels = append(labels, inheritedLabels(meta, native)...)
+		if err := store.ReplaceFileLabelsTx(tx, labels); err != nil {
+			return err
 		}
-	}
-	if err := store.SetMeta(conn, "scan_failed", boolFlag(failed != 0)); err != nil {
+		if err := store.ReplaceAlbumArtTx(tx, albumArt); err != nil {
+			return err
+		}
+		if _, err := ApplyGenrePrecedenceTx(tx, logf); err != nil {
+			return err
+		}
+		var uerr error
+		merged, uerr = genres.UnifySpellingsTx(tx)
+		if uerr != nil {
+			return uerr
+		}
+		if err := store.ReplaceRawGenresTx(tx, raws); err != nil {
+			return err
+		}
+		if failed == 0 {
+			var oerr error
+			orphans, oerr = store.DeleteOrphanTrackRowsTx(tx)
+			if oerr != nil {
+				return oerr
+			}
+		}
+		digest = LibraryDigest(rows, labels)
+		if err := store.SetMetaTx(tx, "digest", digest); err != nil {
+			return err
+		}
+		if scanMark != "" {
+			// Advance the mark even when an album failed: the partial projection is
+			// not pruned and a retry is scheduled below, so one unreadable album does
+			// not rebuild the library on every check.
+			if err := store.SetMetaTx(tx, "last_scan", scanMark); err != nil {
+				return err
+			}
+		}
+		if err := store.SetMetaTx(tx, "scan_failed", boolFlag(failed != 0)); err != nil {
+			return err
+		}
+		retryAfter := ""
+		if failed != 0 {
+			retryAfter = strconv.FormatInt(time.Now().Unix()+IndexRetryS, 10)
+		}
+		return store.SetMetaTx(tx, "scan_retry_after", retryAfter)
+	})
+	if err != nil {
 		return IndexResult{}, err
 	}
-	retryAfter := ""
-	if failed != 0 {
-		retryAfter = strconv.FormatInt(time.Now().Unix()+IndexRetryS, 10)
-	}
-	if err := store.SetMeta(conn, "scan_retry_after", retryAfter); err != nil {
-		return IndexResult{}, err
+	if merged > 0 {
+		logf(fmt.Sprintf("genres: %d spelling variant(s) merged", merged))
 	}
 
 	bySource := map[string]int{}

@@ -8,7 +8,6 @@ import (
 	"math/rand"
 	"net/http"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/rxavier/spica/internal/air"
@@ -97,7 +96,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 			next = ApiSong(queued, base)
 		}
 		summary := presence.RelaySummary(st.ID)
-		heartbeatAge := math.Round(presence.HeartbeatAge(st.ID)*10) / 10
+		heartbeatAge := math.RoundToEven(presence.HeartbeatAge(st.ID)*10) / 10
 		out[st.ID] = map[string]any{
 			"name":        st.Name,
 			"description": st.Tagline,
@@ -307,7 +306,7 @@ func handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	kind := strings.TrimSpace(pyStr(body["kind"]))
+	kind := pyStr(body["kind"])
 	jobID, err := jobs.Create(conn, kind)
 	if err != nil {
 		fastAPIError(w, http.StatusBadRequest, err.Error())

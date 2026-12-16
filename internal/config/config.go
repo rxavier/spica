@@ -20,9 +20,14 @@ func env(key, def string) string {
 
 func envTrim(key, def string) string { return strings.TrimSpace(env(key, def)) }
 
-func envBool(key, def string) bool {
+// envTruthy mirrors Python's `value.strip().lower() not in ("0","false","no","off")`;
+// empty is false only for fields whose Python expression includes "" (INDEXABLE).
+func envTruthy(key, def string, emptyBool bool) bool {
 	v := strings.ToLower(strings.TrimSpace(env(key, def)))
-	return !(v == "0" || v == "false" || v == "no" || v == "off" || v == "")
+	if v == "" {
+		return emptyBool
+	}
+	return !(v == "0" || v == "false" || v == "no" || v == "off")
 }
 
 func envInt(key string, def int) int {
@@ -64,14 +69,14 @@ var (
 
 	PublicURL = strings.TrimRight(env("SPICA_PUBLIC_URL", ""), "/")
 
-	Indexable = envBool("SPICA_INDEXABLE", "0")
+	Indexable = envTruthy("SPICA_INDEXABLE", "0", false)
 
 	MBUserAgent = env("MB_USER_AGENT", "Spica/1.0 ( https://github.com/rxavier/spica )")
 )
 
 // Audio analysis.
 var (
-	Analysis              = envBool("SPICA_ANALYSIS", "1")
+	Analysis              = envTruthy("SPICA_ANALYSIS", "1", true)
 	ModelsDir             = filepath.Join(StateDir, "models")
 	ExtractDir            = filepath.Join(StateDir, "extract")
 	ExtractorDir          = filepath.Join(ModelsDir, "extractor")
@@ -100,7 +105,7 @@ func analysisWorkers() int {
 
 // Gain.
 var (
-	Loudness           = envBool("SPICA_LOUDNESS", "1")
+	Loudness           = envTruthy("SPICA_LOUDNESS", "1", true)
 	LoudnessTargetLUFS = envFloat("SPICA_LOUDNESS_TARGET", -14)
 	LoudnessMaxBoostDB = 6.0
 	LoudnessMaxCutDB   = 12.0
@@ -211,6 +216,13 @@ func (s *Station) Validate() error {
 // PenalizeTransitionVal reports the resolved transition-penalty toggle.
 func (s *Station) PenalizeTransitionVal() bool { return s.PenalizeTransition }
 
+func effectiveStreams(s *Station) []string {
+	if len(s.StreamSet) > 0 {
+		return s.StreamSet
+	}
+	return DefaultCodecs
+}
+
 func (s *Station) MountFor(codec string) string {
 	ext := CodecExt[codec]
 	if ext == "" {
@@ -220,18 +232,19 @@ func (s *Station) MountFor(codec string) string {
 }
 
 func (s *Station) Mounts() []string {
-	out := make([]string, len(s.StreamSet))
-	for i, c := range s.StreamSet {
+	streams := effectiveStreams(s)
+	out := make([]string, len(streams))
+	for i, c := range streams {
 		out[i] = s.MountFor(c)
 	}
 	return out
 }
 
 // Mount is the default stream.
-func (s *Station) Mount() string { return s.MountFor(s.StreamSet[0]) }
+func (s *Station) Mount() string { return s.MountFor(effectiveStreams(s)[0]) }
 
 func (s *Station) HasCodec(codec string) bool {
-	for _, c := range s.StreamSet {
+	for _, c := range effectiveStreams(s) {
 		if c == codec {
 			return true
 		}
@@ -269,11 +282,18 @@ func ParseTags(values any) []string {
 		parts = strings.Split(v, ",")
 	case []any:
 		for _, x := range v {
+			if x == nil {
+				continue
+			}
 			parts = append(parts, fmt.Sprint(x))
 		}
 	case []string:
-		parts = v
+		return normalizeTags(v)
 	}
+	return normalizeTags(parts)
+}
+
+func normalizeTags(parts []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(parts))
 	for _, p := range parts {
@@ -338,19 +358,21 @@ func asStringSlice(v any) []string {
 	case []string:
 		return x
 	default:
-		return []string{fmt.Sprint(x)}
+		text := asString(x)
+		if text == "" {
+			return nil
+		}
+		return []string{text}
 	}
 }
 
 func asIntPtr(v any) *int {
-	switch x := v.(type) {
-	case nil:
+	if v == nil {
 		return nil
-	case float64:
-		n := int(x)
+	}
+	if f, ok := numberFloat(v); ok {
+		n := int(f)
 		return &n
-	case int:
-		return &x
 	}
 	return nil
 }
@@ -362,14 +384,51 @@ func asString(v any) string {
 	return fmt.Sprint(v)
 }
 
-func asBool(v any, def bool) bool {
-	if v == nil {
+func pyTruthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	case []any:
+		return len(x) > 0
+	case map[string]any:
+		return len(x) > 0
+	default:
+		return true
+	}
+}
+
+func boolField(item map[string]any, key string, def bool) bool {
+	v, ok := item[key]
+	if !ok {
 		return def
 	}
-	if b, ok := v.(bool); ok {
-		return b
+	return pyTruthy(v)
+}
+
+func numberFloat(v any) (float64, bool) {
+	switch x := v.(type) {
+	case float64:
+		return x, true
+	case int:
+		return float64(x), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
+		return f, err == nil
+	case bool:
+		if x {
+			return 1, true
+		}
+		return 0, true
 	}
-	return def
+	return 0, false
 }
 
 // LoadStations reads stations.json (or the given path).
@@ -409,39 +468,32 @@ func LoadStations(path string) ([]*Station, error) {
 			MaxPopularity:       asIntPtr(item["max_popularity"]),
 			Streams:             ParseCodecs(item["streams"]),
 			PickMode:            strings.ToLower(asString(item["pick_mode"])),
-			ExcludeInstrumental: asBool(item["exclude_instrumental"], false),
-			PenalizeTransition:  asBool(item["penalize_transition"], false),
+			ExcludeInstrumental: boolField(item, "exclude_instrumental", false),
+			PenalizeTransition:  boolField(item, "penalize_transition", false),
 		}
 		if st.PickMode == "" {
 			st.PickMode = "topk"
 		}
-		if v, ok := item["pick_k"]; ok && v != nil {
-			switch x := v.(type) {
-			case float64:
-				st.PickK = int(x)
-			case int:
-				st.PickK = x
+		st.PickK = DefaultPickK
+		if v, ok := item["pick_k"]; ok && pyTruthy(v) {
+			if f, ok := numberFloat(v); ok {
+				st.PickK = int(f)
 			}
 		}
-		if st.PickK == 0 {
-			st.PickK = DefaultPickK
-		}
-		if v, ok := item["pick_temperature"]; ok && v != nil {
-			switch x := v.(type) {
-			case float64:
-				st.PickTemperature = x
-			case int:
-				st.PickTemperature = float64(x)
+		st.PickTemperature = DefaultPickTemperature
+		if v, ok := item["pick_temperature"]; ok && pyTruthy(v) {
+			if f, ok := numberFloat(v); ok {
+				st.PickTemperature = f
 			}
 		}
-		if st.PickTemperature == 0 {
-			st.PickTemperature = DefaultPickTemperature
-		}
-		st.AlwaysPickVal = asBool(item["always_pick"], true)
-		st.PenalizeGenreVal = asBool(item["penalize_genre"], false)
-		st.PenalizeYearVal = asBool(item["penalize_year"], true)
-		st.PenalizeArtistVal = asBool(item["penalize_artist"], true)
+		st.AlwaysPickVal = boolField(item, "always_pick", true)
+		st.PenalizeGenreVal = boolField(item, "penalize_genre", false)
+		st.PenalizeYearVal = boolField(item, "penalize_year", true)
+		st.PenalizeArtistVal = boolField(item, "penalize_artist", true)
 		st.StreamSet = st.Streams
+		if len(st.Streams) == 0 {
+			st.Streams = append([]string(nil), DefaultCodecs...)
+		}
 		if len(st.StreamSet) == 0 {
 			st.StreamSet = append([]string(nil), DefaultCodecs...)
 		}

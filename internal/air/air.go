@@ -146,7 +146,9 @@ func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string))
 	listeners := icecast.TotalListeners(states, st)
 	if err := queue.RecordPick(st, track.ID, track.Title, track.Artist, pick.Reason,
 		presence.Reason(st.ID, listeners), pick.Detail); err != nil {
-		return Aired{OK: false, Why: err.Error()}
+		// The queue/pool already moved; the track will air, but the pick ledger
+		// missed this record. Report it without claiming the pick was dropped.
+		logf("pick ledger: " + err.Error())
 	}
 	now := time.Now()
 	Last.Set(st.ID, map[string]any{

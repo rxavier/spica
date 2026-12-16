@@ -2,6 +2,8 @@ package picker
 
 import (
 	"database/sql"
+	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
 	"sync"
@@ -26,7 +28,7 @@ var (
 )
 
 type rowCacheEntry struct {
-	station  *config.Station
+	stamp    string
 	at       time.Time
 	rows     []*model.Track
 	fallback bool
@@ -39,13 +41,13 @@ type Library struct {
 
 	stampCache   string
 	labelsCache  map[string][]string
-	aliasCached  int64
 	matcherCache map[string]rules.Matcher
 	rowsCache    map[string]rowCacheEntry
 	eraCache     map[string]EraBuckets
 	durCache     map[string]DurationCDF
 	shapeCache   map[string]Shape
 
+	featureMu   sync.RWMutex
 	featureConn *sql.DB
 	featureAt   time.Time
 	embeddings  *EmbeddingsView
@@ -133,28 +135,33 @@ func (l *Library) LabelsByTrack() map[string][]string {
 	return data
 }
 
-func (l *Library) matcher(station *config.Station) rules.Matcher {
+func stationKey(st *config.Station) string {
+	if st == nil {
+		return "nil"
+	}
+	b, _ := json.Marshal(st)
+	return st.ID + "|" + string(b)
+}
+
+func (l *Library) matcher(station *config.Station) (rules.Matcher, error) {
 	stamp := l.indexStamp()
 	alias := l.currentAliasStamp()
-	key := station.ID + "|" + stamp
+	key := stationKey(station) + "|" + stamp + "|" + itoa64(alias)
 	l.mu.Lock()
-	m := l.matcherCache[key]
-	need := m == nil || alias != l.aliasCached
-	if need {
-		labels := l.labelsCache
-		l.mu.Unlock()
-		if labels == nil {
-			labels = l.LabelsByTrack()
-		}
-		m, _ = rules.StationMatcherWith(l.Conn, station, labels)
-		l.mu.Lock()
-		l.matcherCache[key] = m
-		l.aliasCached = alias
-		l.mu.Unlock()
-		return m
-	}
+	m, ok := l.matcherCache[key]
 	l.mu.Unlock()
-	return m
+	if ok {
+		return m, nil
+	}
+	labels := l.LabelsByTrack()
+	m, err := rules.StationMatcherWith(l.Conn, station, labels)
+	if err != nil {
+		return nil, err
+	}
+	l.mu.Lock()
+	l.matcherCache[key] = m
+	l.mu.Unlock()
+	return m, nil
 }
 
 // StationRows returns the station's eligible rows.
@@ -166,17 +173,28 @@ func (l *Library) StationRows(station *config.Station) []*model.Track {
 		}
 		return rows
 	}
+	stamp := l.indexStamp()
+	key := stationKey(station)
 	l.mu.Lock()
-	entry, ok := l.rowsCache[station.ID]
-	if ok && entry.station == station && time.Since(entry.at) < 5*time.Second {
+	entry, ok := l.rowsCache[key]
+	if ok && entry.stamp == stamp && time.Since(entry.at) < 5*time.Second {
 		rows := entry.rows
 		l.mu.Unlock()
 		return rows
 	}
 	l.mu.Unlock()
-	rows, fallback := rules.StationMatch(l.Conn, station, l.matcher(station))
+	m, err := l.matcher(station)
+	if err != nil {
+		log.Printf("picker: station %s rules: %v", station.ID, err)
+		return nil
+	}
+	rows, fallback, err := rules.StationMatchWith(l.Conn, station, m)
+	if err != nil {
+		log.Printf("picker: station %s match: %v", station.ID, err)
+		return nil
+	}
 	l.mu.Lock()
-	l.rowsCache[station.ID] = rowCacheEntry{station: station, at: time.Now(), rows: rows, fallback: fallback}
+	l.rowsCache[key] = rowCacheEntry{stamp: stamp, at: time.Now(), rows: rows, fallback: fallback}
 	l.mu.Unlock()
 	return rows
 }
@@ -198,7 +216,7 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 		rows, _ := l.PlayableTracks()
 		return ShapeOf(rows)
 	}
-	key := station.ID + "|" + l.indexStamp()
+	key := stationKey(station) + "|" + l.indexStamp()
 	l.mu.Lock()
 	if v, ok := l.shapeCache[key]; ok {
 		l.mu.Unlock()
@@ -217,9 +235,9 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 }
 
 func (l *Library) EraBuckets(station *config.Station) EraBuckets {
-	key := ""
+	key := "nil|" + l.indexStamp()
 	if station != nil {
-		key = station.ID + "|" + l.indexStamp()
+		key = stationKey(station) + "|" + l.indexStamp()
 	}
 	l.mu.Lock()
 	if v, ok := l.eraCache[key]; ok {
@@ -235,9 +253,9 @@ func (l *Library) EraBuckets(station *config.Station) EraBuckets {
 }
 
 func (l *Library) DurationCDF(station *config.Station) DurationCDF {
-	key := ""
+	key := "nil|" + l.indexStamp()
 	if station != nil {
-		key = station.ID + "|" + l.indexStamp()
+		key = stationKey(station) + "|" + l.indexStamp()
 	}
 	l.mu.Lock()
 	if v, ok := l.durCache[key]; ok {
@@ -256,25 +274,40 @@ func (l *Library) DurationCDF(station *config.Station) DurationCDF {
 	return v
 }
 
-func (l *Library) featureStore() *sql.DB {
+// withFeatureStore runs fn against the cached read-only feature store. A
+// write-locked replacement closes the old connection only after all readers
+// have finished with it.
+func (l *Library) withFeatureStore(fn func(*sql.DB) error) error {
 	if !config.Analysis {
 		return nil
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
+	l.featureMu.RLock()
+	conn := l.featureConn
+	if conn != nil && time.Since(l.featureAt) <= time.Minute {
+		defer l.featureMu.RUnlock()
+		return fn(conn)
+	}
+	l.featureMu.RUnlock()
+	l.featureMu.Lock()
 	if l.featureConn == nil || time.Since(l.featureAt) > time.Minute {
 		if l.featureConn != nil {
 			_ = l.featureConn.Close()
+			l.featureConn = nil
 		}
 		l.featureAt = time.Now()
-		conn, err := features.Connect("", false, true)
-		if err != nil {
-			l.featureConn = nil
-		} else {
-			l.featureConn = conn
+		opened, err := features.Connect("", false, true)
+		if err == nil {
+			l.featureConn = opened
 		}
 	}
-	return l.featureConn
+	conn = l.featureConn
+	l.featureMu.Unlock()
+	if conn == nil {
+		return nil
+	}
+	l.featureMu.RLock()
+	defer l.featureMu.RUnlock()
+	return fn(conn)
 }
 
 func (l *Library) modelID() string {
@@ -312,9 +345,8 @@ func (l *Library) Ranker() Scorer {
 }
 
 func (l *Library) Embeddings() *EmbeddingsView {
-	storeConn := l.featureStore()
 	model := l.modelID()
-	if storeConn == nil || model == "" {
+	if model == "" {
 		return nil
 	}
 	l.mu.Lock()
@@ -324,8 +356,13 @@ func (l *Library) Embeddings() *EmbeddingsView {
 		return v
 	}
 	l.mu.Unlock()
-	emb, err := features.EmbeddingsFor(storeConn, model)
-	if err != nil {
+	var emb *features.Embeddings
+	err := l.withFeatureStore(func(conn *sql.DB) error {
+		var qerr error
+		emb, qerr = features.EmbeddingsFor(conn, model)
+		return qerr
+	})
+	if err != nil || emb == nil {
 		return nil
 	}
 	view := &EmbeddingsView{IDs: emb.IDs, Rows: emb.Rows, Vectors: emb.Vectors, Width: emb.Width}
@@ -337,10 +374,6 @@ func (l *Library) Embeddings() *EmbeddingsView {
 }
 
 func (l *Library) Tags() map[string][]float32 {
-	storeConn := l.featureStore()
-	if storeConn == nil {
-		return map[string][]float32{}
-	}
 	l.mu.Lock()
 	if l.tagsCache != nil && time.Since(l.tagsAt) <= time.Minute {
 		v := l.tagsCache
@@ -349,18 +382,21 @@ func (l *Library) Tags() map[string][]float32 {
 	}
 	l.mu.Unlock()
 	out := map[string][]float32{}
-	if TaggerModelID != nil {
-		if id, err := TaggerModelID(config.TaggerDir); err == nil && id != "" {
-			version := features.TagVersion(id)
-			if rows, err := features.TagsByTrack(storeConn, version); err == nil {
-				for id, vals := range rows {
-					slice := make([]float32, 9)
-					copy(slice, vals[:])
-					out[id] = slice
+	_ = l.withFeatureStore(func(conn *sql.DB) error {
+		if TaggerModelID != nil {
+			if id, err := TaggerModelID(config.TaggerDir); err == nil && id != "" {
+				version := features.TagVersion(id)
+				if rows, err := features.TagsByTrack(conn, version); err == nil {
+					for id, vals := range rows {
+						slice := make([]float32, 9)
+						copy(slice, vals[:])
+						out[id] = slice
+					}
 				}
 			}
 		}
-	}
+		return nil
+	})
 	l.mu.Lock()
 	l.tagsCache = out
 	l.tagsAt = time.Now()
@@ -369,10 +405,6 @@ func (l *Library) Tags() map[string][]float32 {
 }
 
 func (l *Library) BPM() map[string]float64 {
-	storeConn := l.featureStore()
-	if storeConn == nil {
-		return map[string]float64{}
-	}
 	l.mu.Lock()
 	if l.bpmCache != nil && time.Since(l.bpmAt) <= time.Minute {
 		v := l.bpmCache
@@ -380,10 +412,14 @@ func (l *Library) BPM() map[string]float64 {
 		return v
 	}
 	l.mu.Unlock()
-	out, err := features.ScalarByTrack(storeConn, "ll_rhythm_bpm")
-	if err != nil || out == nil {
-		out = map[string]float64{}
-	}
+	out := map[string]float64{}
+	_ = l.withFeatureStore(func(conn *sql.DB) error {
+		vals, err := features.ScalarByTrack(conn, "ll_rhythm_bpm")
+		if err == nil && vals != nil {
+			out = vals
+		}
+		return nil
+	})
 	l.mu.Lock()
 	l.bpmCache = out
 	l.bpmAt = time.Now()
@@ -392,9 +428,9 @@ func (l *Library) BPM() map[string]float64 {
 }
 
 func (l *Library) TransitionScale(station *config.Station) TransitionScale {
-	key := ""
+	key := "nil|" + l.indexStamp()
 	if station != nil {
-		key = station.ID + "|" + l.indexStamp()
+		key = stationKey(station) + "|" + l.indexStamp()
 	}
 	l.mu.Lock()
 	if v, ok := l.transCache[key]; ok && time.Since(l.transAt[key]) < time.Minute {
@@ -459,15 +495,15 @@ func (l *Library) DurationOf(trackID string) int {
 }
 
 func (l *Library) replayGain(trackID string) *float64 {
-	storeConn := l.featureStore()
-	if storeConn == nil {
+	var gain *float64
+	_ = l.withFeatureStore(func(conn *sql.DB) error {
+		f, err := features.Get(conn, trackID)
+		if err == nil && f != nil {
+			gain = f.ReplayGain
+		}
 		return nil
-	}
-	f, err := features.Get(storeConn, trackID)
-	if err != nil || f == nil {
-		return nil
-	}
-	return f.ReplayGain
+	})
+	return gain
 }
 
 func (l *Library) Full(row *model.Track) *model.Track {

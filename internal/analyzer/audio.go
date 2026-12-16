@@ -34,6 +34,7 @@ var archives = map[string]archiveSpec{
 	"amd64":  {"essentia-extractor-v2.1_beta2-linux-x86_64.tar.gz", "2413b637c49421fbb417db8987dc4badac443dab"},
 	"i686":   {"essentia-extractor-v2.1_beta2-linux-i686.tar.gz", "0239c6af06cac710eb41ab22a3295f7ca7de6f2b"},
 	"i386":   {"essentia-extractor-v2.1_beta2-linux-i686.tar.gz", "0239c6af06cac710eb41ab22a3295f7ca7de6f2b"},
+	"386":    {"essentia-extractor-v2.1_beta2-linux-i686.tar.gz", "0239c6af06cac710eb41ab22a3295f7ca7de6f2b"},
 }
 
 type ExtractorError struct{ Msg string }
@@ -170,10 +171,15 @@ func CheckVersion(doc map[string]any) error {
 
 // Run executes one track and returns the parsed JSON document.
 func Run(binary, audio, output string, timeout time.Duration) (map[string]any, error) {
+	return RunContext(context.Background(), binary, audio, output, timeout)
+}
+
+// RunContext is Run with cancellation from the caller.
+func RunContext(parent context.Context, binary, audio, output string, timeout time.Duration) (map[string]any, error) {
 	if timeout <= 0 {
 		timeout = 900 * time.Second
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, audio, output)
 	var stdout, stderr bytes.Buffer
@@ -225,6 +231,8 @@ func descriptorName(path string) string {
 // Flatten returns the 443 scalar leaves, sorted by descriptor name.
 func Flatten(doc map[string]any) ([]string, []float32, error) {
 	scalars := map[string]float64{}
+	seenPath := map[string]string{}
+	var collision error
 	var walk func(node any, path string)
 	walk = func(node any, path string) {
 		switch v := node.(type) {
@@ -235,19 +243,38 @@ func Flatten(doc map[string]any) ([]string, []float32, error) {
 		case bool:
 			return
 		case float64:
-			scalars[descriptorName(path)] = v
+			name := descriptorName(path)
+			if prev, ok := seenPath[name]; ok && prev != path {
+				collision = &ExtractorError{fmt.Sprintf("extractor descriptor names collide: %s and %s -> %s", prev, path, name)}
+				return
+			}
+			seenPath[name] = path
+			scalars[name] = v
 		case int:
-			scalars[descriptorName(path)] = float64(v)
+			name := descriptorName(path)
+			if prev, ok := seenPath[name]; ok && prev != path {
+				collision = &ExtractorError{fmt.Sprintf("extractor descriptor names collide: %s and %s -> %s", prev, path, name)}
+				return
+			}
+			seenPath[name] = path
+			scalars[name] = float64(v)
 		case int64:
-			scalars[descriptorName(path)] = float64(v)
+			name := descriptorName(path)
+			seenPath[name] = path
+			scalars[name] = float64(v)
 		case json.Number:
 			f, err := v.Float64()
 			if err == nil {
-				scalars[descriptorName(path)] = f
+				name := descriptorName(path)
+				seenPath[name] = path
+				scalars[name] = f
 			}
 		}
 	}
 	walk(doc, "")
+	if collision != nil {
+		return nil, nil, collision
+	}
 	names := make([]string, 0, len(scalars))
 	for n := range scalars {
 		names = append(names, n)
@@ -293,7 +320,21 @@ func FlattenVectors(doc map[string]any) ([]string, []float32, error) {
 			return nil, nil, &ExtractorError{fmt.Sprintf("expected lowlevel.%s.mean with %d values, got %s", g.group, g.length, got)}
 		}
 		for i, raw := range arr {
-			f, _ := raw.(float64)
+			var f float64
+			switch x := raw.(type) {
+			case float64:
+				f = x
+			case int:
+				f = float64(x)
+			case json.Number:
+				v, err := x.Float64()
+				if err != nil {
+					return nil, nil, &ExtractorError{fmt.Sprintf("lowlevel.%s.mean[%d] is not numeric", g.group, i)}
+				}
+				f = v
+			default:
+				return nil, nil, &ExtractorError{fmt.Sprintf("lowlevel.%s.mean[%d] is not numeric", g.group, i)}
+			}
 			names = append(names, fmt.Sprintf("%s_%02d", g.group, i))
 			values = append(values, float32(f))
 		}

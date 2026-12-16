@@ -578,9 +578,20 @@ func isWordSeparator(r rune) bool {
 // library uses most. It runs without a transaction of its own because Python
 // calls it inside the rebuild's transaction; store.Relabel manages each move.
 func UnifySpellings(db *sql.DB) int {
-	rows, err := store.LabelCounts(db)
+	var merged int
+	_ = store.WithTx(db, func(tx *sql.Tx) error {
+		var err error
+		merged, err = UnifySpellingsTx(tx)
+		return err
+	})
+	return merged
+}
+
+// UnifySpellingsTx collapses spelling variants inside the caller's transaction.
+func UnifySpellingsTx(tx *sql.Tx) (int, error) {
+	rows, err := store.LabelCountsTx(tx)
 	if err != nil || len(rows) == 0 {
-		return 0
+		return 0, err
 	}
 	type winner struct {
 		label string
@@ -608,12 +619,12 @@ func UnifySpellings(db *sql.DB) int {
 		if row.Label == target {
 			continue
 		}
-		if err := store.Relabel(db, target, row.Label); err != nil {
-			continue
+		if err := store.RelabelTx(tx, target, row.Label); err != nil {
+			return merged, err
 		}
 		merged++
 	}
-	return merged
+	return merged, nil
 }
 
 // ---------------------------------------------------------------- alias editing
@@ -712,11 +723,20 @@ func RemoveAlias(source string) bool {
 //
 // Returns how many stored labels the rule now covers.
 func Merge(db *sql.DB, labels []string, into string, relabel bool) int {
+	n, _ := MergeE(db, labels, into, relabel)
+	return n
+}
+
+// MergeE is Merge with an error result for caller transactions/handlers.
+func MergeE(db *sql.DB, labels []string, into string, relabel bool) (int, error) {
 	target := Pretty(strings.TrimSpace(into))
 	if target == "" {
-		return 0
+		return 0, nil
 	}
-	counts, _ := store.LabelCounts(db)
+	counts, err := store.LabelCounts(db)
+	if err != nil {
+		return 0, err
+	}
 	covered := 0
 	for _, label := range labels {
 		label = strings.TrimSpace(label)
@@ -728,7 +748,7 @@ func Merge(db *sql.DB, labels []string, into string, relabel bool) int {
 			continue // already there: nothing to move, nothing worth remembering
 		}
 		if err := AddAlias(label, target); err != nil {
-			continue
+			return covered, err
 		}
 		keys := map[string]bool{
 			Fold(canon):                  true,
@@ -740,8 +760,10 @@ func Merge(db *sql.DB, labels []string, into string, relabel bool) int {
 			}
 		}
 		if relabel {
-			_ = store.Relabel(db, target, canon)
+			if err := store.Relabel(db, target, canon); err != nil {
+				return covered, err
+			}
 		}
 	}
-	return covered
+	return covered, nil
 }

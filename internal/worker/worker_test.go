@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/rxavier/spica/internal/jobs"
@@ -22,5 +23,12 @@ func TestEveryJobKindHasAHandler(t *testing.T) {
 		if Handlers[f.kind] == nil {
 			t.Fatalf("followup kind %s has no handler", f.kind)
 		}
+	}
+}
+
+func TestRunTaskRecoversPanic(t *testing.T) {
+	err := runTask(func() error { panic("boom") })
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("panic not converted: %v", err)
 	}
 }

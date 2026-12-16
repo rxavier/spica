@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"errors"
 	"strings"
-	"sync"
 )
 
 // FeatureSchema is the analysis.db schema, matching the Python query module.
@@ -161,14 +160,6 @@ func EnsureFeatureSchema(conn *sql.DB) error {
 	})
 }
 
-// Dims are memoized per *sql.DB (the file identity is the pool's identity for its
-// lifetime), invalidated by SetDims. The lock is held across a cache miss so a
-// concurrent SetDims cannot race a stale read into the cache.
-var (
-	dimsMu    sync.RWMutex
-	dimsCache = map[*sql.DB]map[string][]string{}
-)
-
 // StoreFile returns the file this connection points at; "" for an in-memory db.
 func StoreFile(conn *sql.DB) (string, error) {
 	rows, err := conn.Query("PRAGMA database_list")
@@ -190,62 +181,28 @@ func StoreFile(conn *sql.DB) (string, error) {
 	return textValue(file), rows.Err()
 }
 
-func dimsLookupLocked(conn *sql.DB, kind string) ([]string, bool) {
-	byKind, ok := dimsCache[conn]
-	if !ok {
-		return nil, false
-	}
-	names, ok := byKind[kind]
-	return names, ok
-}
-
 // Dims returns the registered dimension names for kind in ordinal order.
 func Dims(conn *sql.DB, kind string) ([]string, error) {
-	dimsMu.RLock()
-	if names, ok := dimsLookupLocked(conn, kind); ok {
-		out := append([]string(nil), names...)
-		dimsMu.RUnlock()
-		return out, nil
-	}
-	dimsMu.RUnlock()
-
-	dimsMu.Lock()
-	defer dimsMu.Unlock()
-	if names, ok := dimsLookupLocked(conn, kind); ok {
-		return append([]string(nil), names...), nil
-	}
 	rows, err := conn.Query(
 		"SELECT name FROM feature_dims WHERE kind = ? ORDER BY ordinal", kind)
 	if err != nil {
 		return nil, err
 	}
+	defer rows.Close()
 	names := make([]string, 0)
 	for rows.Next() {
 		var name sql.NullString
 		if err := rows.Scan(&name); err != nil {
-			rows.Close()
 			return nil, err
 		}
 		names = append(names, textValue(name))
 	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		return nil, err
-	}
-	rows.Close()
-	byKind := dimsCache[conn]
-	if byKind == nil {
-		byKind = map[string][]string{}
-		dimsCache[conn] = byKind
-	}
-	byKind[kind] = names
-	return append([]string(nil), names...), nil
+	return names, rows.Err()
 }
 
-// SetDims records dimension names in order, inserting missing rows and
-// invalidating the in-process cache for this connection and kind.
+// SetDims records dimension names in order, inserting missing rows.
 func SetDims(conn *sql.DB, kind string, names []string) error {
-	err := withTx(conn, func(tx *sql.Tx) error {
+	return withTx(conn, func(tx *sql.Tx) error {
 		stmt, err := tx.Prepare(
 			"INSERT OR IGNORE INTO feature_dims (kind, name, ordinal) VALUES (?,?,?)")
 		if err != nil {
@@ -259,18 +216,6 @@ func SetDims(conn *sql.DB, kind string, names []string) error {
 		}
 		return nil
 	})
-	if err != nil {
-		return err
-	}
-	dimsMu.Lock()
-	if byKind, ok := dimsCache[conn]; ok {
-		delete(byKind, kind)
-		if len(byKind) == 0 {
-			delete(dimsCache, conn)
-		}
-	}
-	dimsMu.Unlock()
-	return nil
 }
 
 // InsertFeature replaces one track_features row.

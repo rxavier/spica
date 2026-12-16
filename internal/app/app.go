@@ -325,7 +325,9 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	_ = features.EnsureExistingStore()
+	if err := features.EnsureExistingStore(); err != nil {
+		log.Printf("analysis store migration: %v", err)
+	}
 	if _, err := state.Library(); err != nil {
 		return err
 	}
@@ -346,8 +348,10 @@ func Run(ctx context.Context) error {
 		addr = ":8030"
 	}
 	server := &http.Server{
-		Addr:    addr,
-		Handler: web.Handler(),
+		Addr:              addr,
+		Handler:           web.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 	errc := make(chan error, 1)
 	go func() {
@@ -363,7 +367,7 @@ func Run(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
-		mixer.Close()
+		mixer.CloseSession()
 		return nil
 	case err := <-errc:
 		return err

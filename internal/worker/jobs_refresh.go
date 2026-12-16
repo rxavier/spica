@@ -12,15 +12,15 @@ import (
 )
 
 // Handler runs one job kind.
-type Handler func(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error)
+type Handler func(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error)
 
-func RunRefresh(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	_ = jobs.Progress(conn, jobID, 0, 2)
 	log("refresh: indexing the library")
-	indexed, err := navidrome.RebuildIndex(context.Background(), conn, log, true)
+	indexed, err := navidrome.RebuildIndex(ctx, conn, log, true)
 	if err != nil {
 		return nil, err
 	}

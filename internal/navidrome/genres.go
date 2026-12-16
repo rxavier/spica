@@ -30,6 +30,10 @@ func MBGenresByArtist(conn *sql.DB) (map[string][]GenreVote, error) {
 	if err != nil {
 		return nil, err
 	}
+	return parseMBGenreRows(rows), nil
+}
+
+func parseMBGenreRows(rows []store.MBGenreRow) map[string][]GenreVote {
 	out := map[string][]GenreVote{}
 	for _, row := range rows {
 		text := row.Genres
@@ -59,7 +63,7 @@ func MBGenresByArtist(conn *sql.DB) (map[string][]GenreVote, error) {
 			out[row.ArtistKey] = list
 		}
 	}
-	return out, nil
+	return out
 }
 
 // SelectMB returns the artist's genre, singular: whatever MusicBrainz votes for
@@ -121,13 +125,25 @@ func canonicalEntries(entries []GenreVote) []GenreVote {
 // asked for. A file tag is the operator's own assertion and wins outright. Where
 // there is no tag, MusicBrainz speaks next.
 func ApplyGenrePrecedence(conn *sql.DB, logf func(string)) (map[string]int, error) {
+	var out map[string]int
+	err := store.WithTx(conn, func(tx *sql.Tx) error {
+		var err error
+		out, err = ApplyGenrePrecedenceTx(tx, logf)
+		return err
+	})
+	return out, err
+}
+
+// ApplyGenrePrecedenceTx applies precedence inside the caller's transaction.
+func ApplyGenrePrecedenceTx(tx *sql.Tx, logf func(string)) (map[string]int, error) {
 	if logf == nil {
 		logf = func(string) {}
 	}
-	rawMB, err := MBGenresByArtist(conn)
+	rawRows, err := store.MBGenreRowsTx(tx)
 	if err != nil {
 		return nil, err
 	}
+	rawMB := parseMBGenreRows(rawRows)
 	mb := map[string][]string{}
 	for key, vals := range rawMB {
 		names := SelectMB(canonicalEntries(vals))
@@ -136,7 +152,7 @@ func ApplyGenrePrecedence(conn *sql.DB, logf func(string)) (map[string]int, erro
 		}
 	}
 
-	rows, err := store.RecordArtists(conn)
+	rows, err := store.RecordArtistsTx(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -157,23 +173,19 @@ func ApplyGenrePrecedence(conn *sql.DB, logf func(string)) (map[string]int, erro
 	informed := len(informedIDs)
 	tagged := 0
 	if informed > 0 {
-		// Batched by store: one DELETE and one insert loop for the whole rebuild,
-		// and one grouped count query, instead of three statements per track.
-		if err := store.DeleteNonTagLabels(conn, informedIDs); err != nil {
+		if err := store.DeleteNonTagLabelsTx(tx, informedIDs); err != nil {
 			return nil, err
 		}
-		if err := store.InsertLabels(conn, pairs, "musicbrainz"); err != nil {
+		if err := store.InsertLabelsTx(tx, pairs, "musicbrainz"); err != nil {
 			return nil, err
 		}
-		tagged, err = store.CountWithSource(conn, "tag", informedIDs)
+		tagged, err = store.CountWithSourceTx(tx, "tag", informedIDs)
 		if err != nil {
 			return nil, err
 		}
 	}
 
-	// Vetoes are placed from the console, which offers the collapsed vocabulary,
-	// so a refusal has to be compared through canonical().
-	vetoRows, err := store.Vetoes(conn)
+	vetoRows, err := store.VetoesTx(tx)
 	if err != nil {
 		return nil, err
 	}
@@ -188,7 +200,7 @@ func ApplyGenrePrecedence(conn *sql.DB, logf func(string)) (map[string]int, erro
 	}
 	removed := 0
 	if len(vetoes) > 0 {
-		allRows, err := store.AllLabelRows(conn)
+		allRows, err := store.AllLabelRowsTx(tx)
 		if err != nil {
 			return nil, err
 		}
@@ -203,7 +215,7 @@ func ApplyGenrePrecedence(conn *sql.DB, logf func(string)) (map[string]int, erro
 			}
 		}
 		if len(doomed) > 0 {
-			removed, err = store.DeleteLabels(conn, doomed)
+			removed, err = store.DeleteLabelsTx(tx, doomed)
 			if err != nil {
 				return nil, err
 			}

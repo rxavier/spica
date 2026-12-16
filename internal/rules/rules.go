@@ -123,10 +123,10 @@ func StationMatcherWith(db *sql.DB, st *config.Station, byTrack ...map[string][]
 		if config.MinTrackS != 0 && duration != 0 && duration < config.MinTrackS {
 			return false
 		}
-		if st.MinDuration != nil && duration != 0 && duration < *st.MinDuration {
+		if st.MinDuration != nil && *st.MinDuration > 0 && duration != 0 && duration < *st.MinDuration {
 			return false
 		}
-		if st.MaxDuration != nil && duration != 0 && duration > *st.MaxDuration {
+		if st.MaxDuration != nil && *st.MaxDuration > 0 && duration != 0 && duration > *st.MaxDuration {
 			return false
 		}
 		year := row.Year

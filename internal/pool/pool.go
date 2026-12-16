@@ -291,7 +291,7 @@ func rotateTo(st *config.Station, trackID string) bool {
 
 func equalStrings(a, b []string) bool {
 	if len(a) != len(b) {
-		return true
+		return false
 	}
 	for i := range a {
 		if a[i] != b[i] {

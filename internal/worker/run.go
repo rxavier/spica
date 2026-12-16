@@ -289,7 +289,10 @@ func QueueFollowups(conn *sql.DB, seen map[string]int) bool {
 	return queued
 }
 
-func Main() int {
+func Main() int { return MainContext(context.Background()) }
+
+// MainContext runs the worker loop until ctx is cancelled.
+func MainContext(ctx context.Context) int {
 	picker.RankerModelID = models.RankerModelID
 	picker.TaggerModelID = models.TaggerModelID
 	if _, err := bootstrap.Ensure(false); err != nil {
@@ -308,7 +311,9 @@ func Main() int {
 	if stale, err := store.RequeueRunningJobs(conn); err == nil && stale > 0 {
 		fmt.Printf("%d interrupted job(s) queued again\n", stale)
 	}
-	_ = features.EnsureExistingStore()
+	if err := features.EnsureExistingStore(); err != nil {
+		fmt.Printf("analysis store migration: %v\n", err)
+	}
 	QueueModelWork(conn)
 	fmt.Printf("worker ready — polling for jobs every %ds\n", PollSeconds)
 	lastStale := int64(0)
@@ -323,6 +328,9 @@ func Main() int {
 		}
 	}
 	for {
+		if ctx.Err() != nil {
+			return 0
+		}
 		now := time.Now().Unix()
 		if now-lastStale > int64(config.RefreshCheckS) {
 			lastStale = now
@@ -339,7 +347,9 @@ func Main() int {
 		job, err := jobs.Claim(conn)
 		if err != nil {
 			fmt.Printf("could not claim a job: %v\n", err)
-			time.Sleep(PollSeconds * time.Second)
+			if sleepCtx(ctx, PollSeconds) {
+				return 0
+			}
 			continue
 		}
 		if job == nil {
@@ -353,7 +363,9 @@ func Main() int {
 					continue
 				}
 			}
-			time.Sleep(PollSeconds * time.Second)
+			if sleepCtx(ctx, PollSeconds) {
+				return 0
+			}
 			continue
 		}
 		kind, jobID := job.Kind, job.ID
@@ -371,7 +383,7 @@ func Main() int {
 					runErr = fmt.Errorf("panic: %v", r)
 				}
 			}()
-			result, runErr = handler(conn, jobID, func(s string) { log.Print(s) })
+			result, runErr = handler(ctx, conn, jobID, func(s string) { log.Print(s) })
 			return runErr
 		}()
 		if err != nil {
@@ -388,5 +400,16 @@ func Main() int {
 			}
 		}
 		lastIdle = 0
+	}
+}
+
+func sleepCtx(ctx context.Context, seconds int) bool {
+	timer := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-timer.C:
+		return false
 	}
 }

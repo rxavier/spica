@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/atomic"
@@ -694,9 +695,33 @@ func packCounts(known, total int) map[string]any {
 	}
 }
 
+var (
+	coverageMu    sync.Mutex
+	coverageCache = map[*sql.DB]struct {
+		at   time.Time
+		data map[string]any
+	}{}
+)
+
 // CoverageContext combines genre, feature and embedding coverage for both the
-// API and the library page.
+// API and the library page. The SQL counts are cached for five seconds per
+// connection, as in the Python process.
 func CoverageContext(conn *sql.DB) map[string]any {
+	now := time.Now()
+	coverageMu.Lock()
+	entry, ok := coverageCache[conn]
+	if ok && now.Sub(entry.at) < 5*time.Second {
+		base := entry.data
+		coverageMu.Unlock()
+		out := make(map[string]any, len(base)+1)
+		for k, v := range base {
+			out[k] = v
+		}
+		addAnalysisCoverage(conn, out)
+		return out
+	}
+	coverageMu.Unlock()
+
 	counts, err := store.CoverageCounts(conn)
 	if err != nil {
 		counts = store.CoverageCount{}
@@ -715,6 +740,21 @@ func CoverageContext(conn *sql.DB) map[string]any {
 		}
 	}
 	out["years"] = yearsOut
+	coverageMu.Lock()
+	coverageCache[conn] = struct {
+		at   time.Time
+		data map[string]any
+	}{now, out}
+	coverageMu.Unlock()
+	result := make(map[string]any, len(out)+1)
+	for k, v := range out {
+		result[k] = v
+	}
+	addAnalysisCoverage(conn, result)
+	return result
+}
+
+func addAnalysisCoverage(conn *sql.DB, out map[string]any) {
 	extra := features.CoverageFor(conn, func(dir string) (string, error) {
 		if picker.RankerModelID == nil {
 			return "", fmt.Errorf("ranker model id hook not wired")
@@ -724,7 +764,6 @@ func CoverageContext(conn *sql.DB) map[string]any {
 	if extra != nil {
 		out["analysis"] = extra
 	}
-	return out
 }
 
 func writeStations(items []map[string]any) error {

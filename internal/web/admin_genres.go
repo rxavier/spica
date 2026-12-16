@@ -58,7 +58,12 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 	relabel := postValue(r, "relabel")
 	covered := 0
 	if len(labels) > 0 && strings.TrimSpace(into) != "" {
-		covered = genres.Merge(conn, labels, into, relabel != "")
+		var err error
+		covered, err = genres.MergeE(conn, labels, into, relabel != "")
+		if err != nil {
+			http.Error(w, "could not update genres: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if covered > 0 {
 			if stations, err := state.Stations(); err == nil {
 				pool.WritePools(conn, stations, func(string) {})
@@ -94,7 +99,10 @@ func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
 	parseURLForm(r)
 	source := postValue(r, "source")
 	target := postValue(r, "target")
-	genres.Merge(conn, []string{source}, target, false)
+	if _, err := genres.MergeE(conn, []string{source}, target, false); err != nil {
+		http.Error(w, "could not update genres: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	genresPageRedirect(w, fmt.Sprintf("Mapped %s to %s.", source, genres.Pretty(target)))
 }
 
@@ -171,7 +179,10 @@ func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
 		for _, trackID := range tracks {
 			pairs = append(pairs, store.LabelPair{TrackID: trackID, Label: name})
 		}
-		_ = store.InsertLabels(conn, pairs, "manual")
+		if err := store.InsertLabels(conn, pairs, "manual"); err != nil {
+			http.Error(w, "could not assign label: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if stations, err := state.Stations(); err == nil {
 			pool.WritePools(conn, stations, func(string) {})
 		}
@@ -195,8 +206,15 @@ func handleAdminGenresUnassign(w http.ResponseWriter, r *http.Request) {
 		for _, trackID := range tracks {
 			pairs = append(pairs, store.LabelPair{TrackID: trackID, Label: name})
 		}
-		_ = store.VetoLabels(conn, pairs)
-		_ = store.DeleteLabelsForTracks(conn, tracks, name)
+		if err := store.WithTx(conn, func(tx *sql.Tx) error {
+			if err := store.VetoLabelsTx(tx, pairs); err != nil {
+				return err
+			}
+			return store.DeleteLabelsForTracksTx(tx, tracks, name)
+		}); err != nil {
+			http.Error(w, "could not remove label: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
 		if stations, err := state.Stations(); err == nil {
 			pool.WritePools(conn, stations, func(string) {})
 		}

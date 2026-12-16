@@ -11,6 +11,7 @@ import (
 	"github.com/rxavier/spica/internal/app"
 	"github.com/rxavier/spica/internal/audit"
 	"github.com/rxavier/spica/internal/bootstrap"
+	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/liqgen"
 	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/simulate"
@@ -42,9 +43,15 @@ func main() {
 		os.Exit(models.CLI(args, os.Stdout, os.Stderr))
 	case "audit":
 		app.Wire()
+		if err := features.EnsureExistingStore(); err != nil {
+			fmt.Fprintln(os.Stderr, "analysis store migration:", err)
+		}
 		os.Exit(audit.Main(args))
 	case "simulate":
 		app.Wire()
+		if err := features.EnsureExistingStore(); err != nil {
+			fmt.Fprintln(os.Stderr, "analysis store migration:", err)
+		}
 		os.Exit(simulate.Main(args))
 	case "-h", "--help", "help":
 		fmt.Println("usage: spica [serve|bootstrap|liqgen|models <status|sync|rollback>|audit|simulate]")

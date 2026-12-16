@@ -42,12 +42,13 @@ func DBPath() string { return filepath.Join(config.StateDir, "index.db") }
 func Reset() {
 	mu.Lock()
 	defer mu.Unlock()
+	if cur.conn != nil {
+		_ = cur.conn.Close()
+	}
 	cur = state{}
 }
 
-func Conn() (*sql.DB, error) {
-	mu.Lock()
-	defer mu.Unlock()
+func connLocked() (*sql.DB, error) {
 	if cur.conn == nil {
 		conn, err := navidrome.Connect(DBPath())
 		if err != nil {
@@ -56,6 +57,12 @@ func Conn() (*sql.DB, error) {
 		cur.conn = conn
 	}
 	return cur.conn, nil
+}
+
+func Conn() (*sql.DB, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	return connLocked()
 }
 
 func Stations() ([]*config.Station, error) {
@@ -86,11 +93,10 @@ func tracks() (*trackIndex, error) {
 	mu.Lock()
 	defer mu.Unlock()
 	if cur.tracks == nil {
-		conn, err := navidrome.Connect(DBPath())
+		conn, err := connLocked()
 		if err != nil {
 			return nil, err
 		}
-		cur.conn = conn
 		idx, err := store.AllForIndex(conn)
 		if err != nil {
 			return nil, err
@@ -151,24 +157,12 @@ func FindTrack(artist, title string) (*model.Track, error) {
 		hit, ok = t, true
 	}
 	if ok {
-		// Resolve the full row from the index so callers get album/year fields too.
-		conn, err := Conn()
-		if err == nil {
-			if full, err := store.TrackByID(conn, hit.ID); err == nil && full != nil {
-				return full, nil
-			}
-		}
 		return &hit, nil
 	}
 	for _, row := range ti.byArtist[names.Norm(artist)] {
 		if names.WildcardMatch(title, row.Title) {
-			conn, err := Conn()
-			if err == nil {
-				if full, err := store.TrackByID(conn, row.ID); err == nil && full != nil {
-					return full, nil
-				}
-			}
-			return &row, nil
+			copyRow := row
+			return &copyRow, nil
 		}
 	}
 	return nil, nil

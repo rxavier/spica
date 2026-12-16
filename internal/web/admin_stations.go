@@ -539,7 +539,10 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 			break
 		}
 	}
-	_ = writeStations(raw)
+	if err := writeStations(raw); err != nil {
+		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	counts := rebuildPools()
 	if note != "" || scriptChanged {
 		note += " " + applyStationScript()
@@ -605,7 +608,10 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"min_popularity":       nil,
 		"max_popularity":       nil,
 	})
-	_ = writeStations(raw)
+	if err := writeStations(raw); err != nil {
+		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	rebuildPools()
 	applyStationScript()
 	redirectTo(w, "/admin/stations/"+stationID+"?made=1", http.StatusSeeOther)
@@ -685,9 +691,15 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		target["logo"] = "logos/" + name
 		note = "Logo updated."
 	}
-	_ = writeStations(raw)
+	if err := writeStations(raw); err != nil {
+		logoBack(w, stationID, "Could not save stations: "+err.Error(), true)
+		return
+	}
 	pruneLogos(raw)
-	_, _ = state.ReloadStations()
+	if _, err := state.ReloadStations(); err != nil {
+		logoBack(w, stationID, "Could not reload stations: "+err.Error(), true)
+		return
+	}
 	logoBack(w, stationID, note, false)
 }
 
@@ -710,7 +722,10 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 			http.StatusSeeOther)
 		return
 	}
-	_ = writeStations(raw)
+	if err := writeStations(raw); err != nil {
+		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	pruneLogos(raw)
 	for _, stray := range []string{
 		filepath.Join(config.StateDir, "pools", stationID+".m3u"),

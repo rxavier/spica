@@ -166,18 +166,21 @@ func PrepareAudio(path, suffix string) (string, error) {
 		} else if string(magic) == "OggS" {
 			stripped = ".ogg"
 		}
+		dir := filepath.Dir(path)
 		info, err := os.Stat(path)
 		if stripped != "" && err == nil && offset > 0 && offset < info.Size() {
-			target := strings.TrimSuffix(path, filepath.Ext(path)) + ".clean" + stripped
-			if filepath.Base(path) == "track"+stripped {
-				target = strings.TrimSuffix(path, filepath.Ext(path)) + ".clean" + stripped
+			target := filepath.Join(dir, "track"+stripped)
+			if target == path {
+				target = filepath.Join(dir, "track.clean"+stripped)
 			}
 			return copyFrom(path, offset, target)
 		}
 		if suffix == "" {
-			target := strings.TrimSuffix(path, filepath.Ext(path)) + ".mp3"
-			if err := os.Rename(path, target); err != nil {
-				return "", err
+			target := filepath.Join(dir, "track.mp3")
+			if target != path {
+				if err := os.Rename(path, target); err != nil {
+					return "", err
+				}
 			}
 			return target, nil
 		}
@@ -187,12 +190,11 @@ func PrepareAudio(path, suffix string) (string, error) {
 		ext = SniffSuffix(path)
 	}
 	if ext != "" {
-		target := strings.TrimSuffix(path, filepath.Ext(path)) + "." + strings.TrimLeft(ext, ".")
-		if target == path {
-			return path, nil
-		}
-		if err := os.Rename(path, target); err != nil {
-			return "", err
+		target := filepath.Join(filepath.Dir(path), "track."+strings.TrimLeft(ext, "."))
+		if target != path {
+			if err := os.Rename(path, target); err != nil {
+				return "", err
+			}
 		}
 		return target, nil
 	}

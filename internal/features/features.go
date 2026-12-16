@@ -8,11 +8,13 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/db"
+	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -125,73 +127,14 @@ func decodeF32(blob []byte) ([]float32, error) {
 	return out, nil
 }
 
-// halfToFloat converts an IEEE 754 binary16 bit pattern to float32.
-func halfToFloat(h uint16) float32 {
-	sign := uint32(h>>15) << 31
-	exp := uint32((h >> 10) & 0x1F)
-	mant := uint32(h & 0x3FF)
-	var bits uint32
-	switch exp {
-	case 0:
-		if mant == 0 {
-			bits = sign
-		} else {
-			e := int32(-14)
-			m := mant
-			for m&0x400 == 0 {
-				m <<= 1
-				e--
-			}
-			m &= 0x3FF
-			bits = sign | uint32(e+127)<<23 | m<<13
-		}
-	case 31:
-		bits = sign | 0x7F800000 | mant<<13
-	default:
-		bits = sign | (exp+112)<<23 | mant<<13
-	}
-	return math.Float32frombits(bits)
-}
-
-// floatToHalf rounds a float32 to the nearest IEEE 754 binary16.
-func floatToHalf(f float32) uint16 {
-	bits := math.Float32bits(f)
-	sign := uint16((bits >> 16) & 0x8000)
-	exp := int((bits>>23)&0xFF) - 127
-	mant := bits & 0x7FFFFF
-	if exp > 15 {
-		return sign | 0x7C00
-	}
-	if exp < -14 {
-		if exp < -24 {
-			return sign
-		}
-		m := mant | 0x800000
-		shift := uint(-exp - 14 + 13)
-		rounded := (m + (1 << (shift - 1))) >> shift
-		return sign | uint16(rounded)
-	}
-	h := uint32(exp+15)<<10 | mant>>13
-	rem := mant & 0x1FFF
-	if rem > 0x1000 || (rem == 0x1000 && h&1 == 1) {
-		h++
-	}
-	return sign | uint16(h)
-}
-
 func encodeF16(values []float32) []byte {
-	out := make([]byte, len(values)*2)
-	for i, v := range values {
-		binary.LittleEndian.PutUint16(out[i*2:], floatToHalf(v))
-	}
-	return out
+	return models.EncodeFloat16LE(values)
 }
 
 func decodeF16(blob []byte) []float32 {
-	n := len(blob) / 2
-	out := make([]float32, n)
-	for i := 0; i < n; i++ {
-		out[i] = halfToFloat(binary.LittleEndian.Uint16(blob[i*2:]))
+	out, err := models.DecodeFloat16LE(blob)
+	if err != nil {
+		return []float32{}
 	}
 	return out
 }
@@ -696,7 +639,7 @@ func backupStore(conn *sql.DB, log func(string)) (bool, error) {
 	target := source + ".bak"
 	part := target + ".part"
 	_ = os.Remove(part)
-	escaped := filepath.ToSlash(part)
+	escaped := strings.ReplaceAll(filepath.ToSlash(part), "'", "''")
 	if _, err := conn.Exec("VACUUM INTO '" + escaped + "'"); err != nil {
 		_ = os.Remove(part)
 		log(fmt.Sprintf("analysis: could not back up the store (%v); not pruning", err))

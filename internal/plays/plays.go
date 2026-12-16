@@ -6,6 +6,7 @@ package plays
 
 import (
 	"fmt"
+	"log"
 	"strings"
 	"sync"
 
@@ -33,6 +34,20 @@ type LookupFunc func(artist, title string) (TrackInfo, bool)
 // FindTrack implements TrackLookup.
 func (f LookupFunc) FindTrack(artist, title string) (TrackInfo, bool) {
 	return f(artist, title)
+}
+
+// OnError reports ledger write failures; nil logs through the standard logger.
+var OnError func(error)
+
+func reportErr(err error) {
+	if err == nil {
+		return
+	}
+	if OnError != nil {
+		OnError(err)
+		return
+	}
+	log.Printf("plays: ledger write failed: %v", err)
 }
 
 var (
@@ -109,7 +124,7 @@ func recordResolved(st *config.Station, raw string) {
 	if why != "" {
 		source = "dj"
 	}
-	_ = queue.Record(st, rowID, title, artistOut, source, why)
+	reportErr(queue.Record(st, rowID, title, artistOut, source, why))
 }
 
 // Record records one airing from one line of the mixer's now file.
@@ -135,7 +150,7 @@ func RecordTrack(st *config.Station, trackID, title, artist string, source *stri
 			source = &s
 		}
 	}
-	_ = queue.Record(st, trackID, title, artist, *source, why)
+	reportErr(queue.Record(st, trackID, title, artist, *source, why))
 }
 
 // Observe records a title seen on Icecast once per change, for a station without

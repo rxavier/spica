@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -228,19 +229,24 @@ func fillRelease(conn *sql.DB, releaseID string, trackIDs []string, fresh map[st
 	}
 	labels := canonicalLabels(entries)
 	data, _ := json.Marshal(entries)
-	if err := store.RememberReleaseGenres(conn, releaseID, string(data), time.Now().Unix()); err != nil {
-		return false, nil, true, err
-	}
-	if len(labels) > 0 {
-		pairs := make([]store.LabelPair, 0, len(trackIDs)*len(labels))
-		for _, tid := range trackIDs {
-			for _, label := range labels {
-				pairs = append(pairs, store.LabelPair{TrackID: tid, Label: label})
+	if err := store.WithTx(conn, func(tx *sql.Tx) error {
+		if err := store.RememberReleaseGenresTx(tx, releaseID, string(data), time.Now().Unix()); err != nil {
+			return err
+		}
+		if len(labels) > 0 {
+			pairs := make([]store.LabelPair, 0, len(trackIDs)*len(labels))
+			for _, tid := range trackIDs {
+				for _, label := range labels {
+					pairs = append(pairs, store.LabelPair{TrackID: tid, Label: label})
+				}
+			}
+			if err := store.InsertLabelsTx(tx, pairs, "release-group"); err != nil {
+				return err
 			}
 		}
-		if err := store.InsertLabels(conn, pairs, "release-group"); err != nil {
-			return false, nil, true, err
-		}
+		return nil
+	}); err != nil {
+		return false, nil, true, err
 	}
 	return true, labels, true, nil
 }
@@ -250,7 +256,8 @@ type releaseUnit struct {
 	trackIDs  []string
 }
 
-func RunMusicbrainz(conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}
