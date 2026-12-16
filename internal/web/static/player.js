@@ -14,6 +14,11 @@
   let attempt = 0;                 // a newer listen() cancels an older one
   let level = 0;                   // smoothed 0..1 for the level meter
   let wantCodec = "";              // the listener's chosen stream, kept across stations
+  let swapping = false;            // join() is replacing the source; ignore its events
+  let reconnecting = false;
+  let reconnectTimer = 0;
+  let failures = 0;
+  let resumeAt = 0;
 
   function playerbar() {
     return document.querySelector("[data-player]");
@@ -59,11 +64,24 @@
     wave = new Uint8Array(analyser.fftSize);
     src.connect(analyser);
     analyser.connect(ctx.destination);
+    ctx.onstatechange = ensureContext;
     return true;
+  }
+
+  // Chrome can suspend an AudioContext after the tab loses focus or the output
+  // device changes; the media element keeps advancing while the graph goes mute.
+  // Kick it awake on the next media event, animation frame or user gesture.
+  function ensureContext() {
+    if (!ctx || ctx.state === "running") return;
+    const now = performance.now();
+    if (now - resumeAt < 1000) return;
+    resumeAt = now;
+    ctx.resume().catch(() => {});
   }
 
   function draw() {
     if (!analyser) { raf = 0; return; }
+    ensureContext();
     analyser.getByteTimeDomainData(wave);
     let sum = 0;
     for (let i = 0; i < wave.length; i++) {
@@ -79,7 +97,7 @@
 
   function animate() {
     if (!wire()) return;
-    ctx.resume();
+    ensureContext();
     if (!raf) raf = requestAnimationFrame(draw);
   }
 
@@ -115,15 +133,23 @@
   }
 
   let beat = null;
+  let watch = null;
   let beatCleanup = null;
 
   function stopBeat() {
     if (beat) clearInterval(beat);
+    if (watch) clearInterval(watch);
     beat = null;
+    watch = null;
     if (beatCleanup) {
       beatCleanup();
       beatCleanup = null;
     }
+  }
+
+  function clearReconnect() {
+    if (reconnectTimer) clearTimeout(reconnectTimer);
+    reconnectTimer = 0;
   }
 
   // The radio only talks when somebody can hear it, and a socket is not proof of
@@ -134,18 +160,18 @@
     let seen = 0;
     let stalled = 0;
     let primed = false;  // nothing has had a chance to advance yet
+    let lastTick = performance.now();
     // "timeupdate" only fires while audio is actually advancing, which is what
     // "somebody can hear this" means. A closed mount does not always raise
-    // "error" — it just stops delivering bytes.
-    const onTick = function () { ticks++; };
+    // "error" — it just stops delivering bytes, so a silent stall gets a fresh
+    // stream instead of leaving the page pretending to play.
+    const onTick = function () { ticks++; lastTick = performance.now(); };
     stream.addEventListener("timeupdate", onTick);
     const ping = function () {
+      ensureContext();
       if (primed && ticks === seen) {
         if (++stalled >= 2) {            // two beats with no audio moving
-          stopBeat();
-          stream.pause();
-          setPill("off air");
-          stopAnimation();
+          reconnect("stalled");
           return;
         }
       } else if (ticks !== seen) {
@@ -155,6 +181,10 @@
       primed = true;
       fetch("/s/" + station + "/hear", { method: "POST", keepalive: true }).catch(function () {});
     };
+    watch = setInterval(function () {
+      if (!wanted || !playing) return;
+      if (performance.now() - lastTick > 15000) reconnect("stalled");
+    }, 5000);
     beatCleanup = function () { stream.removeEventListener("timeupdate", onTick); };
     ping();
     beat = setInterval(ping, 20000);
@@ -170,6 +200,7 @@
   async function join(src) {
     // The same URL twice is not a reload: a first attempt made while the mount was
     // still closed would leave the element stuck on that failure forever.
+    swapping = true;
     stream.pause();
     stream.src = src + (src.includes("?") ? "&" : "?") + "t=" + Date.now();
     stream.load();
@@ -178,7 +209,45 @@
       return true;
     } catch {
       return false;
+    } finally {
+      swapping = false;
     }
+  }
+
+  function reconnect(reason) {
+    if (!wanted || reconnecting || swapping) return;
+    reconnecting = true;
+    stopBeat();
+    clearReconnect();
+    setPill("tuning", "tuning");
+    stopAnimation();
+    const station = current;
+    const delay = Math.min(5000, 300 * Math.pow(2, Math.min(failures, 4)));
+    reconnectTimer = setTimeout(async function () {
+      reconnectTimer = 0;
+      if (!wanted || current !== station) {
+        reconnecting = false;
+        return;
+      }
+      const codec = chosenStream();
+      const src = "/listen/" + station + (codec ? "/" + codec : "");
+      const ok = await join(src);
+      if (!wanted || current !== station) {
+        reconnecting = false;
+        return;
+      }
+      if (ok) {
+        failures = 0;
+        reconnecting = false;
+        setPill("live", "live");
+        startBeat(station);
+      } else {
+        failures++;
+        reconnecting = false;
+        setPill("tuning", "tuning");
+        reconnect("retry");
+      }
+    }, delay);
   }
 
   async function listen() {
@@ -186,6 +255,9 @@
     if (!bar) return;
     const mine = ++attempt;
     wanted = true;
+    clearReconnect();
+    reconnecting = false;
+    failures = 0;
     const { start, state: stateUrl, station } = bar.dataset;
     // Through the relay, so the picker can tell a browser from a VLC. A station
     // with more than one stream plays the one picked in the format selector.
@@ -221,6 +293,9 @@
     attempt++;
     playing = false;
     wanted = false;
+    clearReconnect();
+    reconnecting = false;
+    failures = 0;
     stopBeat();
     stream.pause();
     stream.removeAttribute("src");
@@ -388,37 +463,50 @@
     }
   }
 
+  stream.addEventListener("timeupdate", ensureContext);
   stream.addEventListener("playing", () => {
     playing = true;
+    reconnecting = false;
     setPill("live", "live");
     animate();
   });
-  stream.addEventListener("pause", () => { playing = false; setPill("off air"); stopAnimation(); });
-  stream.addEventListener("ended", () => {
-    playing = false;
-    setPill("press play");
-    stopAnimation();
-    stopBeat();  // nothing is being heard any more, so stop claiming otherwise
-  });
-  stream.addEventListener("error", () => {
-    if (!wanted) return;
+  stream.addEventListener("pause", () => {
+    if (swapping || reconnecting) return;
     playing = false;
     setPill("off air");
     stopAnimation();
-    // The mount closed underneath us. Without this the page keeps posting its
-    // heartbeat every 20 s and the station keeps picking for an empty room.
+  });
+  stream.addEventListener("ended", () => {
+    if (swapping) return;
+    playing = false;
+    stopAnimation();
     stopBeat();
+    if (wanted) {
+      reconnect("ended");
+      return;
+    }
+    setPill("press play");
+  });
+  stream.addEventListener("error", () => {
+    if (!wanted || swapping) return;
+    playing = false;
+    stopAnimation();
+    // The mount closed underneath us or the browser stalled; rejoin rather than
+    // leaving the page posting heartbeats for a stream nobody can hear.
+    reconnect("error");
   });
 
   // A backgrounded tab stops polling — browsers throttle timers to about once a
   // minute — so coming back to the page could show the previous track for a minute
   // before the next tick arrived. Ask for a fresh fragment the moment it is visible.
   document.addEventListener("visibilitychange", () => {
+    ensureContext();
     if (document.visibilityState !== "visible" || !window.htmx) return;
     document.querySelectorAll("[data-refresh-visible]").forEach((el) => {
       htmx.trigger(el, "refresh");
     });
   });
+  document.addEventListener("pointerdown", ensureContext, { passive: true });
 
   // A boosted admin navigation swaps the shell in place, so the browser keeps the
   // old scroll position. A new page starts at the top.
