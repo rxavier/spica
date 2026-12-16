@@ -234,73 +234,11 @@ func migrateIndexSchema(conn *sql.DB) error {
 }
 
 // ReplaceTracks replaces the whole tracks projection, preserving fetched
-// MusicBrainz years for ids that survive the rebuild.
+// MusicBrainz years for ids that survive the rebuild and the first-seen time of
+// tracks already in the index.
 func ReplaceTracks(conn *sql.DB, rows []model.Track) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		// The MusicBrainz year is knowledge about the recording, fetched a request at
-		// a time; a projection of the library must not throw it away.
-		years := make([]struct {
-			year int64
-			id   string
-		}, 0)
-		yearRows, err := tx.Query("SELECT id, mbz_year FROM tracks WHERE mbz_year != 0")
-		if err != nil {
-			return err
-		}
-		for yearRows.Next() {
-			var (
-				id   string
-				year int64
-			)
-			if err := yearRows.Scan(&id, &year); err != nil {
-				yearRows.Close()
-				return err
-			}
-			years = append(years, struct {
-				year int64
-				id   string
-			}{year, id})
-		}
-		if err := yearRows.Err(); err != nil {
-			yearRows.Close()
-			return err
-		}
-		yearRows.Close()
-
-		if _, err := tx.Exec("DELETE FROM tracks"); err != nil {
-			return err
-		}
-		insert, err := tx.Prepare(
-			"INSERT INTO tracks (" + TrackColumns +
-				") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-		if err != nil {
-			return err
-		}
-		defer insert.Close()
-		for _, row := range rows {
-			if _, err := insert.Exec(
-				row.ID, row.URI, row.Title, row.Artist, row.Album, row.AlbumID,
-				row.TrackNo, row.Year, row.Genre, row.Duration, row.FetchedAt,
-				row.MbzAlbum, row.MbzRecording, row.ArtistID, row.AlbumArtist,
-				row.AlbumArtistID, row.AlbumArtistKey, nullableFloat(row.ReplayGainGain),
-				nullableFloat(row.ReplayGainPeak), row.Suffix,
-			); err != nil {
-				return err
-			}
-		}
-		if len(years) > 0 {
-			update, err := tx.Prepare("UPDATE tracks SET mbz_year = ? WHERE id = ?")
-			if err != nil {
-				return err
-			}
-			defer update.Close()
-			for _, y := range years {
-				if _, err := update.Exec(y.year, y.id); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return ReplaceTracksTx(tx, rows)
 	})
 }
 

@@ -1162,3 +1162,13 @@ details summary { cursor: pointer; }
 
 /* Faceted dropdown availability */
 .lib-dropdowns .ms-panel label[data-available="0"] { display: none; }
+
+.new-filter {
+  display: inline-flex; align-items: center; gap: .4rem; cursor: pointer;
+  padding: .42rem .62rem; border: 1px solid var(--line); border-radius: 8px;
+  background: var(--ivory-2); color: var(--soft);
+  font: 600 .64rem/1 var(--display); letter-spacing: .1em; text-transform: uppercase;
+  white-space: nowrap;
+}
+.new-filter input { margin: 0; }
+.new-filter.off { opacity: .5; cursor: default; }

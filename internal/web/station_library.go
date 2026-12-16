@@ -104,6 +104,7 @@ type libRow struct {
 	Direct                            string
 	Plays                             bool
 	Search                            string
+	FetchedAt                         int64
 	TagCells                          []libTagCell
 }
 
@@ -146,6 +147,9 @@ type libView struct {
 	TrackTotal  int
 	TagPercent  float64
 	TagsEnabled bool
+	HasSavedAt  bool
+	NewOnly     bool
+	NewCount    int
 	Stale       []string
 	FacetJSON   string
 
@@ -474,6 +478,12 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 	if dir != "desc" {
 		dir = "asc"
 	}
+	savedAt := int64(intOrZero(item["saved_at"]))
+	hasSavedAt := savedAt > 0
+	newOnly := strings.TrimSpace(params.Get("new")) != "" && strings.TrimSpace(params.Get("new")) != "0"
+	if !hasSavedAt {
+		newOnly = false
+	}
 
 	labelsByTrack, _ := store.LabelsByTrack(conn)
 	tagsByTrack := currentTagMap()
@@ -567,7 +577,8 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 			Genres:       labels, GenreText: genreText, GenreForms: genreForms,
 			Tags: tagValues, HasTags: hasTags, Pop: pop,
 			Direct: lineup.Direct(t.ID), Plays: lineup.Plays(t.ID),
-			Search: names.NameKey(artist + " " + album + " " + t.Title),
+			Search:    names.NameKey(artist + " " + album + " " + t.Title),
+			FetchedAt: t.FetchedAt,
 		})
 	}
 
@@ -680,6 +691,9 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		if q != "" && !strings.Contains(row.Search, qNeedle) {
 			return false
 		}
+		if newOnly && ignore != "new" && row.FetchedAt <= savedAt {
+			return false
+		}
 		if ignore != "artist" && len(wantedArtists) > 0 && !wantedArtists[row.ArtistKey] {
 			return false
 		}
@@ -735,6 +749,14 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		return true
 	}
 
+	newCount := 0
+	if hasSavedAt {
+		for _, row := range rows {
+			if row.FetchedAt > savedAt && rowMatches(row, "new") {
+				newCount++
+			}
+		}
+	}
 	filtered := make([]*libRow, 0, len(rows))
 	for _, row := range rows {
 		if rowMatches(row, "") {
@@ -997,6 +1019,9 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		}
 		active = append(active, libFilterChip{Key: rng.Key, Label: strings.ToLower(rng.Label), Value: value})
 	}
+	if newOnly {
+		active = append(active, libFilterChip{Key: "new", Label: "new", Value: "since last save"})
+	}
 	if status != "all" {
 		active = append(active, libFilterChip{Key: "status", Label: "status", Value: status})
 	}
@@ -1025,6 +1050,7 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		Ranges: ranges, TagColumns: tagColumns, ActiveFilters: active,
 		DraftStats: draft, Tagged: taggedCount, TrackTotal: len(rows),
 		TagPercent: tagPercent, TagsEnabled: taggedCount > 0,
+		HasSavedAt: hasSavedAt, NewOnly: newOnly, NewCount: newCount,
 		Stale: stale, FacetJSON: string(facetsJSON), matchingIDs: matchingIDs,
 	}
 }

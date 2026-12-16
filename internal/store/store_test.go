@@ -1244,3 +1244,27 @@ func TestLabels(t *testing.T) {
 		t.Fatalf("after relabel: t1=%v t2=%v", byTrack["t1"], byTrack["t2"])
 	}
 }
+
+func TestReplaceTracksPreservesFirstSeenTime(t *testing.T) {
+	conn := openIndex(t)
+	t1 := sampleTrack("t1")
+	t1.FetchedAt = 100
+	if err := ReplaceTracks(conn, []model.Track{t1}); err != nil {
+		t.Fatal(err)
+	}
+	t1Again := sampleTrack("t1")
+	t1Again.FetchedAt = 900
+	t2 := sampleTrack("t2")
+	t2.FetchedAt = 950
+	if err := ReplaceTracks(conn, []model.Track{t1Again, t2}); err != nil {
+		t.Fatal(err)
+	}
+	got1, _ := TrackByID(conn, "t1")
+	got2, _ := TrackByID(conn, "t2")
+	if got1 == nil || got1.FetchedAt != 100 {
+		t.Fatalf("existing track first-seen changed: %+v", got1)
+	}
+	if got2 == nil || got2.FetchedAt != 950 {
+		t.Fatalf("new track first-seen not stamped: %+v", got2)
+	}
+}

@@ -178,6 +178,13 @@
       if (box) box.dispatchEvent(new Event("change", { bubbles: true }));
       return;
     }
+    if (key === "new") {
+      const box = form.querySelector('input[name="new"]');
+      if (!box) return;
+      box.checked = false;
+      box.dispatchEvent(new Event("change", { bubbles: true }));
+      return;
+    }
     if (key === "status") {
       const all = form.querySelector('input[name="status"][value="all"]');
       if (!all) return;

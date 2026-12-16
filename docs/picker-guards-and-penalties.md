@@ -37,6 +37,9 @@ The table is the source of truth for the line-up; its controls only decide which
 rows are visible. They never become station rules:
 
 - search across artist, album and title;
+- a **new since last save** toggle for tracks first seen after the station's
+  `saved_at` timestamp (disabled until the station is saved once; first-seen times
+  survive index rebuilds);
 - multi-select dropdowns for artist, album, track and genre (OR within a dropdown,
   AND across filters);
 - ranges for year, length and ListenBrainz popularity;

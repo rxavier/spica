@@ -153,6 +153,7 @@ type Station struct {
 	Language           string   `json:"language,omitempty"`
 	Country            string   `json:"country,omitempty"`
 	Logo               string   `json:"logo,omitempty"`
+	SavedAt            int64    `json:"saved_at,omitempty"`
 	IncludeTracks      []string `json:"include_tracks,omitempty"`
 	ExcludeTracks      []string `json:"exclude_tracks,omitempty"`
 	Streams            []string `json:"streams,omitempty"`
@@ -466,6 +467,9 @@ func LoadStations(path string) ([]*Station, error) {
 			Streams:            ParseCodecs(item["streams"]),
 			PickMode:           strings.ToLower(asString(item["pick_mode"])),
 			PenalizeTransition: boolField(item, "penalize_transition", false),
+		}
+		if v := asIntPtr(item["saved_at"]); v != nil && *v > 0 {
+			st.SavedAt = int64(*v)
 		}
 		st.IncludeTracks, st.ExcludeTracks = NormalizeLineup(
 			asStringSlice(item["include_tracks"]), asStringSlice(item["exclude_tracks"]))

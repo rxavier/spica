@@ -18,8 +18,28 @@ func SetMetaTx(tx *sql.Tx, key, value string) error {
 	return err
 }
 
-// ReplaceTracksTx replaces tracks inside tx, preserving stored mbz_year values.
+// ReplaceTracksTx replaces tracks inside tx, preserving stored mbz_year values
+// and the first-seen fetched_at of tracks that were already in the index.
 func ReplaceTracksTx(tx *sql.Tx, rows []model.Track) error {
+	fetched := map[string]int64{}
+	fetchedRows, err := tx.Query("SELECT id, COALESCE(fetched_at, 0) FROM tracks WHERE fetched_at IS NOT NULL AND fetched_at != 0")
+	if err != nil {
+		return err
+	}
+	for fetchedRows.Next() {
+		var id string
+		var at int64
+		if err := fetchedRows.Scan(&id, &at); err != nil {
+			fetchedRows.Close()
+			return err
+		}
+		fetched[id] = at
+	}
+	if err := fetchedRows.Err(); err != nil {
+		fetchedRows.Close()
+		return err
+	}
+	fetchedRows.Close()
 	years := make([]struct {
 		year int64
 		id   string
@@ -58,9 +78,13 @@ func ReplaceTracksTx(tx *sql.Tx, rows []model.Track) error {
 	}
 	defer insert.Close()
 	for _, row := range rows {
+		firstSeen := row.FetchedAt
+		if previous := fetched[row.ID]; previous != 0 {
+			firstSeen = previous
+		}
 		if _, err := insert.Exec(
 			row.ID, row.URI, row.Title, row.Artist, row.Album, row.AlbumID,
-			row.TrackNo, row.Year, row.Genre, row.Duration, row.FetchedAt,
+			row.TrackNo, row.Year, row.Genre, row.Duration, firstSeen,
 			row.MbzAlbum, row.MbzRecording, row.ArtistID, row.AlbumArtist,
 			row.AlbumArtistID, row.AlbumArtistKey, nullableFloat(row.ReplayGainGain),
 			nullableFloat(row.ReplayGainPeak), row.Suffix,

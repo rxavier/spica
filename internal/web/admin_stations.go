@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/rules"
@@ -247,6 +248,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["country"] = strings.ToUpper(strings.TrimSpace(f.country))
 	item["include_tracks"] = append([]string{}, sets.Include...)
 	item["exclude_tracks"] = append([]string{}, sets.Exclude...)
+	item["saved_at"] = time.Now().Unix()
 	item["pick_mode"] = pickMode(f.pickMode)
 	item["pick_k"] = pickK(f.pickK)
 	item["pick_temperature"] = pickTemperature(f.pickTemperature)
@@ -427,6 +429,7 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"logo":                "",
 		"include_tracks":      []string{},
 		"exclude_tracks":      []string{},
+		"saved_at":            time.Now().Unix(),
 		"pick_mode":           "topk",
 		"pick_k":              config.DefaultPickK,
 		"pick_temperature":    config.DefaultPickTemperature,

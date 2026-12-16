@@ -598,6 +598,9 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	if fmt.Sprint(ex["streams"]) != "[mp3 opus]" {
 		t.Fatalf("saved streams=%v", ex["streams"])
 	}
+	if intOrZero(ex["saved_at"]) == 0 {
+		t.Fatalf("save did not stamp saved_at: %v", ex["saved_at"])
+	}
 	// Unchecked always_pick is saved as false.
 	rec = e.do(http.MethodPost, "/admin/stations/example",
 		url.Values{"name": {"Example"}, "tagline": {"Example radio"}, "tags": {"indie, post-punk"},
@@ -1380,5 +1383,31 @@ func TestStationLibraryTagFilters(t *testing.T) {
 	rec = e.do(http.MethodGet, "/admin/stations/example/library", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Dark") || !strings.Contains(rec.Body.String(), "0.10") {
 		t.Fatalf("unfiltered tags => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStationLibraryNewSinceLastSave(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","saved_at":1000}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "old", "OldSong", "OldArtist", "OldAlbum", 2000, 200)
+	seedTrack(t, conn, "new", "NewSong", "NewArtist", "NewAlbum", 2020, 200)
+	if _, err := conn.Exec("UPDATE tracks SET fetched_at = 500 WHERE id = 'old'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec("UPDATE tracks SET fetched_at = 2000 WHERE id = 'new'"); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/stations/example/library?new=1", "", "", cookie)
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "NewSong") || strings.Contains(body, "OldSong") {
+		t.Fatalf("new-since-save filter => %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, "since last save") {
+		t.Fatalf("new filter chip missing: %s", body)
+	}
+	page := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
+	if !strings.Contains(page, `name="new"`) || !strings.Contains(page, "new since last save") {
+		t.Fatal("new-since-save control missing from station page")
 	}
 }
