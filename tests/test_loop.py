@@ -103,6 +103,27 @@ def test_a_gated_station_picks_when_the_listener_arrives(
     assert calls == [[]]
 
 
+def test_the_stale_script_warning_ignores_the_staging_sink(monkeypatch, tmp_path):
+    from spica import config
+
+    script = tmp_path / "spica.liq"
+    monkeypatch.delenv("SPICA_LIQ", raising=False)
+    monkeypatch.setattr(config, "CONFIG_DIR", tmp_path)
+    warnings: list[str] = []
+    monkeypatch.setattr(application.log, "warning", lambda msg, *a: warnings.append(str(msg)))
+
+    script.write_text('output.dummy(id="stage_alt", start=false, fallible=true, s_alt)\n',
+                      encoding="utf-8")
+    application._warn_stale_script()
+    assert warnings == []
+
+    script.write_text('output.dummy(id="clock_alt", fallible=true, s_alt)\n',
+                      encoding="utf-8")
+    application._warn_stale_script()
+    assert len(warnings) == 1
+    assert "clock_" in warnings[0]
+
+
 def test_the_loop_leaves_a_synthetic_station_to_its_clock(
     monkeypatch, station, tmp_path,
 ):

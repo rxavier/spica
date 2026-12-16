@@ -188,11 +188,11 @@ def _warn_stale_script() -> None:
             text = fh.read()
     except OSError:
         return
-    if "output.dummy" in text:
+    if 'output.dummy(id="clock_' in text:
         log.warning(
-            "spica.liq still contains output.dummy; regenerate it (save a station "
-            "or POST /liq) and restart the mixer — the old script will run a "
-            "second clock beside the synthetic one"
+            "spica.liq still contains its old clock_ output.dummy; regenerate it "
+            "(save a station or POST /liq) and restart the mixer — the old script "
+            "will run a second clock beside the synthetic one"
         )
 
 
