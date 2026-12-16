@@ -69,8 +69,8 @@ templates.
    and what it deliberately does not do.
 5. Comments explain *why*, not *what*, and never narrate a previous implementation. If
    a comment does not help a stranger predict behaviour, delete it.
-6. Product words in code have one plain name each. The mapping lives in
-   [`docs/glossary.md`](docs/glossary.md); user-facing copy may keep the radio voice.
+6. Product words in code have one plain name each; user-facing copy may keep the radio
+   voice.
 
 ## Running it locally
 

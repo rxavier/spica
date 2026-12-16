@@ -551,6 +551,14 @@ batch delete first leaves one rolling `analysis.db.bak` beside the store. If you
 more than a tenth of the library on purpose, that guard keeps the old rows; delete
 `analysis.db` to force a clean re-analysis (or lower `PruneKeep` in `internal/features/features.go`).
 
+## Further reading
+
+- [Picker guards, penalties and raw model rankings](docs/picker-guards-and-penalties.md)
+- [The bundled Essentia extractor](docs/extractor.md)
+- [Trained models and training data](docs/models.md)
+- [Performance](docs/performance.md)
+- [Deployment](deploy/README.md)
+
 ## Licence
 
 The picker, the station code and the ranker model are MIT. The analyzer — the Essentia
