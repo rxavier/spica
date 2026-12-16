@@ -42,6 +42,7 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 			"tags":           []any{" Indie ", nil, "indie", "Post-Punk"},
 			"include_genres": []any{"Rock"}, "exclude_genres": []any{"Pop"},
 			"include_artists": []any{"Alpha"}, "exclude_artists": []any{"Beta"},
+			"include_albums": []any{"alb1", "alb2"}, "exclude_albums": []any{"alb2"},
 			"year_from": "1990", "year_to": nil,
 			"max_duration": 0, "min_duration": nil,
 			"min_popularity": "10", "max_popularity": "90",
@@ -76,9 +77,11 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 		t.Fatalf("tags: %v", st.Tags)
 	}
 	if fmt.Sprint(st.IncludeGenres) != "[Rock]" || fmt.Sprint(st.ExcludeGenres) != "[Pop]" ||
-		fmt.Sprint(st.IncludeArtists) != "[Alpha]" || fmt.Sprint(st.ExcludeArtists) != "[Beta]" {
-		t.Fatalf("genre/artist rules: genres=%v/%v artists=%v/%v",
-			st.IncludeGenres, st.ExcludeGenres, st.IncludeArtists, st.ExcludeArtists)
+		fmt.Sprint(st.IncludeArtists) != "[Alpha]" || fmt.Sprint(st.ExcludeArtists) != "[Beta]" ||
+		fmt.Sprint(st.IncludeAlbums) != "[alb1]" || fmt.Sprint(st.ExcludeAlbums) != "[alb2]" {
+		t.Fatalf("genre/artist/album rules: genres=%v/%v artists=%v/%v albums=%v/%v",
+			st.IncludeGenres, st.ExcludeGenres, st.IncludeArtists, st.ExcludeArtists,
+			st.IncludeAlbums, st.ExcludeAlbums)
 	}
 	if st.YearFrom == nil || *st.YearFrom != 1990 || st.YearTo != nil {
 		t.Fatalf("year coercion: %v %v", st.YearFrom, st.YearTo)

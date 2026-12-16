@@ -89,11 +89,11 @@
 
   <section class="panel">
     <h2>What plays</h2>
-    <p class="hint">A track plays if it matches <strong>either</strong> a chosen genre
-      <em>or</em> a chosen artist. They do not have to agree: name an artist outside
-      the genres and that artist still plays. Leave both lists empty for the whole
-      library; the “never play” rules always win. More specific rules win: an artist
-      rule overrides a genre rule, and within one level exclude beats include.</p>
+    <p class="hint">Genre rules are wide rules: a track plays if it matches a chosen
+      genre unless a more specific rule decides otherwise, and new tracks that fit
+      join automatically. Leave both lists empty for the whole library. More specific
+      rules in the table win: genre &lt; artist &lt; album &lt; track, and within one
+      level exclude beats include.</p>
     <div class="grid2">
       <div>
         <h3>Play</h3>
@@ -114,23 +114,6 @@
             </details>
           </div>
         </div>
-        <div class="field">
-          <label>plus these artists — they play outside the genres too</label>
-          <div class="ms" data-multiselect data-empty="anyone">
-            <details>
-              <summary><span class="ms-count"></span></summary>
-              <div class="ms-panel">
-                <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
-                {{range .all_artists}}
-                  <label><input type="checkbox" name="include_artists" value="{{.}}"
-                                {{if contains $.item.include_artists .}}checked{{end}}>
-                    {{.}}</label>
-                {{end}}
-                <button class="link ms-clear" type="button">Clear</button>
-              </div>
-            </details>
-          </div>
-        </div>
       </div>
       <div>
         <h3>Never play</h3>
@@ -145,23 +128,6 @@
                   <label><input type="checkbox" name="exclude_genres" value="{{.label}}"
                                 {{if contains $.item.exclude_genres .label}}checked{{end}}>
                     {{.label}} <span class="sub">· {{.n}}</span></label>
-                {{end}}
-                <button class="link ms-clear" type="button">Clear</button>
-              </div>
-            </details>
-          </div>
-        </div>
-        <div class="field">
-          <label>these artists</label>
-          <div class="ms" data-multiselect data-empty="nobody excluded">
-            <details>
-              <summary><span class="ms-count"></span></summary>
-              <div class="ms-panel">
-                <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
-                {{range .all_artists}}
-                  <label><input type="checkbox" name="exclude_artists" value="{{.}}"
-                                {{if contains $.item.exclude_artists .}}checked{{end}}>
-                    {{.}}</label>
                 {{end}}
                 <button class="link ms-clear" type="button">Clear</button>
               </div>
@@ -237,11 +203,11 @@
   </section>
 
   <section class="panel">
-    <h2>Library and track overrides</h2>
-    <p class="hint">The table shows every playable track and why the rules above include or
-      exclude it. Table filters shape only this view. Row and bulk actions add explicit track
-      overrides that ignore every rule and post-hoc filter; they stay in the draft until you
-      save.</p>
+    <h2>Library</h2>
+    <p class="hint">View the library as tracks, artists or albums. Including an artist or
+      album row creates a rule for all its existing and future tracks; including a track row
+      is an explicit override that ignores every rule and post-hoc filter. Table filters shape
+      only this view, and draft changes stay in the form until you save.</p>
 
     {{template "_station_lineup_state.html" .}}
     {{template "_station_library_controls.html" .}}

@@ -119,6 +119,45 @@ func (l Lineup) Direct(id string) string {
 	return ""
 }
 
+// ArtistKey folds an artist name the way station rules match it.
+func ArtistKey(name string) string { return foldArtist(name) }
+
+// AlbumKey identifies the album a track belongs to. It prefers the Navidrome
+// album id and falls back to the record artist plus album title for tracks that
+// lack one.
+func AlbumKey(row *model.Track) string {
+	if row == nil {
+		return ""
+	}
+	if id := strings.TrimSpace(row.AlbumID); id != "" {
+		return id
+	}
+	album := strings.TrimSpace(row.Album)
+	if album == "" {
+		return ""
+	}
+	artist := strings.TrimSpace(row.AlbumArtist)
+	if artist == "" {
+		artist = strings.TrimSpace(row.Artist)
+	}
+	return foldArtist(artist) + "::" + strings.ToLower(album)
+}
+
+func albumLabel(row *model.Track) string {
+	artist := strings.TrimSpace(row.AlbumArtist)
+	if artist == "" {
+		artist = strings.TrimSpace(row.Artist)
+	}
+	album := strings.TrimSpace(row.Album)
+	if album == "" {
+		return AlbumKey(row)
+	}
+	if artist == "" {
+		return album
+	}
+	return artist + " — " + album
+}
+
 // Usable reports whether a library track can air at all.
 func Usable(row *model.Track) bool {
 	if row == nil || row.URI == "" {
@@ -138,6 +177,8 @@ type Evaluator struct {
 	excludeTracks  map[string]bool
 	includeArtists map[string]string // folded key -> display value
 	excludeArtists map[string]string
+	includeAlbums  map[string]bool
+	excludeAlbums  map[string]bool
 	includeGenres  map[string]string // folded canonical -> display value
 	excludeGenres  map[string]string
 	hasIncludes    bool
@@ -162,10 +203,20 @@ func NewEvaluator(st *config.Station, data Data) *Evaluator {
 	}
 	e.includeArtists = artistMap(st.IncludeArtists)
 	e.excludeArtists = artistMap(st.ExcludeArtists)
+	e.includeAlbums = albumMap(st.IncludeAlbums)
+	e.excludeAlbums = albumMap(st.ExcludeAlbums)
 	e.includeGenres = genreMap(st.IncludeGenres)
 	e.excludeGenres = genreMap(st.ExcludeGenres)
-	e.hasIncludes = len(e.includeArtists) > 0 || len(e.includeGenres) > 0
+	e.hasIncludes = len(e.includeAlbums) > 0 || len(e.includeArtists) > 0 || len(e.includeGenres) > 0
 	return e
+}
+
+func albumMap(values []string) map[string]bool {
+	out := map[string]bool{}
+	for _, v := range uniqueTrimmed(values) {
+		out[v] = true
+	}
+	return out
 }
 
 func artistMap(values []string) map[string]string {
@@ -308,29 +359,52 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 		return Decision{Plays: false, Winner: "filter", Action: "exclude", Reason: "not playable"}
 	}
 	labels := e.data.Labels[row.ID]
+	albumKey := AlbumKey(row)
+	albumInclude := albumKey != "" && e.includeAlbums[albumKey]
+	albumExclude := albumKey != "" && e.excludeAlbums[albumKey]
 	artistInclude := matchArtistMap(row, e.includeArtists)
 	artistExclude := matchArtistMap(row, e.excludeArtists)
 	genreInclude := matchGenreMap(labels, e.includeGenres)
 	genreExclude := matchGenreMap(labels, e.excludeGenres)
+	albumReason := albumLabel(row)
 
-	lower := make([]string, 0, 4)
+	overrideMatches := make([]string, 0, 7)
+	if albumExclude {
+		overrideMatches = append(overrideMatches, "album exclude: "+albumReason)
+	}
+	if albumInclude {
+		overrideMatches = append(overrideMatches, "album include: "+albumReason)
+	}
 	if artistExclude != "" {
-		lower = append(lower, "artist exclude: "+artistExclude)
+		overrideMatches = append(overrideMatches, "artist exclude: "+artistExclude)
 	}
 	if artistInclude != "" {
-		lower = append(lower, "artist include: "+artistInclude)
+		overrideMatches = append(overrideMatches, "artist include: "+artistInclude)
 	}
 	if genreExclude != "" {
-		lower = append(lower, "genre exclude: "+genreExclude)
+		overrideMatches = append(overrideMatches, "genre exclude: "+genreExclude)
 	}
 	if genreInclude != "" {
-		lower = append(lower, "genre include: "+genreInclude)
+		overrideMatches = append(overrideMatches, "genre include: "+genreInclude)
+	}
+	artistGenreMatches := make([]string, 0, 4)
+	if artistExclude != "" {
+		artistGenreMatches = append(artistGenreMatches, "artist exclude: "+artistExclude)
+	}
+	if artistInclude != "" {
+		artistGenreMatches = append(artistGenreMatches, "artist include: "+artistInclude)
+	}
+	if genreExclude != "" {
+		artistGenreMatches = append(artistGenreMatches, "genre exclude: "+genreExclude)
+	}
+	if genreInclude != "" {
+		artistGenreMatches = append(artistGenreMatches, "genre include: "+genreInclude)
 	}
 	posthoc := filterReason(e.station, row, e.data)
 
 	// Track overrides are absolute and ignore rules and post-hoc filters.
 	if e.excludeTracks[row.ID] {
-		over := append([]string{}, lower...)
+		over := append([]string{}, overrideMatches...)
 		if posthoc != "" {
 			over = append(over, "filter: "+posthoc)
 		}
@@ -340,13 +414,38 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 		}
 	}
 	if e.includeTracks[row.ID] {
-		over := append([]string{}, lower...)
+		over := append([]string{}, overrideMatches...)
 		if posthoc != "" {
 			over = append(over, "filter: "+posthoc)
 		}
 		return Decision{
 			Plays: true, Direct: "included", Winner: "track", Action: "include",
 			Reason: "track include override", Overridden: over,
+		}
+	}
+
+	// Album tier beats artist and genre; exclude beats include at the same tier.
+	if albumExclude {
+		over := append([]string{}, artistGenreMatches...)
+		if albumInclude {
+			over = append(over, "album include: "+albumReason)
+		}
+		return Decision{
+			Plays: false, Winner: "album", Action: "exclude",
+			Reason: "album exclude: " + albumReason, Overridden: over,
+		}
+	}
+	if albumInclude {
+		if posthoc != "" {
+			over := append(append([]string{}, artistGenreMatches...), "album include: "+albumReason)
+			return Decision{
+				Plays: false, Winner: "filter", Action: "exclude", Reason: posthoc,
+				Overridden: over,
+			}
+		}
+		return Decision{
+			Plays: true, Winner: "album", Action: "include",
+			Reason: "album include: " + albumReason, Overridden: artistGenreMatches,
 		}
 	}
 

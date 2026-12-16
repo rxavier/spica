@@ -304,7 +304,7 @@ process.
 
 Genres live in `track_genres` (canonical, with source) and `track_raw_genres` (as the
 library spells it). The console merges and renames labels; a removed label is a veto a
-rebuild will not put back. Genres are the station rule (and a table facet); file tags,
+rebuild will not put back. Genres are the station rule; file tags,
 MusicBrainz artist genres and release-group genres fill the gaps, then the artist's own
 labels are copied onto the last untagged tracks. File-tag inheritance runs at rebuild
 time (album and artist majority); the genre job copies the artist's existing provider

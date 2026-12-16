@@ -147,12 +147,64 @@ func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 	}
 	// Include track does not turn an otherwise whole-library station into a one-track station.
 	whole := &config.Station{ID: "s", IncludeTracks: []string{"t1"}}
-	if !Evaluate(whole, tb(t2), data).Plays || !Evaluate(whole, t2, data).Plays {
+	if !Evaluate(whole, t2, data).Plays {
 		t.Fatal("track include override must not restrict whole library")
 	}
 }
 
-func tb(row *model.Track) *model.Track { return row }
+func TestAlbumSpecificityAndPostHoc(t *testing.T) {
+	row := track("t1", "Alpha", "Alpha")
+	row.Album = "Shared"
+	row.AlbumID = "alb1"
+	row.Genre = "Rock"
+	row.Year = 2005
+	data := Data{Labels: map[string][]string{"t1": {"Rock"}}}
+
+	// Album rules beat artist rules in both directions.
+	st := &config.Station{
+		ID: "s", IncludeArtists: []string{"Alpha"}, ExcludeAlbums: []string{"alb1"},
+	}
+	if d := Evaluate(st, row, data); d.Plays || d.Winner != "album" || d.Reason != "album exclude: Alpha — Shared" {
+		t.Fatalf("album exclude should beat artist include: %+v", d)
+	}
+	st = &config.Station{
+		ID: "s", ExcludeArtists: []string{"Alpha"}, IncludeAlbums: []string{"alb1"},
+	}
+	if d := Evaluate(st, row, data); !d.Plays || d.Winner != "album" || d.Reason != "album include: Alpha — Shared" {
+		t.Fatalf("album include should beat artist exclude: %+v", d)
+	}
+	// Same tier: exclude beats include.
+	st = &config.Station{ID: "s", IncludeAlbums: []string{"alb1"}, ExcludeAlbums: []string{"alb1"}}
+	if d := Evaluate(st, row, data); d.Plays || d.Winner != "album" {
+		t.Fatalf("album exclude should beat album include: %+v", d)
+	}
+	// Track override still beats album rules.
+	st = &config.Station{ID: "s", ExcludeAlbums: []string{"alb1"}, IncludeTracks: []string{"t1"}}
+	if d := Evaluate(st, row, data); !d.Plays || d.Direct != "included" || d.Winner != "track" {
+		t.Fatalf("track include should beat album exclude: %+v", d)
+	}
+	// Album include is still subject to post-hoc filters.
+	st = &config.Station{
+		ID: "s", IncludeAlbums: []string{"alb1"}, YearFrom: ptrInt(2010),
+	}
+	if d := Evaluate(st, row, data); d.Plays || d.Winner != "filter" || d.Reason != "year 2005 below 2010" {
+		t.Fatalf("album include should respect post-hoc year: %+v", d)
+	}
+	// Album include applies over an artist exclude for a falsy/no explicit track.
+	st = &config.Station{ID: "s", ExcludeArtists: []string{"Other"}, IncludeAlbums: []string{"alb1"}}
+	if !Evaluate(st, row, data).Plays {
+		t.Fatal("album include should play")
+	}
+	// Fallback album key without an AlbumID still matches rules keyed by it.
+	row2 := track("t2", "Alpha", "Alpha")
+	row2.Album = "Shared"
+	data.Labels["t2"] = []string{"Rock"}
+	key := AlbumKey(row2)
+	st = &config.Station{ID: "s", IncludeAlbums: []string{key}}
+	if !Evaluate(st, row2, data).Plays {
+		t.Fatalf("fallback album key %q did not match", key)
+	}
+}
 
 func TestStationMatchFallbackAndPlayableMatches(t *testing.T) {
 	dir := t.TempDir()

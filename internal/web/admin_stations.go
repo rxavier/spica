@@ -12,11 +12,8 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
-
-	"golang.org/x/text/cases"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/rules"
@@ -126,38 +123,13 @@ func stationTagRuleViews(st *config.Station) []tagRuleView {
 	return out
 }
 
-func stationRuleOptions(conn *sql.DB, item map[string]any) ([]map[string]any, []string) {
+func stationRuleOptions(conn *sql.DB) []map[string]any {
 	labelRows, _ := store.LabelCountsByTracks(conn)
 	allLabels := make([]map[string]any, 0, len(labelRows))
 	for _, row := range labelRows {
 		allLabels = append(allLabels, map[string]any{"label": row.Label, "n": row.Count})
 	}
-	artistRows, _ := store.RecordArtistCounts(conn)
-	artists := make([]string, 0, len(artistRows))
-	have := map[string]bool{}
-	for _, row := range artistRows {
-		artists = append(artists, row.Artist)
-		have[row.Artist] = true
-	}
-	chosen := map[string]bool{}
-	for _, name := range anyStringSlice(item["include_artists"]) {
-		chosen[name] = true
-	}
-	for _, name := range anyStringSlice(item["exclude_artists"]) {
-		chosen[name] = true
-	}
-	extra := make([]string, 0)
-	for name := range chosen {
-		if !have[name] {
-			extra = append(extra, name)
-		}
-	}
-	fold := cases.Fold()
-	sort.SliceStable(extra, func(i, j int) bool {
-		return fold.String(extra[i]) < fold.String(extra[j])
-	})
-	artists = append(artists, extra...)
-	return allLabels, artists
+	return allLabels
 }
 
 func stationFormContext(item map[string]any, st *config.Station) map[string]any {
@@ -169,20 +141,19 @@ func stationFormContext(item map[string]any, st *config.Station) map[string]any 
 	sets := lineupFromItem(item)
 	itemWith := itemWithLineup(copied, sets)
 	conn, _ := state.Conn()
-	allLabels, artists := stationRuleOptions(conn, itemWith)
+	allLabels := stationRuleOptions(conn)
 	view := buildLibrary(conn, st.ID, st, sets, url.Values{})
 	return map[string]any{
-		"item":        itemWith,
-		"station":     stationToMap(st),
-		"preview":     poolPreview(st),
-		"lineup":      lineupSummaryFor(sets),
-		"library":     view,
-		"all_labels":  allLabels,
-		"all_artists": artists,
-		"tag_rules":   stationTagRuleViews(st),
-		"codecs":      config.Codecs,
-		"labels":      config.CodecLabel,
-		"extensions":  config.CodecExt,
+		"item":       itemWith,
+		"station":    stationToMap(st),
+		"preview":    poolPreview(st),
+		"lineup":     lineupSummaryFor(sets),
+		"library":    view,
+		"all_labels": allLabels,
+		"tag_rules":  stationTagRuleViews(st),
+		"codecs":     config.Codecs,
+		"labels":     config.CodecLabel,
+		"extensions": config.CodecExt,
 	}
 }
 
@@ -230,8 +201,6 @@ type stationFormData struct {
 	country            string
 	genres             []string
 	excludeGenres      []string
-	includeArtists     []string
-	excludeArtists     []string
 	pickMode           string
 	pickK              string
 	pickTemperature    string
@@ -287,8 +256,6 @@ func stationFormFromRequest(r *http.Request) stationFormData {
 		country:            postValue(r, "country"),
 		genres:             postValues(r, "genres"),
 		excludeGenres:      postValues(r, "exclude_genres"),
-		includeArtists:     postValues(r, "include_artists"),
-		excludeArtists:     postValues(r, "exclude_artists"),
 		pickMode:           postValue(r, "pick_mode"),
 		pickK:              postValue(r, "pick_k"),
 		pickTemperature:    postValue(r, "pick_temperature"),
@@ -445,8 +412,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	beforeTags := config.ParseTags(item["tags"])
 
 	for _, key := range []string{
-		"description", "popularity", "include_albums", "exclude_albums",
-		"exclude_instrumental", "saved_at",
+		"description", "popularity", "exclude_instrumental", "saved_at",
 	} {
 		delete(item, key)
 	}
@@ -469,8 +435,10 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["country"] = strings.ToUpper(strings.TrimSpace(f.country))
 	item["include_genres"] = KnownLabels(f.genres)
 	item["exclude_genres"] = KnownLabels(f.excludeGenres)
-	item["include_artists"] = cleanArtistList(f.includeArtists)
-	item["exclude_artists"] = cleanArtistList(f.excludeArtists)
+	item["include_artists"] = append([]string{}, sets.IncludeArtists...)
+	item["exclude_artists"] = append([]string{}, sets.ExcludeArtists...)
+	item["include_albums"] = append([]string{}, sets.IncludeAlbums...)
+	item["exclude_albums"] = append([]string{}, sets.ExcludeAlbums...)
 	item["year_from"] = intValueOrNil(intOrNone(f.yearFrom))
 	item["year_to"] = intValueOrNil(intOrNone(f.yearTo))
 	item["min_duration"] = intValueOrNil(durationMin)

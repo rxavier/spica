@@ -1097,6 +1097,7 @@ button.small { padding: .42rem .65rem; font-size: .62rem; }
   border-radius: 2px;
 }
 .lineup-table td.acts { width: 1%; white-space: nowrap; }
+.entity-table td:first-child { white-space: normal; }
 .row-acts { display: inline-flex; gap: .3rem; }
 .row-act {
   cursor: pointer; padding: .28rem .42rem; border-radius: 5px;
@@ -1137,7 +1138,7 @@ button.small { padding: .42rem .65rem; font-size: .62rem; }
 details summary { cursor: pointer; }
 
 .lib-dropdowns {
-  display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: .55rem .9rem; margin: .65rem 0 .2rem;
 }
 .lib-dropdowns .field { margin-top: 0; }

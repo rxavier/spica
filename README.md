@@ -68,14 +68,14 @@ proxy notes and operations live in [`deploy/README.md`](deploy/README.md).
 
 ## Stations
 
-A station is defined by rules for the character of its sound: included and
-excluded genres and artists (artist rules beat genre rules; excludes beat includes
-within one level), plus post-hoc year, length, popularity and tag ranges that leave
-unknown values alone. The console's track table shows every playable track with the
-winning reason it is included or excluded, filters the library for finding rows, and
-lets you pin individual tracks — or all filtered rows — in or out as explicit
-overrides that ignore the rules. Sampling, repeat penalties and the transition penalty
-are tuned alongside. The full rule, guard, penalty and sampling reference is in
+A station is defined by wide genre rules and post-hoc year, length, popularity and
+tag ranges that keep catching new tracks. The console's library table can be viewed
+by artist, album or track: including or excluding a row writes a rule at that level —
+track overrides beat album rules, which beat artist rules, which beat genre rules, and
+excludes beat includes within one level. Track overrides are absolute, ignoring rules
+and post-hoc filters; artist, album and genre rules still respect the post-hoc filters.
+Sampling, repeat penalties and the transition penalty are tuned alongside. The full
+rule, guard, penalty and sampling reference is in
 [Picker guards, penalties and raw model rankings](docs/picker-guards-and-penalties.md);
 station identity and stream controls are in [Streams and station identity](docs/streams.md).
 

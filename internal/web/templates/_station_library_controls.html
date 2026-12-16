@@ -71,25 +71,6 @@
       </div>
     </div>
 
-    <div class="field">
-      <label>genre</label>
-      <div class="ms" data-multiselect data-empty="any genre"
-           hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
-           hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
-        <details>
-          <summary><span class="ms-count"></span></summary>
-          <div class="ms-panel">
-            <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
-            {{range .library.GenreOptions}}
-              <label><input type="checkbox" name="genre" value="{{.Value}}"
-                            {{if contains $.library.SelectedGenres .Value}}checked{{end}}>
-                {{.Label}} <span class="sub">· {{.Count}}</span></label>
-            {{end}}
-            <button class="link ms-clear" type="button">Clear</button>
-          </div>
-        </details>
-      </div>
-    </div>
   </div>
 
   <div class="range-grid">

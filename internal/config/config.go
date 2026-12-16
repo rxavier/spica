@@ -166,6 +166,8 @@ type Station struct {
 	ExcludeGenres      []string            `json:"exclude_genres,omitempty"`
 	IncludeArtists     []string            `json:"include_artists,omitempty"`
 	ExcludeArtists     []string            `json:"exclude_artists,omitempty"`
+	IncludeAlbums      []string            `json:"include_albums,omitempty"`
+	ExcludeAlbums      []string            `json:"exclude_albums,omitempty"`
 	YearFrom           *int                `json:"year_from,omitempty"`
 	YearTo             *int                `json:"year_to,omitempty"`
 	MinDuration        *int                `json:"min_duration,omitempty"`
@@ -537,6 +539,8 @@ func StationFromMap(item map[string]any) (*Station, error) {
 		ExcludeGenres:      asStringSlice(item["exclude_genres"]),
 		IncludeArtists:     asStringSlice(item["include_artists"]),
 		ExcludeArtists:     asStringSlice(item["exclude_artists"]),
+		IncludeAlbums:      asStringSlice(item["include_albums"]),
+		ExcludeAlbums:      asStringSlice(item["exclude_albums"]),
 		YearFrom:           asIntPtr(item["year_from"]),
 		YearTo:             asIntPtr(item["year_to"]),
 		MinDuration:        asIntPtr(item["min_duration"]),
@@ -548,6 +552,8 @@ func StationFromMap(item map[string]any) (*Station, error) {
 		PickMode:           strings.ToLower(asString(item["pick_mode"])),
 		PenalizeTransition: boolField(item, "penalize_transition", false),
 	}
+	st.IncludeArtists, st.ExcludeArtists = NormalizeLineup(st.IncludeArtists, st.ExcludeArtists)
+	st.IncludeAlbums, st.ExcludeAlbums = NormalizeLineup(st.IncludeAlbums, st.ExcludeAlbums)
 	st.IncludeTracks, st.ExcludeTracks = NormalizeLineup(
 		asStringSlice(item["include_tracks"]), asStringSlice(item["exclude_tracks"]))
 	if boolField(item, "exclude_instrumental", false) {

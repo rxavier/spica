@@ -168,7 +168,7 @@
       input.dispatchEvent(new Event("search", { bubbles: true }));
       return;
     }
-    if (["genre", "artist", "album", "track"].includes(key)) {
+    if (["artist", "album", "track"].includes(key)) {
       form.querySelectorAll('input[name="' + key + '"]').forEach(function (box) {
         box.checked = false;
       });
@@ -212,7 +212,7 @@
     if (!holder) return;
     let facets;
     try { facets = JSON.parse(holder.dataset.facets || "{}"); } catch (e) { return; }
-    ["artist", "album", "track", "genre"].forEach(function (dim) {
+    ["artist", "album", "track"].forEach(function (dim) {
       const counts = facets[dim] || {};
       document.querySelectorAll('.lib-dropdowns input[name="' + dim + '"]').forEach(function (input) {
         const label = input.closest("label");

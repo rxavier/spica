@@ -44,24 +44,37 @@ var libTagSpecs = []libTagSpec{
 }
 
 type lineupSets struct {
-	Include []string
-	Exclude []string
+	Include, Exclude               []string // track overrides
+	IncludeArtists, ExcludeArtists []string // artist rules
+	IncludeAlbums, ExcludeAlbums   []string // album rules
 }
 
 type stationLineupSummary struct {
-	IncludeTracks []string
-	ExcludeTracks []string
-	IncludeJSON   string
-	ExcludeJSON   string
-	HasIncludes   bool
-	IncludeCount  int
-	ExcludeCount  int
-	IncludeText   string
-	ExcludeText   string
+	IncludeTracks                  []string
+	ExcludeTracks                  []string
+	IncludeArtists, ExcludeArtists []string
+	IncludeAlbums, ExcludeAlbums   []string
+
+	IncludeJSON, ExcludeJSON               string
+	IncludeArtistsJSON, ExcludeArtistsJSON string
+	IncludeAlbumsJSON, ExcludeAlbumsJSON   string
+
+	HasIncludes  bool
+	IncludeCount int
+	ExcludeCount int
+	IncludeText  string
+	ExcludeText  string
+
+	IncludeArtistsCount, ExcludeArtistsCount int
+	IncludeArtistsText, ExcludeArtistsText   string
+	IncludeAlbumsCount, ExcludeAlbumsCount   int
+	IncludeAlbumsText, ExcludeAlbumsText     string
 }
 
 func (s stationLineupSummary) HasRules() bool {
-	return s.IncludeCount > 0 || s.ExcludeCount > 0
+	return s.IncludeCount > 0 || s.ExcludeCount > 0 ||
+		s.IncludeArtistsCount > 0 || s.ExcludeArtistsCount > 0 ||
+		s.IncludeAlbumsCount > 0 || s.ExcludeAlbumsCount > 0
 }
 
 type libOption struct {
@@ -109,6 +122,12 @@ type libRow struct {
 	TagCells                          []libTagCell
 }
 
+type libEntityRow struct {
+	Key, Label, Sub string
+	Rule            string // included, excluded or none
+	Total, Included int
+}
+
 type libFilterChip struct {
 	Key, Label, Value string
 }
@@ -119,22 +138,22 @@ type libStats struct {
 
 type libView struct {
 	StationID string
+	View      string
 
-	Rows   []*libRow
-	Total  int
-	Page   int
-	Pages  int
-	Sort   string
-	Dir    string
-	Q      string
-	Status string
+	Rows       []*libRow
+	EntityRows []*libEntityRow
+	Total      int
+	Page       int
+	Pages      int
+	Sort       string
+	Dir        string
+	Q          string
+	Status     string
 
-	GenreOptions  []libOption
 	ArtistOptions []libOption
 	AlbumOptions  []libOption
 	TrackOptions  []libOption
 
-	SelectedGenres  []string
 	SelectedArtists []string
 	SelectedAlbums  []string
 	SelectedTracks  []string
@@ -151,7 +170,8 @@ type libView struct {
 	Stale       []string
 	FacetJSON   string
 
-	matchingIDs []string
+	matchingIDs  []string
+	matchingKeys []string
 }
 
 func (l libView) SortPost(key string, numeric bool) string {
@@ -184,19 +204,32 @@ func plural(n int, word string) string {
 	return fmt.Sprintf("%d %ss", n, word)
 }
 
+func marshalList(values []string) string {
+	if values == nil {
+		values = []string{}
+	}
+	b, _ := json.Marshal(values)
+	return string(b)
+}
+
 func lineupSummaryFor(sets lineupSets) stationLineupSummary {
-	incJSON, _ := json.Marshal(sets.Include)
-	excJSON, _ := json.Marshal(sets.Exclude)
 	return stationLineupSummary{
-		IncludeTracks: sets.Include,
-		ExcludeTracks: sets.Exclude,
-		IncludeJSON:   string(incJSON),
-		ExcludeJSON:   string(excJSON),
-		HasIncludes:   len(sets.Include) > 0,
-		IncludeCount:  len(sets.Include),
-		ExcludeCount:  len(sets.Exclude),
-		IncludeText:   plural(len(sets.Include), "track") + " included",
-		ExcludeText:   plural(len(sets.Exclude), "track") + " excluded",
+		IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude,
+		IncludeArtists: sets.IncludeArtists, ExcludeArtists: sets.ExcludeArtists,
+		IncludeAlbums: sets.IncludeAlbums, ExcludeAlbums: sets.ExcludeAlbums,
+		IncludeJSON: marshalList(sets.Include), ExcludeJSON: marshalList(sets.Exclude),
+		IncludeArtistsJSON: marshalList(sets.IncludeArtists), ExcludeArtistsJSON: marshalList(sets.ExcludeArtists),
+		IncludeAlbumsJSON: marshalList(sets.IncludeAlbums), ExcludeAlbumsJSON: marshalList(sets.ExcludeAlbums),
+		HasIncludes:  len(sets.Include) > 0,
+		IncludeCount: len(sets.Include), ExcludeCount: len(sets.Exclude),
+		IncludeText:         plural(len(sets.Include), "track") + " included",
+		ExcludeText:         plural(len(sets.Exclude), "track") + " excluded",
+		IncludeArtistsCount: len(sets.IncludeArtists), ExcludeArtistsCount: len(sets.ExcludeArtists),
+		IncludeArtistsText: plural(len(sets.IncludeArtists), "artist") + " included",
+		ExcludeArtistsText: plural(len(sets.ExcludeArtists), "artist") + " excluded",
+		IncludeAlbumsCount: len(sets.IncludeAlbums), ExcludeAlbumsCount: len(sets.ExcludeAlbums),
+		IncludeAlbumsText: plural(len(sets.IncludeAlbums), "album") + " included",
+		ExcludeAlbumsText: plural(len(sets.ExcludeAlbums), "album") + " excluded",
 	}
 }
 
@@ -231,33 +264,61 @@ func parseIDList(values []string) []string {
 }
 
 func lineupFromItem(item map[string]any) lineupSets {
-	inc, exc := config.NormalizeLineup(
-		anyStringSlice(item["include_tracks"]),
-		anyStringSlice(item["exclude_tracks"]),
-	)
-	return lineupSets{Include: inc, Exclude: exc}
+	tInc, tExc := config.NormalizeLineup(
+		anyStringSlice(item["include_tracks"]), anyStringSlice(item["exclude_tracks"]))
+	aInc, aExc := config.NormalizeLineup(
+		anyStringSlice(item["include_artists"]), anyStringSlice(item["exclude_artists"]))
+	bInc, bExc := config.NormalizeLineup(
+		anyStringSlice(item["include_albums"]), anyStringSlice(item["exclude_albums"]))
+	return lineupSets{
+		Include: tInc, Exclude: tExc,
+		IncludeArtists: aInc, ExcludeArtists: aExc,
+		IncludeAlbums: bInc, ExcludeAlbums: bExc,
+	}
 }
 
-func lineupFromValues(includeVals, excludeVals []string, fallback map[string]any) lineupSets {
-	var inc, exc []string
-	if len(includeVals) > 0 || len(excludeVals) > 0 {
-		inc, exc = config.NormalizeLineup(parseIDList(includeVals), parseIDList(excludeVals))
-		return lineupSets{Include: inc, Exclude: exc}
+func rawFormValues(r *http.Request, key string) ([]string, bool) {
+	if r.MultipartForm != nil {
+		if vals, ok := r.MultipartForm.Value[key]; ok {
+			return vals, true
+		}
 	}
-	return lineupFromItem(fallback)
+	if r.PostForm != nil {
+		if vals, ok := r.PostForm[key]; ok {
+			return vals, true
+		}
+	}
+	return nil, false
 }
 
 func lineupFromRequest(r *http.Request, fallback map[string]any) lineupSets {
-	return lineupFromValues(postValues(r, "include_tracks"), postValues(r, "exclude_tracks"), fallback)
+	base := lineupFromItem(fallback)
+	pair := func(incKey, excKey string, fInc, fExc []string) ([]string, []string) {
+		incVals, okInc := rawFormValues(r, incKey)
+		excVals, okExc := rawFormValues(r, excKey)
+		if okInc || okExc {
+			return config.NormalizeLineup(parseIDList(incVals), parseIDList(excVals))
+		}
+		return fInc, fExc
+	}
+	out := lineupSets{}
+	out.Include, out.Exclude = pair("include_tracks", "exclude_tracks", base.Include, base.Exclude)
+	out.IncludeArtists, out.ExcludeArtists = pair("include_artists", "exclude_artists", base.IncludeArtists, base.ExcludeArtists)
+	out.IncludeAlbums, out.ExcludeAlbums = pair("include_albums", "exclude_albums", base.IncludeAlbums, base.ExcludeAlbums)
+	return out
 }
 
 func itemWithLineup(item map[string]any, sets lineupSets) map[string]any {
-	out := make(map[string]any, len(item)+2)
+	out := make(map[string]any, len(item)+6)
 	for k, v := range item {
 		out[k] = v
 	}
 	out["include_tracks"] = append([]string{}, sets.Include...)
 	out["exclude_tracks"] = append([]string{}, sets.Exclude...)
+	out["include_artists"] = append([]string{}, sets.IncludeArtists...)
+	out["exclude_artists"] = append([]string{}, sets.ExcludeArtists...)
+	out["include_albums"] = append([]string{}, sets.IncludeAlbums...)
+	out["exclude_albums"] = append([]string{}, sets.ExcludeAlbums...)
 	return out
 }
 
@@ -452,8 +513,11 @@ func sortOptions(options []libOption) {
 }
 
 func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineupSets, params url.Values) *libView {
+	view := strings.ToLower(strings.TrimSpace(params.Get("view")))
+	if view != "artist" && view != "album" {
+		view = "track"
+	}
 	q := truncate(strings.TrimSpace(params.Get("q")), 80)
-	selectedGenres := selectedList(params, "genre")
 	selectedArtists := selectedList(params, "artist")
 	selectedAlbums := selectedList(params, "album")
 	selectedTracks := selectedList(params, "track")
@@ -462,9 +526,12 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		status = "all"
 	}
 	sortKey := strings.ToLower(strings.TrimSpace(params.Get("sort")))
+	if view != "track" {
+		sortKey = "name"
+	}
 	allowedSort := map[string]bool{
 		"title": true, "artist": true, "album": true, "year": true,
-		"duration": true, "state": true,
+		"duration": true, "state": true, "name": true,
 	}
 	for _, spec := range libTagSpecs {
 		allowedSort[spec.Name] = true
@@ -493,6 +560,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	evalStation.ID = stationID
 	evalStation.IncludeTracks = sets.Include
 	evalStation.ExcludeTracks = sets.Exclude
+	evalStation.IncludeArtists = sets.IncludeArtists
+	evalStation.ExcludeArtists = sets.ExcludeArtists
+	evalStation.IncludeAlbums = sets.IncludeAlbums
+	evalStation.ExcludeAlbums = sets.ExcludeAlbums
 	evaluator := rules.NewEvaluator(&evalStation, rules.Data{
 		Labels: labelsByTrack, Pops: pops, Tags: tagData,
 	})
@@ -525,7 +596,7 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 			album = "?"
 		}
 		artistKey := names.NameKey(artist)
-		albumKey := t.AlbumID
+		albumKey := rules.AlbumKey(t)
 		if albumKey == "" {
 			albumKey = artistKey + "::" + names.NameKey(album)
 		}
@@ -683,19 +754,15 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		tagColumns = append(tagColumns, libTagColumn{Key: spec.Name, Label: spec.Label, Unit: spec.Unit})
 	}
 
-	wantedGenres := map[string]bool{}
-	for _, label := range selectedGenres {
-		wantedGenres[genres.Fold(genres.Canonical(label, true))] = true
-	}
 	wantedArtists := selectedSet(selectedArtists, false)
 	wantedAlbums := selectedSet(selectedAlbums, false)
 	wantedTracks := selectedSet(selectedTracks, false)
 
 	// Filter predicate. Each dropdown facet ignores its own selection so options
 	// stay available to add another value, while every other active filter, range
-	// and status narrows what the dropdown offers.
+	// and track status narrows what the dropdown offers.
 	qNeedle := names.NameKey(q)
-	rowMatches := func(row *libRow, ignore string) bool {
+	rowMatches := func(row *libRow, ignore string, includeStatus bool) bool {
 		if q != "" && !strings.Contains(row.Search, qNeedle) {
 			return false
 		}
@@ -707,18 +774,6 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		}
 		if ignore != "track" && len(wantedTracks) > 0 && !wantedTracks[row.ID] {
 			return false
-		}
-		if ignore != "genre" && len(wantedGenres) > 0 {
-			hit := false
-			for form := range row.GenreForms {
-				if wantedGenres[form] {
-					hit = true
-					break
-				}
-			}
-			if !hit {
-				return false
-			}
 		}
 		if yearRange.Active {
 			if row.Year == 0 || row.Year < int(math.Round(yearRange.Lo)) || row.Year > int(math.Round(yearRange.Hi)) {
@@ -745,42 +800,32 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 				return false
 			}
 		}
-		if status == "included" && !row.Plays {
-			return false
-		}
-		if status == "excluded" && row.Plays {
-			return false
+		if includeStatus {
+			if status == "included" && !row.Plays {
+				return false
+			}
+			if status == "excluded" && row.Plays {
+				return false
+			}
 		}
 		return true
-	}
-
-	filtered := make([]*libRow, 0, len(rows))
-	for _, row := range rows {
-		if rowMatches(row, "") {
-			filtered = append(filtered, row)
-		}
 	}
 
 	// Faceted dropdown options: a dimension's options come from rows that match
 	// every active filter except that same dimension.
 	artistFacet := map[string]int{}
 	albumFacet := map[string]int{}
-	trackFacet := map[string]bool{}
-	genreFacet := map[string]int{}
+	trackFacet := map[string]int{}
+	facetStatus := view == "track"
 	for _, row := range rows {
-		if rowMatches(row, "artist") {
+		if rowMatches(row, "artist", facetStatus) {
 			artistFacet[row.ArtistKey]++
 		}
-		if rowMatches(row, "album") {
+		if rowMatches(row, "album", facetStatus) {
 			albumFacet[row.AlbumKey]++
 		}
-		if rowMatches(row, "track") {
-			trackFacet[row.ID] = true
-		}
-		if rowMatches(row, "genre") {
-			for _, label := range row.Genres {
-				genreFacet[label]++
-			}
+		if rowMatches(row, "track", facetStatus) {
+			trackFacet[row.ID]++
 		}
 	}
 	optionsFor := func(counts map[string]int, labels map[string]string, selected []string) []libOption {
@@ -811,17 +856,13 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	sortOptions(artistOptions)
 	albumOptions := optionsFor(albumFacet, albumLabels, selectedAlbums)
 	sortOptions(albumOptions)
-	trackCounts := map[string]int{}
-	for id := range trackFacet {
-		trackCounts[id] = 1
-	}
 	for _, id := range selectedTracks {
-		if _, ok := trackCounts[id]; !ok {
-			trackCounts[id] = 0
+		if _, ok := trackFacet[id]; !ok {
+			trackFacet[id] = 0
 		}
 	}
-	trackOptions := make([]libOption, 0, len(trackCounts))
-	for id := range trackCounts {
+	trackOptions := make([]libOption, 0, len(trackFacet))
+	for id := range trackFacet {
 		trackOptions = append(trackOptions, libOption{Value: id, Label: trackLabels[id]})
 		if trackLabels[id] == "" {
 			trackOptions[len(trackOptions)-1].Label = id
@@ -830,87 +871,185 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	sort.SliceStable(trackOptions, func(i, j int) bool {
 		return names.NameKey(trackOptions[i].Label) < names.NameKey(trackOptions[j].Label)
 	})
-	genreOptions := optionsFor(genreFacet, nil, selectedGenres)
-	sortOptions(genreOptions)
 
-	trackFacetCounts := map[string]int{}
-	for id := range trackFacet {
-		trackFacetCounts[id] = 1
-	}
 	facetsJSON, _ := json.Marshal(map[string]map[string]int{
 		"artist": artistFacet,
 		"album":  albumFacet,
-		"track":  trackFacetCounts,
-		"genre":  genreFacet,
+		"track":  trackFacet,
 	})
 
-	// Sort.
-	less := func(a, b *libRow) bool {
-		switch sortKey {
-		case "title":
-			return names.NameKey(a.Title) < names.NameKey(b.Title)
-		case "album":
-			ka, kb := names.NameKey(a.Album), names.NameKey(b.Album)
-			if ka == kb {
-				return names.NameKey(a.Artist) < names.NameKey(b.Artist)
-			}
-			return ka < kb
-		case "year":
-			if a.Year == 0 {
-				return false
-			}
-			if b.Year == 0 {
-				return true
-			}
-			return a.Year < b.Year
-		case "duration":
-			return a.Duration < b.Duration
-		case "state":
-			if a.Plays != b.Plays {
-				return !a.Plays
-			}
-			return names.NameKey(a.Title) < names.NameKey(b.Title)
-		default:
-			if spec, ok := tagpkg.Target[sortKey]; ok {
-				_ = spec
-				va, oka := a.Tags[sortKey]
-				vb, okb := b.Tags[sortKey]
-				if !oka && !okb {
-					return names.NameKey(a.Title) < names.NameKey(b.Title)
-				}
-				if !oka {
-					return false
-				}
-				if !okb {
-					return true
-				}
-				if va == vb {
-					return names.NameKey(a.Title) < names.NameKey(b.Title)
-				}
-				return va < vb
-			}
-			ka, kb := names.NameKey(a.Artist), names.NameKey(b.Artist)
-			if ka == kb {
-				ka, kb = names.NameKey(a.Album), names.NameKey(b.Album)
-			}
-			if ka == kb {
-				ka, kb = names.NameKey(a.Title), names.NameKey(b.Title)
-			}
-			return ka < kb
-		}
-	}
-	sort.SliceStable(filtered, func(i, j int) bool {
-		if dir == "desc" {
-			return less(filtered[j], filtered[i])
-		}
-		return less(filtered[i], filtered[j])
-	})
+	var filtered []*libRow
+	var entityRows []*libEntityRow
+	var matchingIDs []string
+	var matchingKeys []string
 
-	matchingIDs := make([]string, len(filtered))
-	for i, row := range filtered {
-		matchingIDs[i] = row.ID
+	if view == "track" {
+		filtered = make([]*libRow, 0, len(rows))
+		for _, row := range rows {
+			if rowMatches(row, "", true) {
+				filtered = append(filtered, row)
+			}
+		}
+		sortRows := func() {
+			less := func(a, b *libRow) bool {
+				switch sortKey {
+				case "title":
+					return names.NameKey(a.Title) < names.NameKey(b.Title)
+				case "album":
+					ka, kb := names.NameKey(a.Album), names.NameKey(b.Album)
+					if ka == kb {
+						return names.NameKey(a.Artist) < names.NameKey(b.Artist)
+					}
+					return ka < kb
+				case "year":
+					if a.Year == 0 {
+						return false
+					}
+					if b.Year == 0 {
+						return true
+					}
+					return a.Year < b.Year
+				case "duration":
+					return a.Duration < b.Duration
+				case "state":
+					if a.Plays != b.Plays {
+						return !a.Plays
+					}
+					return names.NameKey(a.Title) < names.NameKey(b.Title)
+				default:
+					if _, ok := tagpkg.Target[sortKey]; ok {
+						va, oka := a.Tags[sortKey]
+						vb, okb := b.Tags[sortKey]
+						if !oka && !okb {
+							return names.NameKey(a.Title) < names.NameKey(b.Title)
+						}
+						if !oka {
+							return false
+						}
+						if !okb {
+							return true
+						}
+						if va == vb {
+							return names.NameKey(a.Title) < names.NameKey(b.Title)
+						}
+						return va < vb
+					}
+					ka, kb := names.NameKey(a.Artist), names.NameKey(b.Artist)
+					if ka == kb {
+						ka, kb = names.NameKey(a.Album), names.NameKey(b.Album)
+					}
+					if ka == kb {
+						ka, kb = names.NameKey(a.Title), names.NameKey(b.Title)
+					}
+					return ka < kb
+				}
+			}
+			sort.SliceStable(filtered, func(i, j int) bool {
+				if dir == "desc" {
+					return less(filtered[j], filtered[i])
+				}
+				return less(filtered[i], filtered[j])
+			})
+		}
+		sortRows()
+		matchingIDs = make([]string, len(filtered))
+		for i, row := range filtered {
+			matchingIDs[i] = row.ID
+		}
+	} else {
+		includeArtists := map[string]bool{}
+		excludeArtists := map[string]bool{}
+		for _, name := range evalStation.IncludeArtists {
+			includeArtists[rules.ArtistKey(name)] = true
+		}
+		for _, name := range evalStation.ExcludeArtists {
+			excludeArtists[rules.ArtistKey(name)] = true
+		}
+		includeAlbums := map[string]bool{}
+		excludeAlbums := map[string]bool{}
+		for _, key := range evalStation.IncludeAlbums {
+			includeAlbums[strings.TrimSpace(key)] = true
+		}
+		for _, key := range evalStation.ExcludeAlbums {
+			excludeAlbums[strings.TrimSpace(key)] = true
+		}
+
+		type agg struct {
+			row    *libEntityRow
+			search string
+		}
+		groups := map[string]*agg{}
+		for _, row := range rows {
+			if !rowMatches(row, "", false) {
+				continue
+			}
+			var key, actionKey, label, sub string
+			if view == "artist" {
+				key = row.ArtistKey
+				actionKey = row.Artist
+				label = row.Artist
+			} else {
+				key = row.AlbumKey
+				actionKey = row.AlbumKey
+				label = row.Album
+				sub = row.Artist
+			}
+			group := groups[key]
+			if group == nil {
+				ruleState := "none"
+				if view == "artist" {
+					folded := rules.ArtistKey(row.Artist)
+					if excludeArtists[folded] {
+						ruleState = "excluded"
+					} else if includeArtists[folded] {
+						ruleState = "included"
+					}
+				} else {
+					if excludeAlbums[actionKey] {
+						ruleState = "excluded"
+					} else if includeAlbums[actionKey] {
+						ruleState = "included"
+					}
+				}
+				group = &agg{
+					row: &libEntityRow{
+						Key: actionKey, Label: label, Sub: sub, Rule: ruleState,
+					},
+					search: names.NameKey(label + " " + sub),
+				}
+				groups[key] = group
+			}
+			group.row.Total++
+			if row.Plays {
+				group.row.Included++
+			}
+		}
+		entityRows = make([]*libEntityRow, 0, len(groups))
+		for _, group := range groups {
+			row := group.row
+			if status == "included" && row.Rule != "included" {
+				continue
+			}
+			if status == "excluded" && row.Rule != "excluded" {
+				continue
+			}
+			entityRows = append(entityRows, row)
+		}
+		sort.SliceStable(entityRows, func(i, j int) bool {
+			ka := names.NameKey(entityRows[i].Label + " " + entityRows[i].Sub)
+			kb := names.NameKey(entityRows[j].Label + " " + entityRows[j].Sub)
+			return ka < kb
+		})
+		matchingKeys = make([]string, len(entityRows))
+		for i, row := range entityRows {
+			matchingKeys[i] = row.Key
+		}
 	}
+
 	total := len(filtered)
+	if view != "track" {
+		total = len(entityRows)
+	}
 	pages := (total + stationLibraryPageSize - 1) / stationLibraryPageSize
 	if pages < 1 {
 		pages = 1
@@ -932,46 +1071,48 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	if end > total {
 		end = total
 	}
-	pageRows := filtered[start:end]
-
-	for _, row := range pageRows {
-		cells := make([]libTagCell, 0, len(libTagSpecs))
-		for _, spec := range libTagSpecs {
-			bounds := tagBounds[spec.Name]
-			value, ok := row.Tags[spec.Name]
-			cell := libTagCell{Key: spec.Name, Label: spec.Label}
-			if ok {
-				span := bounds[1] - bounds[0]
-				pct := 0.0
-				if span > 0 {
-					pct = (value - bounds[0]) / span * 100
+	var pageRows []*libRow
+	var pageEntities []*libEntityRow
+	if view == "track" {
+		pageRows = filtered[start:end]
+		for _, row := range pageRows {
+			cells := make([]libTagCell, 0, len(libTagSpecs))
+			for _, spec := range libTagSpecs {
+				bounds := tagBounds[spec.Name]
+				value, ok := row.Tags[spec.Name]
+				cell := libTagCell{Key: spec.Name, Label: spec.Label}
+				if ok {
+					span := bounds[1] - bounds[0]
+					pct := 0.0
+					if span > 0 {
+						pct = (value - bounds[0]) / span * 100
+					}
+					if pct < 0 {
+						pct = 0
+					}
+					if pct > 100 {
+						pct = 100
+					}
+					cell.Has = true
+					cell.Value = value
+					cell.Pct = pct
+					cell.Text = formatRangeValue(value, spec.Format)
+					cell.Title = cell.Text + " " + spec.Name
+					cell.Style = fmt.Sprintf("--v: %.0f%%", pct)
+				} else {
+					cell.Text = "—"
 				}
-				if pct < 0 {
-					pct = 0
-				}
-				if pct > 100 {
-					pct = 100
-				}
-				cell.Has = true
-				cell.Value = value
-				cell.Pct = pct
-				cell.Text = formatRangeValue(value, spec.Format)
-				cell.Title = cell.Text + " " + spec.Name
-				cell.Style = fmt.Sprintf("--v: %.0f%%", pct)
-			} else {
-				cell.Text = "—"
+				cells = append(cells, cell)
 			}
-			cells = append(cells, cell)
+			row.TagCells = cells
 		}
-		row.TagCells = cells
+	} else {
+		pageEntities = entityRows[start:end]
 	}
 
 	active := make([]libFilterChip, 0)
 	if q != "" {
 		active = append(active, libFilterChip{Key: "q", Label: "search", Value: q})
-	}
-	if len(selectedGenres) > 0 {
-		active = append(active, libFilterChip{Key: "genre", Label: "genre", Value: strings.Join(selectedGenres, ", ")})
 	}
 	if len(selectedArtists) > 0 {
 		labels := make([]string, 0, len(selectedArtists))
@@ -1022,7 +1163,13 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 
 	stale := make([]string, 0)
 	seenStale := map[string]bool{}
-	for _, id := range append(append([]string{}, sets.Include...), sets.Exclude...) {
+	for _, id := range sets.Include {
+		if !existingIDs[id] && !seenStale[id] {
+			seenStale[id] = true
+			stale = append(stale, id)
+		}
+	}
+	for _, id := range sets.Exclude {
 		if !existingIDs[id] && !seenStale[id] {
 			seenStale[id] = true
 			stale = append(stale, id)
@@ -1034,56 +1181,74 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		tagPercent = math.Round(float64(taggedCount)*1000/float64(len(rows))) / 10
 	}
 	return &libView{
-		StationID: stationID,
-		Rows:      pageRows, Total: total, Page: page, Pages: pages,
+		StationID: stationID, View: view,
+		Rows: pageRows, EntityRows: pageEntities, Total: total, Page: page, Pages: pages,
 		Sort: sortKey, Dir: dir, Q: q, Status: status,
-		GenreOptions: genreOptions, ArtistOptions: artistOptions,
-		AlbumOptions: albumOptions, TrackOptions: trackOptions,
-		SelectedGenres: selectedGenres, SelectedArtists: selectedArtists,
-		SelectedAlbums: selectedAlbums, SelectedTracks: selectedTracks,
+		ArtistOptions: artistOptions, AlbumOptions: albumOptions, TrackOptions: trackOptions,
+		SelectedArtists: selectedArtists, SelectedAlbums: selectedAlbums, SelectedTracks: selectedTracks,
 		Ranges: ranges, TagColumns: tagColumns, ActiveFilters: active,
 		DraftStats: draft, Tagged: taggedCount, TrackTotal: len(rows),
 		TagPercent: tagPercent, TagsEnabled: taggedCount > 0,
-		Stale: stale, FacetJSON: string(facetsJSON), matchingIDs: matchingIDs,
+		Stale: stale, FacetJSON: string(facetsJSON),
+		matchingIDs: matchingIDs, matchingKeys: matchingKeys,
 	}
 }
 
 func applyLibraryAction(conn *sql.DB, stationID string, st *config.Station, params url.Values, sets lineupSets) lineupSets {
 	action := strings.ToLower(strings.TrimSpace(params.Get("action")))
 	key := strings.TrimSpace(params.Get("key"))
+	applyOne := func(inc, exc []string, itemKey, mode string) ([]string, []string) {
+		if itemKey == "" {
+			return inc, exc
+		}
+		inc = removeString(inc, itemKey)
+		exc = removeString(exc, itemKey)
+		if mode == "include" {
+			inc = append(inc, itemKey)
+		} else if mode == "exclude" {
+			exc = append(exc, itemKey)
+		}
+		return config.NormalizeLineup(inc, exc)
+	}
 	switch action {
 	case "include", "exclude", "clear":
-		if key == "" {
-			return sets
-		}
-		inc := removeString(sets.Include, key)
-		exc := removeString(sets.Exclude, key)
-		if action == "include" {
-			inc = append(inc, key)
-		} else if action == "exclude" {
-			exc = append(exc, key)
-		}
-		inc, exc = config.NormalizeLineup(inc, exc)
-		return lineupSets{Include: inc, Exclude: exc}
+		sets.Include, sets.Exclude = applyOne(sets.Include, sets.Exclude, key, action)
+		return sets
+	case "artist_include", "artist_exclude", "artist_clear":
+		mode := strings.TrimPrefix(action, "artist_")
+		sets.IncludeArtists, sets.ExcludeArtists = applyOne(
+			sets.IncludeArtists, sets.ExcludeArtists, key, mode)
+		return sets
+	case "album_include", "album_exclude", "album_clear":
+		mode := strings.TrimPrefix(action, "album_")
+		sets.IncludeAlbums, sets.ExcludeAlbums = applyOne(
+			sets.IncludeAlbums, sets.ExcludeAlbums, key, mode)
+		return sets
 	case "clear_all":
 		return lineupSets{}
 	case "include_all", "exclude_all":
+		mode := "include"
+		if action == "exclude_all" {
+			mode = "exclude"
+		}
 		view := buildLibrary(conn, stationID, st, sets, params)
-		inc := append([]string{}, sets.Include...)
-		exc := append([]string{}, sets.Exclude...)
-		for _, id := range view.matchingIDs {
-			if action == "include_all" {
-				inc = removeString(inc, id)
-				inc = append(inc, id)
-				exc = removeString(exc, id)
-			} else {
-				exc = removeString(exc, id)
-				exc = append(exc, id)
-				inc = removeString(inc, id)
+		switch view.View {
+		case "artist":
+			for _, entityKey := range view.matchingKeys {
+				sets.IncludeArtists, sets.ExcludeArtists = applyOne(
+					sets.IncludeArtists, sets.ExcludeArtists, entityKey, mode)
+			}
+		case "album":
+			for _, entityKey := range view.matchingKeys {
+				sets.IncludeAlbums, sets.ExcludeAlbums = applyOne(
+					sets.IncludeAlbums, sets.ExcludeAlbums, entityKey, mode)
+			}
+		default:
+			for _, id := range view.matchingIDs {
+				sets.Include, sets.Exclude = applyOne(sets.Include, sets.Exclude, id, mode)
 			}
 		}
-		inc, exc = config.NormalizeLineup(inc, exc)
-		return lineupSets{Include: inc, Exclude: exc}
+		return sets
 	}
 	return sets
 }

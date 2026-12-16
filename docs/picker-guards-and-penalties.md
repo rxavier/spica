@@ -12,24 +12,28 @@ The implementation lives in `internal/rules`, `internal/picker` (`rank.go`,
 
 A station's rules are stored in `config/stations.json` and edited in the console.
 
-### Raw membership: genres and artists
+### Raw membership: genres, artists, albums and tracks
 
 - `include_genres` / `exclude_genres` — genre labels. Any included genre matches;
   any excluded genre vetoes.
 - `include_artists` / `exclude_artists` — artist or album-artist names (folded,
   case-insensitive).
+- `include_albums` / `exclude_albums` — albums keyed by Navidrome album id (with a
+  record-artist/title fallback for tracks without one).
+- `include_tracks` / `exclude_tracks` — explicit per-track overrides.
 
-Specificity decides conflicts: **track overrides > artist rules > genre rules**.
-Within one level, **exclude beats include**. An included artist plays even when its
-genre is excluded; an excluded artist vetoes even when its genre is included. If
-no include rule is configured the raw membership is the whole playable library; if
-any include rule exists and none matches, the track is not in the station.
+Specificity decides conflicts: **track > album > artist > genre**. Within one
+level, **exclude beats include**. A more specific rule beats a broader one in both
+directions — for example an album include plays even when its artist is excluded,
+and an album exclude vetoes even when its artist is included. If no include rule is
+configured the raw membership is the whole playable library; if any include rule
+exists and none matches, the track is not in the station.
 
-`include_tracks` / `exclude_tracks` are explicit per-track overrides. They sit
-above everything: an included track plays and an excluded track does not, ignoring
-artist/genre rules and all post-hoc filters. Excludes win if an id appears in both.
-A track include on its own does not turn a whole-library station into a one-track
-station; it pins that track in.
+Track overrides sit above everything: an included track plays and an excluded track
+does not, ignoring the other rules and all post-hoc filters. Excludes win if an id
+appears in both. A track include on its own does not turn a whole-library station
+into a one-track station; it pins that track in. Artist, album and genre rules are
+subject to post-hoc filters.
 
 ### Post-hoc filters
 
@@ -64,21 +68,30 @@ the global 30 s floor (`config.MinTrackS`). Unknown duration is allowed.
 
 ### The console table
 
-The table below the rule panels shows every playable track with its **included** or
-**excluded** state and the winning reason (for example `artist include: X`,
-`genre exclude: Y`, `year 2010 above 1999` or `track include override`). Lower
-priority matches that were overridden are shown beside the reason.
+Genres stay as wide rules in the station form. The library table can be viewed by
+**Track**, **Artist** or **Album**:
 
-- The **All / Included / Excluded** toggle filters by evaluated state.
-- Search, multi-select dropdowns for artist, album, track and genre (OR within one
-  dropdown, AND across filters) and ranges for year, length, popularity and the
-  seven reliable tags shape only the table; they never become station rules.
-- Row actions add or remove explicit `include_tracks` / `exclude_tracks`
-  overrides. **Include all** and **Exclude all** add overrides for every track in
-  the current filtered view, not just the visible page.
-- Rule edits and row/bulk overrides live in the form until **Save and rebuild
-  rotation** commits them; saving refreshes the table and summary. Rules that
-  resolve to no playable tracks are refused rather than leaving a silent station.
+- **Track view** shows every playable track with its included/excluded state, the
+  winning reason (for example `album include: Artist — Album`, `artist exclude: X`,
+  `year 2010 above 1999` or `track include override`) and lower-priority matches
+  that were overridden. Row actions add or remove `include_tracks` /
+  `exclude_tracks` overrides.
+- **Artist view** aggregates tracks by record artist; **Album view** aggregates by
+  album. Each row shows its explicit rule state (`included rule`, `excluded rule`
+  or `no rule`) and how many matching tracks are included or excluded. Row actions
+  add, switch or clear `include_artists` / `exclude_artists` or
+  `include_albums` / `exclude_albums`, affecting existing and future tracks.
+  The All / Included / Excluded toggle filters these views by explicit rule state.
+
+Search, multi-select dropdowns for artist, album and track (OR within one dropdown,
+AND across filters) and ranges for year, length, popularity and the seven reliable
+tags shape only the table; they never become station rules. **Include all** and
+**Exclude all** add rules or overrides for every row in the current filtered view,
+not just the visible page.
+
+Rule edits, artist/album rules and track overrides live in the form until **Save and
+rebuild rotation** commits them; saving refreshes the table and summary. Rules that
+resolve to no playable tracks are refused rather than leaving a silent station.
 
 ## Order of operations
 
