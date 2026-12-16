@@ -346,7 +346,11 @@ from the stored low-level vector — no second audio pass.
 
 The ranker and tagger weights come from Hugging Face. The extractor is built into the worker image
 (or fetched as the fallback described above). A slice of 200 tracks is one job; the
-rest is requeued, so the cheap jobs interleave with a backfill.
+rest is requeued, so the cheap jobs interleave with a backfill. If a feature-contract
+change needs a rebuild from the saved raw extractor JSON, run
+`spica-worker reflatten [--limit N] [--reset-dims]`; to compare the bundled extractor
+against the published binary, use `spica-worker compare-extractor A B AUDIO...` (see
+`deploy/extractor/README.md`).
 
 **Cost.** A four-minute track takes about five or six seconds of one core, extraction
 included (the bundled extractor decodes once, where the published binary decodes four
@@ -477,6 +481,7 @@ rack.
 | `SPICA_LOUDNESS` | `1` | apply the replay gain |
 | `SPICA_LOUDNESS_TARGET` | `-14` | integrated loudness target |
 | `SPICA_STATE` / `SPICA_CONFIG` | `./state` / `./config` | set by the compose |
+| `SPICA_LISTEN` | `:8030` | internal bind-address override (default matches the container) |
 
 `PUID`, `PGID`, `SPICA_TAG`, `ICECAST_PORT` and `SPICA_PORT` are compose settings.
 The slice sizes, MusicBrainz TTL, poll cadence, gain margins, encoder idle window and

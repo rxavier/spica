@@ -36,8 +36,9 @@ README moves in the same PR.
 ## Tests
 
 ```sh
-go test ./...
+gofmt -l cmd internal    # must print nothing
 go vet ./...
+go test -race ./...
 ```
 
 The project targets Go 1.26+ (the module is built with Go 1.27 in CI). Tests are
@@ -82,7 +83,11 @@ SPICA_CONFIG=./config SPICA_STATE=./state \
 ```
 
 `./spica bootstrap` writes the three config files a fresh install needs if they are
-missing, and `./spica-worker` runs background jobs. The containers are described in
+missing, and `./spica-worker` runs background jobs. The CLI also exposes `spica models
+status|sync|rollback`, `spica liqgen`, `spica audit` and `spica simulate`; the worker
+binary exposes `reflatten` and `compare-extractor`. Package responsibilities mirror the
+plan in [`docs/go-port-plan.md`](docs/go-port-plan.md): `cmd/spica` is MIT and must not
+import `internal/analyzer`; `cmd/spica-worker` carries the AGPL analyzer path. The containers are described in
 `deploy/README.md`; the full picture of how a pick happens is in `README.md`.
 
 ## Releasing

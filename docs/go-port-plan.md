@@ -533,3 +533,12 @@ archived) without dangling build references.
   Go's sorted order; unknown routes get plain-text 404s.
 - `SPICA_LISTEN` (default `:8030`) was added as an internal bind-address override for
   smoke tests; deployments keep the default.
+- Post-port review fixes landed: anchored ignore rules so `internal/config` and
+  `internal/state` ship; station/alias cache invalidation; shared DB handle reuse;
+  transactional index rebuild and worker writes; picker shutdown no longer stops the
+  mixer; analysis panic/cancellation isolation; secure atomic writes and auth secret
+  handling; per-station synthetic locks; coverage caching; manifest extra-field
+  preservation and revision validation; CI race/gofmt checks; and additional tests for
+  config, state, auth, atomic writes, picker cache invalidation, pool ordering,
+  synthetic clock and worker followups. Containers remain Linux-only by design
+  (`syscall` usage in mixer/models).

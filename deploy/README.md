@@ -161,7 +161,10 @@ that file to `state/models/manifest.json` and edit it:
 }
 ```
 
-The state file wins over the image's pins. `SPICA_RANKER_REVISION` /
+An older `analysis.db` from before the vector-block contract (version `/1`) is
+migrated in place with an empty `vectors` column so it stays readable; its old rows are
+not current-version features, so the worker queues a fresh analysis backfill instead of
+failing. The state file wins over the image's pins. `SPICA_RANKER_REVISION` /
 `SPICA_TAGGER_REVISION` override both for one run (optionally with
 `SPICA_<KIND>_SHA256`); a revision pinned without a `sha256` is refused.
 
@@ -189,6 +192,9 @@ shipped in either order.
 ```sh
 docker compose run --rm picker spica models status
 docker compose run --rm picker spica models rollback ranker
+docker compose run --rm worker spica-worker reflatten --limit 100
+docker compose run --rm worker spica-worker compare-extractor \
+    /opt/spica-extractor/streaming_extractor_music /tmp/published/streaming_extractor_music track.flac
 ```
 
 `status` prints each pin, the resolved directory, the schema and the model id.

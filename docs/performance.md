@@ -27,6 +27,24 @@ host and state. This file records the methodology and the measured results.
 | Ranker score, 100 candidates | 5.63 ms | **4.90 ms** | pass |
 | Ranker score, 8192 candidates | 296.97 ms | **259.43 ms** | pass |
 
+### Live container measurements (dev Go vs prod Python, both MP3 192k)
+
+Measured on the dev and production containers with one listener each on the same
+station (`alt`, MP3 192k), 30-second windows, using cgroup `cpu.stat` and
+`memory.stat` (`anon`):
+
+| container | Prod Python | Dev Go |
+|---|---:|---:|
+| picker | 1.87% avg CPU, 0.56 CPU-s, 103.0 MiB | 0.54%, 0.16 CPU-s, 106.1 MiB peak (75.9 MiB once idle) |
+| worker | 0.16%, 0.05 CPU-s, 35.3 MiB | 0.02%, 0.01 CPU-s, 15.5 MiB |
+| mixer (Liquidsoap, MP3) | 6.47%, 1.94 CPU-s, 106.3 MiB | 5.49%, 1.65 CPU-s, 88.0 MiB |
+| icecast | 1.17%, 0.35 CPU-s, 0.6 MiB | 1.26%, 0.38 CPU-s, 1.4 MiB |
+| **stack total** | **9.65%, 2.90 CPU-s, 245.2 MiB** | **7.31%, 2.19 CPU-s, 211.0 MiB** |
+
+The Go picker's RSS briefly rose to ~106 MiB during the scored-pick window because GC
+retained the temporary heap and returned to ~76 MiB; its steady CPU is still several
+times lower than Python's.
+
 Notes:
 
 - The Python inference timings are process CPU time (`time.process_time`) with
