@@ -1,0 +1,12 @@
+{{define "_history.html"}}
+{{if .history}}
+  <ul class="ledger">
+    {{range .history}}{{template "_history_row.html" .}}{{end}}
+  </ul>
+{{else}}
+  <div class="ledger-empty">
+    <p class="track empty">No plays yet</p>
+    <p class="sub">The first track appears here once the station goes on air.</p>
+  </div>
+{{end}}
+{{end}}

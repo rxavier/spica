@@ -1,0 +1,69 @@
+//go:build amd64
+
+// +build amd64
+
+#include "textflag.h"
+
+// func gemm1x4AVX2(x, w0, w1, w2, w3 *float32, n int, out *float32)
+// Computes four dot products of x against four weight rows in one pass over x.
+TEXT ·gemm1x4AVX2(SB), NOSPLIT, $0
+	MOVQ x+0(FP), SI
+	MOVQ w0+8(FP), DI
+	MOVQ w1+16(FP), R8
+	MOVQ w2+24(FP), R9
+	MOVQ w3+32(FP), R10
+	MOVQ n+40(FP), CX
+	MOVQ out+48(FP), R11
+	XORQ AX, AX
+	VXORPS Y0, Y0, Y0
+	VXORPS Y1, Y1, Y1
+	VXORPS Y2, Y2, Y2
+	VXORPS Y3, Y3, Y3
+	CMPQ CX, $8
+	JL reduce
+loop8:
+	VMOVUPS (SI)(AX*4), Y4
+	VFMADD231PS (DI)(AX*4), Y4, Y0
+	VFMADD231PS (R8)(AX*4), Y4, Y1
+	VFMADD231PS (R9)(AX*4), Y4, Y2
+	VFMADD231PS (R10)(AX*4), Y4, Y3
+	ADDQ $8, AX
+	SUBQ $8, CX
+	CMPQ CX, $8
+	JGE loop8
+reduce:
+	VEXTRACTF128 $1, Y0, X4
+	VADDPS X4, X0, X0
+	VHADDPS X0, X0, X0
+	VHADDPS X0, X0, X0
+	VEXTRACTF128 $1, Y1, X5
+	VADDPS X5, X1, X1
+	VHADDPS X1, X1, X1
+	VHADDPS X1, X1, X1
+	VEXTRACTF128 $1, Y2, X6
+	VADDPS X6, X2, X2
+	VHADDPS X2, X2, X2
+	VHADDPS X2, X2, X2
+	VEXTRACTF128 $1, Y3, X7
+	VADDPS X7, X3, X3
+	VHADDPS X3, X3, X3
+	VHADDPS X3, X3, X3
+	CMPQ CX, $0
+	JLE store
+loop1:
+	VMOVSS (SI)(AX*4), X4
+	VFMADD231SS (DI)(AX*4), X4, X0
+	VFMADD231SS (R8)(AX*4), X4, X1
+	VFMADD231SS (R9)(AX*4), X4, X2
+	VFMADD231SS (R10)(AX*4), X4, X3
+	ADDQ $1, AX
+	SUBQ $1, CX
+	CMPQ CX, $0
+	JG loop1
+store:
+	VMOVSS X0, (R11)
+	VMOVSS X1, 4(R11)
+	VMOVSS X2, 8(R11)
+	VMOVSS X3, 12(R11)
+	VZEROUPPER
+	RET

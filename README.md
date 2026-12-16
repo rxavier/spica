@@ -258,7 +258,7 @@ with weights energy 0.4, valence 0.2, acousticness 0.15, danceability 0.15 and B
 the same pulse), and the weighted sum is scaled to at most 8 logits. A missing tag or BPM drops only that axis. The ranking is otherwise
 untouched.
 
-`python -m tools.transition_audit --station <id>` re-ranks the recorded top
+`spica audit --station <id>` re-ranks the recorded top
 candidates under the old and new penalties, so the effect can be measured against
 what actually aired before changing the weights.
 
@@ -365,12 +365,12 @@ shows both percentages and has the **Analyze** button; `POST /jobs` with
 **Before trusting the picker**, simulate it against the analysed store:
 
 ```sh
-python -m tools.simulate --station example --steps 200
-python -m tools.simulate --station example --steps 200 --mode argmax
-python -m tools.simulate --station example --steps 200 --k 8 --temperature 0.5
-python -m tools.simulate --station example --steps 200 --penalize-artist
-python -m tools.simulate --station example --steps 200 --penalize-genre --penalize-year
-python -m tools.simulate --station example --steps 200 --year-escape
+spica simulate --station example --steps 200
+spica simulate --station example --steps 200 --mode argmax
+spica simulate --station example --steps 200 --k 8 --temperature 0.5
+spica simulate --station example --steps 200 --penalize-artist
+spica simulate --station example --steps 200 --penalize-genre --penalize-year
+spica simulate --station example --steps 200 --year-escape
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports
@@ -506,8 +506,11 @@ close and the picker's synthetic clock advances the station by track duration wi
 decoding anything, recording picks and plays as usual; a listener joining mid-track gets
 the current track cue-in'ed to its position. Set `always_pick: false` on a station to
 pick only while a listener is present; it still moves through its rotation off air.
-Idle, the picker is about 190 MB and a fraction of one core with two stations. One
-analysis process adds ~10 MB for the ranker plus the extractor's own short-lived process.
+Idle, the Go picker uses roughly 20 MB and a fraction of one core with two stations
+(the Python 0.27 baseline was about 190 MB on a populated library; see
+[`docs/performance.md`](docs/performance.md) for the measured gate). One analysis
+process adds the ranker/tagger weights (~8 MB) plus the extractor's own short-lived
+process.
 Upgrading an existing install needs regenerating `config/spica.liq` once and restarting
 the mixer so the old generated script drops its old `clock_` `output.dummy` sink — see the
 upgrade note in [`deploy/README.md`](deploy/README.md).
@@ -541,13 +544,13 @@ backfill catches up. A prune is conservative: it runs only when at least nine in
 stored ids are still in the playable index, it skips a refresh that lost albums, and a
 batch delete first leaves one rolling `analysis.db.bak` beside the store. If you remove
 more than a tenth of the library on purpose, that guard keeps the old rows; delete
-`analysis.db` to force a clean re-analysis (or lower `PRUNE_KEEP` in `features.py`).
+`analysis.db` to force a clean re-analysis (or lower `PruneKeep` in `internal/features/features.go`).
 
 ## Licence
 
 The picker, the station code and the ranker model are MIT. The analyzer — the Essentia
 extractor it runs — is AGPL-3.0-or-later. The two ship as separate images; see
-[`spica_analyzer/NOTICE`](spica_analyzer/NOTICE). The extractor is built from pinned
+[`deploy/extractor/NOTICE`](deploy/extractor/NOTICE). The extractor is built from pinned
 upstream sources with a patch in [`deploy/extractor/`](deploy/extractor/); no compiled
 binary is vendored. The ranker weights are MIT and fetched at runtime. The tagger
 weights are a research model trained on Spotify-derived targets (Hugging Face licence

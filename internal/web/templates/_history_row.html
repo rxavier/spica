@@ -1,0 +1,17 @@
+{{define "_history_row.html"}}
+<li{{if .current}} class="is-current"{{end}}>
+  <time class="t"{{if .stamp}} data-t="{{.stamp}}" data-t-format="time"{{end}}>{{or .clock ""}}</time>
+  {{if .album_id}}
+    <img src="/art/{{.album_id}}?v={{.cover_tag}}&amp;size=96"
+         alt="" loading="lazy" decoding="async"
+         onerror="this.outerHTML='&lt;span class=\'noart\'&gt;&lt;/span&gt;'">
+  {{else}}
+    <span class="noart"></span>
+  {{end}}
+  <span class="who">
+    <span class="artist">{{.artist}}</span>
+    <span class="title">{{.title}}</span>
+  </span>
+  <span class="src">{{if .current}}on air · {{.source}}{{else}}{{.source}}{{end}}</span>
+</li>
+{{end}}

@@ -1,0 +1,1230 @@
+package web
+
+import (
+	"bufio"
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"math"
+	"mime/multipart"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/rxavier/spica/internal/air"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/presence"
+	"github.com/rxavier/spica/internal/rules"
+	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/synthetic"
+)
+
+type env struct {
+	cfg   string
+	state string
+	h     http.Handler
+}
+
+func setupWeb(t *testing.T, stations string) *env {
+	t.Helper()
+	dir := t.TempDir()
+	oldState, oldConfig := config.StateDir, config.ConfigDir
+	oldSecret, oldPublic := config.SessionSecretFile, config.PublicURL
+	oldAdmin, oldLiq := config.AdminPassword, config.LiqTelnet
+	oldIce, oldNavid := config.IcecastURL, config.NavidromeURL
+	oldAnalysis, oldIndexable := config.Analysis, config.Indexable
+	oldWarn := rules.Warnf
+	rules.Warnf = func(string, ...any) {}
+
+	config.StateDir = filepath.Join(dir, "state")
+	config.ConfigDir = filepath.Join(dir, "config")
+	if err := os.MkdirAll(config.StateDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(config.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	config.SessionSecretFile = filepath.Join(config.StateDir, ".session-secret")
+	config.PublicURL = "https://radio.example"
+	config.AdminPassword = "let-me-in"
+	config.LiqTelnet = "bad"
+	config.IcecastURL = "http://127.0.0.1:1"
+	config.NavidromeURL = "http://127.0.0.1:1"
+	config.Analysis = true
+	config.Indexable = false
+	if stations != "" {
+		if err := os.WriteFile(filepath.Join(config.ConfigDir, "stations.json"), []byte(stations), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	state.Reset()
+	genres.ResetCache()
+	presence.Reset()
+	synthetic.Reset()
+	subsonic.ResetSalt()
+	air.LastClear()
+	t.Cleanup(func() {
+		state.Reset()
+		genres.ResetCache()
+		presence.Reset()
+		synthetic.Reset()
+		air.LastClear()
+		config.StateDir, config.ConfigDir = oldState, oldConfig
+		config.SessionSecretFile, config.PublicURL = oldSecret, oldPublic
+		config.AdminPassword, config.LiqTelnet = oldAdmin, oldLiq
+		config.IcecastURL, config.NavidromeURL = oldIce, oldNavid
+		config.Analysis, config.Indexable = oldAnalysis, oldIndexable
+		rules.Warnf = oldWarn
+	})
+	return &env{
+		cfg:   config.ConfigDir,
+		state: config.StateDir,
+		h:     Handler(),
+	}
+}
+
+func (e *env) do(method, target, body, ct string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, target, strings.NewReader(body))
+	if ct != "" {
+		req.Header.Set("Content-Type", ct)
+	}
+	for _, c := range cookies {
+		req.AddCookie(c)
+	}
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	return rec
+}
+
+func (e *env) login(t *testing.T) *http.Cookie {
+	t.Helper()
+	form := url.Values{"password": {"let-me-in"}}.Encode()
+	rec := e.do(http.MethodPost, "/admin/login", form, "application/x-www-form-urlencoded")
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("login status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "radio_admin" {
+			return &http.Cookie{Name: c.Name, Value: c.Value}
+		}
+	}
+	t.Fatal("login set no admin cookie")
+	return nil
+}
+
+func (e *env) conn(t *testing.T) *sql.DB {
+	t.Helper()
+	conn, err := state.Conn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return conn
+}
+
+func seedTrack(t *testing.T, conn *sql.DB, id, title, artist, album string, year, duration int) {
+	t.Helper()
+	_, err := conn.Exec(
+		`INSERT OR REPLACE INTO tracks
+		 (id, uri, title, artist, album, album_id, track_no, year, genre, duration,
+		  album_artist, album_artist_key)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		id, "http://navidrome/"+id+".flac", title, artist, album, "alb-"+id, 1,
+		year, "rock", duration, artist, strings.ToLower(artist),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func readStationsFile(t *testing.T, cfg string) []map[string]any {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(cfg, "stations.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Stations []map[string]any `json:"stations"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		t.Fatal(err)
+	}
+	return doc.Stations
+}
+
+func startTelnet(t *testing.T, replies map[string]string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					reply := replies[line]
+					if reply == "" {
+						reply = "ERROR unknown"
+					}
+					if _, err := conn.Write([]byte(reply + "\r\nEND\r\n")); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
+}
+
+func fakeNavidrome(t *testing.T) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/rest/")
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "getScanStatus":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"2026-12-16T10:00:00Z","count":3}}}`))
+		case "getAlbumList2":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","albumList2":{"album":[]}}}`))
+		case "getAlbum":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","album":{"song":[]}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok"}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+const twoStations = `{"stations":[
+ {"id":"example","name":"Example","include_genres":["Rock"]},
+ {"id":"library","name":"Everything"}
+]}`
+
+func TestPagesTemplatesAndAuth(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	history := filepath.Join(e.state, "history", "example.jsonl")
+	if err := os.MkdirAll(filepath.Dir(history), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	rows := []map[string]any{
+		{"t": "2026-11-24T18:00:00Z", "id": "t1", "title": "Rotation", "artist": "C", "source": "fallback_rotation", "why": ""},
+		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": "the ranker"},
+	}
+	var lines bytes.Buffer
+	for _, row := range rows {
+		data, _ := json.Marshal(row)
+		lines.Write(data)
+		lines.WriteByte('\n')
+	}
+	if err := os.WriteFile(history, lines.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Public pages.
+	rec := e.do(http.MethodGet, "/", "", "")
+	if rec.Code != 303 || rec.Header().Get("Location") != "/s/example" {
+		t.Fatalf("/ => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = e.do(http.MethodGet, "/s/example", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("/s/example => %d body=%s", rec.Code, rec.Body.String())
+	}
+	page := rec.Body.String()
+	for _, want := range []string{
+		`property="og:title"`, `property="og:url"`, `href="/logo/example.png"`,
+		"Rotation", "One", "Pick", "data-station=\"example\"",
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("station page missing %q", want)
+		}
+	}
+	if strings.Contains(page, "DJ set") {
+		t.Fatal("old source label still present")
+	}
+	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("html cache-control=%q", got)
+	}
+	for _, target := range []string{"/s/example/body", "/s/example/live", "/s/example/history"} {
+		rec = e.do(http.MethodGet, target, "", "")
+		if rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Fatalf("%s => %d", target, rec.Code)
+		}
+	}
+	// Static assets are embedded and JS/CSS revalidate.
+	rec = e.do(http.MethodGet, "/static/style.css", "", "")
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("style.css => %d cache=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+
+	// Auth gates.
+	rec = e.do(http.MethodGet, "/admin", "", "")
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/login" {
+		t.Fatalf("unauth /admin => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = e.do(http.MethodPost, "/admin/jobs", "kind=refresh", "application/x-www-form-urlencoded")
+	if rec.Code != 401 {
+		t.Fatalf("unauth write => %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/admin/login", url.Values{"password": {"nope"}}.Encode(),
+		"application/x-www-form-urlencoded")
+	if rec.Code != 401 || strings.Contains(rec.Header().Get("Set-Cookie"), "radio_admin") {
+		t.Fatalf("wrong password => %d cookie=%q", rec.Code, rec.Header().Get("Set-Cookie"))
+	}
+	cookie := e.login(t)
+
+	// Admin pages render.
+	rec = e.do(http.MethodGet, "/admin", "", "", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/stations" {
+		t.Fatalf("/admin => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	for _, target := range []string{
+		"/admin/queue?station=example", "/admin/genres", "/admin/stations",
+		"/admin/stations/example", "/admin/stations/example/artists",
+	} {
+		rec = e.do(http.MethodGet, target, "", "", cookie)
+		if rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Fatalf("%s => %d body=%s", target, rec.Code, rec.Body.String())
+		}
+	}
+	formPage := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
+	for _, want := range []string{
+		"data-multiselect", `name="tagline"`, `name="tags"`, `name="language"`,
+		`name="country"`, "/example.pls", "All stations (M3U)", "station-artist-results",
+	} {
+		if !strings.Contains(formPage, want) {
+			t.Fatalf("station form missing %q", want)
+		}
+	}
+	// Unknown station is a 404.
+	rec = e.do(http.MethodGet, "/admin/stations/ghost", "", "", cookie)
+	if rec.Code != 404 {
+		t.Fatalf("ghost station => %d", rec.Code)
+	}
+
+	// Admin jobs list/create.
+	rec = e.do(http.MethodPost, "/admin/jobs", "kind=refresh", "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("job create => %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/admin/jobs", "kind=make-coffee", "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "make-coffee") {
+		t.Fatalf("bad job => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Logout.
+	rec = e.do(http.MethodPost, "/admin/logout", "", "", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/" {
+		t.Fatalf("logout => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
+func TestAdminLibraryAndQueue(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	srv := fakeNavidrome(t)
+	config.NavidromeURL = srv.URL
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Title", "Artist", "Record", 2003, 200)
+	picks := filepath.Join(e.state, "history", "example.picks.jsonl")
+	if err := os.MkdirAll(filepath.Dir(picks), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	entry := map[string]any{
+		"t": "2026-11-17T19:25:10Z", "id": "t1", "title": "Title", "artist": "Artist",
+		"reason": "Because.", "strategy": "topk",
+		"penalties":   []string{"genre", "transition", "fragment chain"},
+		"year_escape": true, "year": 2003, "score": 2.8, "post": 2.1, "ceiling": 3.0,
+		"artist_rank":    3,
+		"penalty_detail": map[string]float64{"genre": 0.4, "transition": 0.3, "fragment chain": 0.0},
+		"top": []map[string]any{{"id": "t1", "artist": "Artist", "title": "Title",
+			"year": 2003, "raw": 2.8, "score": 1.5}},
+	}
+	data, _ := json.Marshal(entry)
+	if err := os.WriteFile(picks, append(data, '\n'), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	queue := e.do(http.MethodGet, "/admin/queue?station=example", "", "", cookie)
+	if queue.Code != 200 {
+		t.Fatalf("queue => %d", queue.Code)
+	}
+	page := queue.Body.String()
+	for _, want := range []string{
+		"?station=library", "?station=example", "2026-11-17", "selection: topk",
+		"1.500", "raw 2.800", "post 2.100", "best raw 3.000", "Title (2003)",
+		"costs:", "genre 0.400", "What's next",
+		"penalties evaluated: genre, transition, fragment chain",
+		"fragment chain 0.000", "year escape: fired", "artist seat: rank 3",
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("queue missing %q", want)
+		}
+	}
+	library := e.do(http.MethodGet, "/admin/library", "", "", cookie)
+	if library.Code != 200 {
+		t.Fatalf("library => %d %s", library.Code, library.Body.String())
+	}
+	libPage := library.Body.String()
+	for _, want := range []string{
+		"How the picker works", "What the picker knows", "Fetch MB", "Years",
+		"Fetch years", "top rank scores", "max rank score", "Audio analysis", "Analyze",
+	} {
+		if !strings.Contains(libPage, want) {
+			t.Fatalf("library missing %q", want)
+		}
+	}
+	if strings.Contains(libPage, "Automatic audio analysis is paused") {
+		t.Fatal("library paused analysis unexpectedly")
+	}
+}
+
+func TestAdminGenresAndReload(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	conn := e.conn(t)
+	for _, row := range []struct {
+		id, title, artist, album string
+		year, duration           int
+	}{
+		{"t1", "First", "Band A", "Record", 2001, 210},
+		{"t2", "Second", "Band B", "Record", 2002, 240},
+		{"t3", "Third", "Band C", "Other", 1999, 180},
+	} {
+		seedTrack(t, conn, row.id, row.title, row.artist, row.album, row.year, row.duration)
+	}
+	for _, row := range [][3]string{
+		{"t1", "Indie", "file"}, {"t1", "Rock", "file"},
+		{"t2", "Indie", "file"}, {"t3", "Rock", "file"},
+	} {
+		if _, err := conn.Exec("INSERT OR REPLACE INTO track_genres (track_id, label, source) VALUES (?,?,?)", row[0], row[1], row[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/genres", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Indie") || !strings.Contains(rec.Body.String(), "Rock") {
+		t.Fatalf("genres page => %d", rec.Code)
+	}
+
+	merge := url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()
+	rec = e.do(http.MethodPost, "/admin/genres/merge", merge, "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("merge => %d", rec.Code)
+	}
+	aliasData, err := os.ReadFile(filepath.Join(e.state, "genre-aliases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(aliasData), `"from": "indie"`) ||
+		!strings.Contains(string(aliasData), `"to": "Rock"`) {
+		t.Fatalf("aliases=%s", aliasData)
+	}
+	var hasIndie int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genres WHERE track_id='t1' AND label='Indie'").Scan(&hasIndie); err != nil || hasIndie != 1 {
+		t.Fatalf("merge should keep fine label: %d err=%v", hasIndie, err)
+	}
+
+	relabel := url.Values{"labels": {"Indie"}, "into": {"Rock"}, "relabel": {"1"}}.Encode()
+	rec = e.do(http.MethodPost, "/admin/genres/merge", relabel, "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("relabel => %d", rec.Code)
+	}
+	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genres WHERE track_id='t1' AND label='Indie'").Scan(&hasIndie); err != nil || hasIndie != 0 {
+		t.Fatalf("relabel left Indie: %d err=%v", hasIndie, err)
+	}
+
+	rec = e.do(http.MethodPost, "/admin/genres/add", url.Values{"source": {"Post Rock"}, "target": {"Rock"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("add => %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/admin/genres/delete", url.Values{"source": {" POST ROCK "}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("delete alias => %d", rec.Code)
+	}
+	aliasData, _ = os.ReadFile(filepath.Join(e.state, "genre-aliases.json"))
+	if strings.Contains(string(aliasData), "post rock") {
+		t.Fatalf("alias not removed: %s", aliasData)
+	}
+
+	rec = e.do(http.MethodPost, "/admin/genres/assign", url.Values{"tracks": {"t3"}, "label": {"Shoegaze"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("assign => %d", rec.Code)
+	}
+	var source string
+	if err := conn.QueryRow("SELECT source FROM track_genres WHERE track_id='t3' AND label='Shoegaze'").Scan(&source); err != nil || source != "manual" {
+		t.Fatalf("assign source=%q err=%v", source, err)
+	}
+	rec = e.do(http.MethodPost, "/admin/genres/unassign", url.Values{"tracks": {"t1"}, "label": {"Indie"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("unassign => %d", rec.Code)
+	}
+	var veto int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genre_veto WHERE track_id='t1' AND label='Indie'").Scan(&veto); err != nil || veto != 1 {
+		t.Fatalf("veto=%d err=%v", veto, err)
+	}
+	rec = e.do(http.MethodGet, "/admin/genres/tracks?label=Rock", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "First") || !strings.Contains(rec.Body.String(), "Third") {
+		t.Fatalf("explore => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodGet, "/admin/genres/tracks", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Pick one or more genres") {
+		t.Fatalf("explore empty => %d", rec.Code)
+	}
+
+	// Reload writes spica.liq.
+	rec = e.do(http.MethodPost, "/admin/reload", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("reload => %d", rec.Code)
+	}
+	liq, err := os.ReadFile(filepath.Join(e.cfg, "spica.liq"))
+	if err != nil || !strings.Contains(string(liq), "queue") {
+		t.Fatalf("spica.liq err=%v content=%q", err, liq)
+	}
+
+	// App-level jobs API over JSON.
+	rec = e.do(http.MethodPost, "/jobs", `{"kind":"refresh"}`, "application/json")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":true`) {
+		t.Fatalf("POST /jobs => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/jobs", `{"kind":"nope"}`, "application/json")
+	if rec.Code != 400 {
+		t.Fatalf("bad POST /jobs => %d", rec.Code)
+	}
+	rec = e.do(http.MethodGet, "/jobs?limit=5", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "refresh") {
+		t.Fatalf("GET /jobs => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Admin rebuild against a fake Navidrome.
+	srv := fakeNavidrome(t)
+	config.NavidromeURL = srv.URL
+	rec = e.do(http.MethodPost, "/admin/rebuild", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Index: 0 tracks") {
+		t.Fatalf("admin rebuild => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminStationsCRUDAndLogo(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+
+	rec := e.do(http.MethodPost, "/admin/new-station",
+		url.Values{"name": {"Late Shift"}, "new_id": {"late"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/stations/late?made=1" {
+		t.Fatalf("create => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	stations := readStationsFile(t, e.cfg)
+	ids := []string{}
+	for _, st := range stations {
+		ids = append(ids, pyStr(st["id"]))
+	}
+	if !contains(ids, "late") {
+		t.Fatalf("created station missing: %v", ids)
+	}
+	rec = e.do(http.MethodPost, "/admin/new-station",
+		url.Values{"name": {"???"}, "new_id": {""}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("invalid create => %d", rec.Code)
+	}
+	if len(readStationsFile(t, e.cfg)) != len(stations) {
+		t.Fatal("invalid create changed stations.json")
+	}
+
+	form := url.Values{
+		"name": {"Example"}, "tagline": {"Example radio"}, "tags": {"indie, post-punk"},
+		"language": {"en"}, "country": {"gb"},
+		"always_pick": {"on"}, "penalize_artist": {"on"},
+		"exclude_instrumental": {"on"}, "penalize_transition": {"on"},
+		"min_duration": {"90"}, "max_duration": {"600"},
+		"min_popularity": {"10"}, "max_popularity": {"90"},
+		"stream_codec": {"mp3", "opus"},
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example", form.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("save => %d %s", rec.Code, rec.Body.String())
+	}
+	byID := map[string]map[string]any{}
+	for _, st := range readStationsFile(t, e.cfg) {
+		byID[pyStr(st["id"])] = st
+	}
+	ex := byID["example"]
+	if pyStr(ex["tagline"]) != "Example radio" || pyStr(ex["country"]) != "GB" ||
+		pyStr(ex["language"]) != "en" {
+		t.Fatalf("saved identity=%v", ex)
+	}
+	if fmt.Sprint(ex["tags"]) != "[indie post-punk]" {
+		t.Fatalf("saved tags=%v", ex["tags"])
+	}
+	if ex["always_pick"] != true || ex["penalize_artist"] != true ||
+		ex["penalize_genre"] != false || ex["exclude_instrumental"] != true ||
+		ex["penalize_transition"] != true {
+		t.Fatalf("saved flags=%v", ex)
+	}
+	if intOrZero(ex["min_duration"]) != 90 || intOrZero(ex["max_duration"]) != 600 ||
+		intOrZero(ex["min_popularity"]) != 10 || intOrZero(ex["max_popularity"]) != 90 {
+		t.Fatalf("saved bounds=%v", ex)
+	}
+	if fmt.Sprint(ex["streams"]) != "[mp3 opus]" {
+		t.Fatalf("saved streams=%v", ex["streams"])
+	}
+	// Unchecked always_pick is saved as false.
+	rec = e.do(http.MethodPost, "/admin/stations/example",
+		url.Values{"name": {"Example"}, "tagline": {"Example radio"}, "tags": {"indie, post-punk"},
+			"language": {"en"}, "country": {"gb"}, "stream_codec": {"mp3", "opus"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("save2 => %d", rec.Code)
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" && st["always_pick"] != false {
+			t.Fatalf("always_pick=%v", st["always_pick"])
+		}
+	}
+
+	// Logo upload, serve, remove.
+	image := append([]byte("\x89PNG\r\n\x1a\n"), bytes.Repeat([]byte("0"), 24)...)
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, _ := mw.CreateFormFile("logo", "logo.png")
+	_, _ = part.Write(image)
+	_ = mw.WriteField("action", "upload")
+	_ = mw.Close()
+	rec = e.do(http.MethodPost, "/admin/stations/example/logo", body.String(), mw.FormDataContentType(), cookie)
+	if rec.Code != 303 || !strings.HasPrefix(rec.Header().Get("Location"), "/admin/stations/example?saved=") {
+		t.Fatalf("logo upload => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	var logoPath string
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" {
+			logoPath = pyStr(st["logo"])
+		}
+	}
+	if !strings.HasPrefix(logoPath, "logos/") {
+		t.Fatalf("logo path=%q", logoPath)
+	}
+	rec = e.do(http.MethodGet, "/logo/example.png", "", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), image) {
+		t.Fatalf("served logo => %d %q bytes=%d", rec.Code, rec.Header().Get("Content-Type"), rec.Body.Len())
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example/logo",
+		url.Values{"action": {"delete"}}.Encode(), "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("logo delete => %d", rec.Code)
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" && pyStr(st["logo"]) != "" {
+			t.Fatalf("logo not cleared: %v", st["logo"])
+		}
+	}
+	if matches, _ := filepath.Glob(filepath.Join(e.cfg, "logos", "*.png")); len(matches) != 0 {
+		t.Fatalf("logo not pruned: %v", matches)
+	}
+	// Bad image is refused.
+	body.Reset()
+	mw = multipart.NewWriter(&body)
+	part, _ = mw.CreateFormFile("logo", "notes.txt")
+	_, _ = part.Write([]byte("not an image"))
+	_ = mw.WriteField("action", "upload")
+	_ = mw.Close()
+	rec = e.do(http.MethodPost, "/admin/stations/example/logo", body.String(), mw.FormDataContentType(), cookie)
+	if rec.Code != 303 || !strings.Contains(rec.Header().Get("Location"), "error=") {
+		t.Fatalf("bad logo => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	// Rename moves station files.
+	for _, rel := range []string{"pools/example.m3u", "history/example.jsonl", "history/example.picks.jsonl", "queue/example.txt"} {
+		path := filepath.Join(e.state, rel)
+		_ = os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example",
+		url.Values{"name": {"Example"}, "new_id": {"renamed"}, "stream_codec": {"mp3", "opus"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("rename => %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.HasPrefix(rec.Header().Get("HX-Redirect"), "/admin/stations/renamed?saved=") {
+		t.Fatalf("HX-Redirect=%q", rec.Header().Get("HX-Redirect"))
+	}
+	renamed := readStationsFile(t, e.cfg)
+	foundRenamed := false
+	for _, st := range renamed {
+		if pyStr(st["id"]) == "renamed" {
+			foundRenamed = true
+		}
+		if pyStr(st["id"]) == "example" {
+			t.Fatal("old id still present after rename")
+		}
+	}
+	if !foundRenamed {
+		t.Fatal("renamed station missing")
+	}
+	for _, rel := range []string{"pools/renamed.m3u", "history/renamed.jsonl", "history/renamed.picks.jsonl", "queue/renamed.txt"} {
+		if _, err := os.Stat(filepath.Join(e.state, rel)); err != nil {
+			t.Fatalf("moved file %s missing: %v", rel, err)
+		}
+	}
+
+	// Delete removes only the station and refuses the last one.
+	rec = e.do(http.MethodPost, "/admin/stations/library/delete", "", "", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/stations?deleted=library" {
+		t.Fatalf("delete => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(readStationsFile(t, e.cfg)) != 2 {
+		t.Fatalf("delete count=%d", len(readStationsFile(t, e.cfg)))
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/late/delete", "", "", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("delete late => %d", rec.Code)
+	}
+	left := readStationsFile(t, e.cfg)
+	if len(left) != 1 || pyStr(left[0]["id"]) != "renamed" {
+		t.Fatalf("delete left=%v", left)
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/renamed/delete", "", "", cookie)
+	if rec.Code != 303 || !strings.Contains(rec.Header().Get("Location"), "error=") {
+		t.Fatalf("last station delete => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(readStationsFile(t, e.cfg)) != 1 {
+		t.Fatal("last station was deleted")
+	}
+}
+
+func TestStationArtistList(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	for i := 1; i <= 35; i++ {
+		seedTrack(t, conn, fmt.Sprintf("t%03d", i), fmt.Sprintf("Track %d", i),
+			fmt.Sprintf("Artist %03d", i), fmt.Sprintf("Artist %03d", i), 2000, 200)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/stations/example/artists?q=artist%20035", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Artist 035") || strings.Contains(rec.Body.String(), "Artist 034") {
+		t.Fatalf("artist search => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodGet, "/admin/stations/example/artists?page=2", "", "", cookie)
+	page := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(page, "page 2 of 2") ||
+		!strings.Contains(page, "Artist 031") || strings.Contains(page, "Artist 001") {
+		t.Fatalf("artist page 2 => %d %s", rec.Code, page)
+	}
+	form := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
+	if !strings.Contains(form, `data-exclude-artist="Artist 001"`) ||
+		!strings.Contains(form, `data-exclude-artist="Artist 002"`) {
+		t.Fatal("station form artist list missing seeded artists")
+	}
+}
+
+func TestMediaPlaylistsLogosAndStreamInfo(t *testing.T) {
+	stations := `{"stations":[{
+		"id":"example","name":"Example","tagline":"Example radio",
+		"tags":["indie","post-punk"],"language":"en","country":"GB"
+	}]}`
+	e := setupWeb(t, stations)
+	rec := e.do(http.MethodGet, "/example.m3u", "", "")
+	wantM3U := "#EXTM3U\n#EXTINF:-1,Example\nhttps://radio.example/listen/example\n"
+	if rec.Code != 200 || rec.Body.String() != wantM3U || rec.Header().Get("Content-Type") != "audio/x-mpegurl" {
+		t.Fatalf("/example.m3u => %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	all := e.do(http.MethodGet, "/stations.m3u", "", "").Body.String()
+	for _, want := range []string{
+		`tvg-id="example"`, `tvg-name="Example"`,
+		`tvg-logo="https://radio.example/logo/example.png"`,
+		`group-title="indie"`, `radio="true"`,
+	} {
+		if !strings.Contains(all, want) {
+			t.Fatalf("stations.m3u missing %q: %s", want, all)
+		}
+	}
+	if strings.Contains(all, "http://") {
+		t.Fatal("stations.m3u leaked http://")
+	}
+	pls := e.do(http.MethodGet, "/example.pls", "", "").Body.String()
+	for _, want := range []string{"Title1=Example", "File1=https://radio.example/listen/example", "Length1=-1"} {
+		if !strings.Contains(pls, want) {
+			t.Fatalf("pls missing %q", want)
+		}
+	}
+	xspf := e.do(http.MethodGet, "/example.xspf", "", "").Body.String()
+	for _, want := range []string{
+		"<title>Example</title>",
+		"<image>https://radio.example/logo/example.png</image>",
+		"<info>https://radio.example/s/example</info>",
+	} {
+		if !strings.Contains(xspf, want) {
+			t.Fatalf("xspf missing %q", want)
+		}
+	}
+
+	rec = e.do(http.MethodGet, "/s/example/streaminfo.json", "", "")
+	var info map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &info); err != nil {
+		t.Fatal(err)
+	}
+	checks := map[string]any{
+		"icy-version": 2.0, "icy-name": "Example", "icy-description": "Example radio",
+		"icy-genre": "indie, post-punk", "icy-language-codes": "en", "icy-country-code": "GB",
+		"icy-main-stream-url": "https://radio.example/listen/example",
+		"icy-logo":            "https://radio.example/logo/example.png",
+		"icy-index-metadata":  0.0, "icy-do-not-index": 1.0,
+	}
+	for key, want := range checks {
+		if info[key] != want {
+			t.Fatalf("streaminfo[%s]=%v want %v", key, info[key], want)
+		}
+	}
+	if rec.Header().Get("Cache-Control") != "public, max-age=60" {
+		t.Fatalf("streaminfo cache-control=%q", rec.Header().Get("Cache-Control"))
+	}
+	config.Indexable = true
+	rec = e.do(http.MethodGet, "/s/example/streaminfo.json", "", "")
+	info = nil
+	_ = json.Unmarshal(rec.Body.Bytes(), &info)
+	if info["icy-index-metadata"] != 1.0 || info["icy-do-not-index"] != 0.0 {
+		t.Fatalf("indexable streaminfo=%v", info)
+	}
+
+	// Uploaded logo served, external logo redirects, traversal falls back to mark.
+	item := readStationsFile(t, e.cfg)[0]
+	image := []byte("\x89PNG\r\n\x1a\n" + "012345678901234567890123")
+	_ = os.MkdirAll(filepath.Join(e.cfg, "logos"), 0o755)
+	_ = os.WriteFile(filepath.Join(e.cfg, "logos", "abc123.png"), image, 0o644)
+	item["logo"] = "logos/abc123.png"
+	_ = writeStations([]map[string]any{item})
+	_, _ = state.ReloadStations()
+	rec = e.do(http.MethodGet, "/logo/example.png", "", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" || !bytes.Equal(rec.Body.Bytes(), image) {
+		t.Fatalf("uploaded logo => %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	item["logo"] = "https://cdn.example/example.png"
+	_ = writeStations([]map[string]any{item})
+	_, _ = state.ReloadStations()
+	rec = e.do(http.MethodGet, "/logo/example.png", "", "")
+	if rec.Code != 302 || rec.Header().Get("Location") != "https://cdn.example/example.png" {
+		t.Fatalf("external logo => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	item["logo"] = "../../etc/passwd"
+	_ = writeStations([]map[string]any{item})
+	_, _ = state.ReloadStations()
+	rec = e.do(http.MethodGet, "/logo/example.png", "", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" ||
+		!bytes.HasPrefix(rec.Body.Bytes(), []byte("\x89PNG")) || bytes.Contains(rec.Body.Bytes(), []byte("root:")) {
+		t.Fatalf("traversal logo => %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+}
+
+func TestStatusAndCompatAPI(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","tagline":"Example radio","tags":["indie","post-punk"],"language":"en","country":"GB"}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	seedTrack(t, conn, "t2", "Two", "B", "Record", 2020, 240)
+	seedTrack(t, conn, "t3", "Three", "C", "Record", 2020, 180)
+	if _, err := conn.Exec("INSERT OR REPLACE INTO album_art (album_id, cover_id) VALUES ('alb-t2','cover_abc_12345')"); err != nil {
+		t.Fatal(err)
+	}
+
+	fired := time.Now().Add(-120 * time.Second)
+	nowFile := filepath.Join(e.state, "now", "example.txt")
+	_ = os.MkdirAll(filepath.Dir(nowFile), 0o755)
+	if err := os.WriteFile(nowFile, []byte("B - Two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(nowFile, fired, fired); err != nil {
+		t.Fatal(err)
+	}
+	history := filepath.Join(e.state, "history", "example.jsonl")
+	_ = os.MkdirAll(filepath.Dir(history), 0o755)
+	var lines bytes.Buffer
+	for _, row := range []map[string]any{
+		{"t": ledger.UTCStamp(float64(fired.Unix()) - 300), "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": ""},
+		{"t": ledger.UTCStamp(float64(fired.Unix()) + 20), "id": "t2", "title": "Two", "artist": "B", "source": "dj", "why": ""},
+	} {
+		data, _ := json.Marshal(row)
+		lines.Write(data)
+		lines.WriteByte('\n')
+	}
+	if err := os.WriteFile(history, lines.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	addr := startTelnet(t, map[string]string{
+		"q_example.queue":     "28",
+		"request.metadata 28": `status="ready"` + "\n" + `initial_uri="http://n/rest/stream?id=t3"`,
+	})
+	config.LiqTelnet = addr
+
+	rec := e.do(http.MethodGet, "/status", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("/status => %d %s", rec.Code, rec.Body.String())
+	}
+	var status map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	st := status["stations"].(map[string]any)["example"].(map[string]any)
+	if st["description"] != "Example radio" || st["language"] != "en" || st["country"] != "GB" {
+		t.Fatalf("status identity=%v", st)
+	}
+	if st["artist"] != "B" || st["title"] != "Two" || intOrZero(st["duration"]) != 240 {
+		t.Fatalf("status track=%v", st)
+	}
+	elapsed, _ := asFloat(st["elapsed"])
+	if math.Abs(elapsed-120) > 2 {
+		t.Fatalf("status elapsed=%v", st["elapsed"])
+	}
+	startedAt, _ := st["started_at"].(string)
+	startedEpoch := ledger.ParseStamp(startedAt)
+	if startedEpoch == nil || math.Abs(*startedEpoch-(float64(time.Now().Unix())-120)) > 3 {
+		t.Fatalf("status started_at=%q", startedAt)
+	}
+	streams := st["streams"].([]any)
+	if streams[0].(map[string]any)["url"] != "https://radio.example/listen/example" {
+		t.Fatalf("status stream=%v", streams[0])
+	}
+	if st["next"].(map[string]any)["title"] != "Three" {
+		t.Fatalf("status next=%v", st["next"])
+	}
+	hist := st["history"].([]any)
+	if hist[0].(map[string]any)["title"] != "Two" ||
+		hist[0].(map[string]any)["played_at"] != startedAt ||
+		hist[1].(map[string]any)["title"] != "One" {
+		t.Fatalf("status history=%v", hist)
+	}
+
+	rec = e.do(http.MethodGet, "/api/nowplaying/example", "", "")
+	if rec.Code != 200 || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("compat => %d cache=%q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	station := body["station"].(map[string]any)
+	if station["listen_url"] != "https://radio.example/listen/example" ||
+		station["playlist_pls_url"] != "https://radio.example/example.pls" ||
+		station["playlist_m3u_url"] != "https://radio.example/example.m3u" ||
+		station["is_public"] != true {
+		t.Fatalf("compat station=%v", station)
+	}
+	mount := station["mounts"].([]any)[0].(map[string]any)
+	if mount["url"] != "https://radio.example/listen/example" || mount["path"] != "/example.mp3" ||
+		intOrZero(mount["listeners"]) != 0 {
+		t.Fatalf("compat mount=%v", mount)
+	}
+	if body["live"].(map[string]any)["art"] != nil || body["live"].(map[string]any)["is_live"] != false {
+		t.Fatalf("compat live=%v", body["live"])
+	}
+	np := body["now_playing"].(map[string]any)
+	if np["song"].(map[string]any)["title"] != "Two" ||
+		np["song"].(map[string]any)["artist"] != "B" ||
+		np["song"].(map[string]any)["text"] != "B - Two" ||
+		!strings.Contains(pyStr(np["song"].(map[string]any)["art"]), "/art/alb-t2") ||
+		intOrZero(np["duration"]) != 240 || np["sh_id"] != 0.0 || np["playlist"] != "" {
+		t.Fatalf("compat now_playing=%v", np)
+	}
+	if _, ok := np["played_at"].(float64); !ok {
+		t.Fatalf("compat played_at not int: %v", np["played_at"])
+	}
+	songHist := body["song_history"].([]any)
+	if songHist[0].(map[string]any)["played_at"] != np["played_at"] ||
+		songHist[0].(map[string]any)["song"].(map[string]any)["title"] != "Two" {
+		t.Fatalf("compat history=%v", songHist)
+	}
+	next := body["playing_next"].(map[string]any)
+	if next["song"].(map[string]any)["title"] != "Three" || next["song"].(map[string]any)["text"] != "C - Three" {
+		t.Fatalf("compat playing_next=%v", next)
+	}
+	if body["is_online"] != false {
+		t.Fatalf("compat is_online=%v", body["is_online"])
+	}
+
+	rec = e.do(http.MethodGet, "/api/nowplaying", "", "")
+	var list []map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &list)
+	if len(list) != 1 || list[0]["station"].(map[string]any)["id"] != "example" {
+		t.Fatalf("compat list=%v", list)
+	}
+
+	// Other JSON routes.
+	rec = e.do(http.MethodGet, "/health", "", "")
+	var health map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &health)
+	if health["ok"] != true || health["stations"].([]any)[0] != "example" {
+		t.Fatalf("health=%v", health)
+	}
+	rec = e.do(http.MethodGet, "/coverage", "", "")
+	var cov map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &cov)
+	for _, key := range []string{"genres", "years", "popularity"} {
+		if _, ok := cov[key]; !ok {
+			t.Fatalf("coverage missing %s: %v", key, cov)
+		}
+	}
+	rec = e.do(http.MethodGet, "/aliases", "", "")
+	var aliases map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &aliases)
+	if _, ok := aliases["operator"]; !ok {
+		t.Fatalf("aliases=%v", aliases)
+	}
+	rec = e.do(http.MethodGet, "/genres", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "untagged_tracks") {
+		t.Fatalf("/genres => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodGet, "/s/example/state", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("state => %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/s/example/hear", "", "")
+	if rec.Code != 204 {
+		t.Fatalf("hear => %d", rec.Code)
+	}
+
+	// Forced pick.
+	rec = e.do(http.MethodPost, "/pick/example", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"station":"example"`) {
+		t.Fatalf("pick => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestArtCacheAndMissingMarker(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	if _, err := conn.Exec("INSERT OR REPLACE INTO album_art (album_id, cover_id) VALUES ('alb1','cover_1')"); err != nil {
+		t.Fatal(err)
+	}
+	var mu sync.Mutex
+	hits := map[string]int{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := r.URL.Query().Get("id")
+		mu.Lock()
+		hits[id]++
+		mu.Unlock()
+		if id == "cover_1" {
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("JPEGDATA"))
+			return
+		}
+		w.WriteHeader(404)
+	}))
+	t.Cleanup(srv.Close)
+	config.NavidromeURL = srv.URL
+	if err := os.WriteFile(filepath.Join(e.state, ".subsonic-salt"), []byte("abcd1234\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := e.do(http.MethodGet, "/art/alb1?size=96", "", "")
+	if rec.Code != 200 || rec.Body.String() != "JPEGDATA" || rec.Header().Get("Content-Type") != "image/jpeg" {
+		t.Fatalf("art => %d %q %q", rec.Code, rec.Header().Get("Content-Type"), rec.Body.String())
+	}
+	if rec.Header().Get("Cache-Control") != "public, max-age=300" {
+		t.Fatalf("art cache=%q", rec.Header().Get("Cache-Control"))
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "art", "alb1-96.jpg")); err != nil {
+		t.Fatalf("cached art missing: %v", err)
+	}
+	rec = e.do(http.MethodGet, "/art/alb1?size=96", "", "")
+	if rec.Code != 200 || rec.Body.String() != "JPEGDATA" {
+		t.Fatalf("second art => %d", rec.Code)
+	}
+	mu.Lock()
+	if hits["cover_1"] != 1 {
+		t.Fatalf("art was refetched: %v", hits)
+	}
+	mu.Unlock()
+
+	rec = e.do(http.MethodGet, "/art/alb2", "", "")
+	if rec.Code != 404 || rec.Header().Get("Cache-Control") != "public, max-age=86400" {
+		t.Fatalf("missing art => %d %q", rec.Code, rec.Header().Get("Cache-Control"))
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "art", "alb2.none")); err != nil {
+		t.Fatalf("missing marker absent: %v", err)
+	}
+	mu.Lock()
+	before := hits["alb2"]
+	mu.Unlock()
+	rec = e.do(http.MethodGet, "/art/alb2", "", "")
+	if rec.Code != 404 {
+		t.Fatalf("missing art second => %d", rec.Code)
+	}
+	mu.Lock()
+	if hits["alb2"] != before {
+		t.Fatalf("missing marker not honoured: %v", hits)
+	}
+	mu.Unlock()
+	rec = e.do(http.MethodGet, "/art/bad%24id", "", "")
+	if rec.Code != 404 {
+		t.Fatalf("bad album id => %d", rec.Code)
+	}
+}
+
+func TestRelayPassesMetadataAndCORS(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"relaytest","name":"Example","tagline":"Example radio","tags":["indie","alternative"]}]}`)
+	var mu sync.Mutex
+	var sawMetadata string
+	ice := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/status-json.xsl":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"icestats":{"source":[{"listenurl":"http://icecast/relaytest.mp3","listeners":0,"title":""}]}}`))
+		case "/relaytest.mp3":
+			mu.Lock()
+			sawMetadata = r.Header.Get("Icy-MetaData")
+			mu.Unlock()
+			w.Header().Set("Icy-Br", "192")
+			w.Header().Set("Icy-Description", "Café · 中")
+			w.Header().Set("Icy-Genre", "indie, alternative")
+			w.Header().Set("Icy-URL", "https://radio.example/s/relaytest")
+			w.Header().Set("Ice-Audio-Info", "channels=2;bitrate=192")
+			if r.Header.Get("Icy-MetaData") == "1" {
+				w.Header().Set("Icy-Metaint", "16000")
+			}
+			w.WriteHeader(200)
+			_, _ = w.Write([]byte("abc"))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			_, _ = w.Write([]byte("def"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(ice.Close)
+	config.IcecastURL = ice.URL
+
+	rec := e.do(http.MethodGet, "/listen/relaytest", "", "")
+	_ = rec
+	// The plain recorder request has no metadata header.
+	req := httptest.NewRequest(http.MethodGet, "/listen/relaytest", nil)
+	req.Header.Set("Icy-MetaData", "1")
+	rec = httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Body.String() != "abcdef" {
+		t.Fatalf("relay => %d body=%q", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	got := sawMetadata
+	mu.Unlock()
+	if got != "1" {
+		t.Fatalf("upstream Icy-MetaData=%q", got)
+	}
+	for key, want := range map[string]string{
+		"icy-metaint":                 "16000",
+		"icy-br":                      "192",
+		"icy-description":             "Café · 中",
+		"icy-genre":                   "indie, alternative",
+		"icy-url":                     "https://radio.example/s/relaytest",
+		"icy-name":                    "Example",
+		"access-control-allow-origin": "*",
+	} {
+		if rec.Header().Get(key) != want {
+			t.Fatalf("relay header %s=%q want %q", key, rec.Header().Get(key), want)
+		}
+	}
+	if !strings.HasPrefix(rec.Header().Get("ice-audio-info"), "channels=2") {
+		t.Fatalf("ice-audio-info=%q", rec.Header().Get("ice-audio-info"))
+	}
+	if rec.Header().Get("Content-Type") != "audio/mpeg" {
+		t.Fatalf("relay content-type=%q", rec.Header().Get("Content-Type"))
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/listen/relaytest", nil)
+	req.Header.Set("Icy-MetaData", "0")
+	rec = httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Body.String() != "abcdef" {
+		t.Fatalf("relay no-meta => %d body=%q", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	got = sawMetadata
+	mu.Unlock()
+	if got != "" {
+		t.Fatalf("upstream got metadata header %q when client said 0", got)
+	}
+	if rec.Header().Get("icy-metaint") != "" {
+		t.Fatalf("relay leaked icy-metaint: %q", rec.Header().Get("icy-metaint"))
+	}
+
+	rec = e.do(http.MethodOptions, "/listen/relaytest", "", "")
+	if rec.Code != 204 || rec.Header().Get("Access-Control-Allow-Origin") != "*" ||
+		!strings.Contains(rec.Header().Get("Access-Control-Allow-Headers"), "Icy-MetaData") {
+		t.Fatalf("options => %d %q", rec.Code, rec.Header().Get("Access-Control-Allow-Headers"))
+	}
+	if headerText("Café · 中") != "Café · 中" || headerText("one\r\ntwo") != "onetwo" {
+		t.Fatal("headerText did not preserve sanitized text")
+	}
+}
+
+func TestStationAndAdminFormFragments(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/stations/example?error=oops", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "oops") {
+		t.Fatalf("station form error flash => %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example/logo",
+		url.Values{}.Encode(), "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 || !strings.Contains(rec.Header().Get("Location"), "error=") {
+		t.Fatalf("logo with no file => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = e.do(http.MethodGet, "/s/example/body", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "/s/library/body") {
+		t.Fatalf("station body fragments => %d", rec.Code)
+	}
+	rec = e.do(http.MethodGet, "/s/example/live", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `<div data-track="`) {
+		t.Fatalf("live fragment => %d", rec.Code)
+	}
+	rec = e.do(http.MethodGet, "/s/example/history", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "No plays yet") {
+		t.Fatalf("empty history fragment => %d", rec.Code)
+	}
+	rec = e.do(http.MethodGet, "/admin/genres/tracks?label=Rock", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "nothing under those labels") {
+		t.Fatalf("empty explorer => %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/admin/jobs", "kind=refresh", "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "refresh") {
+		t.Fatalf("jobs fragment => %d", rec.Code)
+	}
+	// /liq refuses without the source password.
+	rec = e.do(http.MethodPost, "/liq", "", "")
+	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "ICECAST_SOURCE_PASSWORD") {
+		t.Fatalf("/liq => %d %s", rec.Code, rec.Body.String())
+	}
+	// /enrich has no missing artists.
+	rec = e.do(http.MethodPost, "/enrich", "", "")
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"requested":0`) {
+		t.Fatalf("/enrich => %d %s", rec.Code, rec.Body.String())
+	}
+}

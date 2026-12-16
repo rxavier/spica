@@ -1,0 +1,524 @@
+// Package synthetic owns the off-air station clock.
+package synthetic
+
+import (
+	"fmt"
+	"log"
+	"math/rand"
+	"os"
+	"sync"
+	"time"
+
+	"github.com/rxavier/spica/internal/atomic"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/gain"
+	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/plays"
+	"github.com/rxavier/spica/internal/pool"
+	"github.com/rxavier/spica/internal/presence"
+	"github.com/rxavier/spica/internal/queue"
+	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/subsonic"
+)
+
+const (
+	FailBackoffS      = 30.0
+	FallbackDurationS = 180
+)
+
+// Logf is the package logger (replaceable in tests).
+var Logf = func(format string, args ...any) { log.Printf(format, args...) }
+
+type stateEntry struct {
+	Mode      string
+	TrackID   string
+	URI       string
+	Line      string
+	StartedAt float64
+	Duration  int
+	RetryAt   float64
+	LiveAt    float64
+}
+
+var (
+	mu     sync.Mutex
+	states = map[string]*stateEntry{}
+	nowFn  = time.Now
+)
+
+func Reset() {
+	mu.Lock()
+	states = map[string]*stateEntry{}
+	mu.Unlock()
+}
+
+func entryFor(st *config.Station) *stateEntry {
+	e := states[st.ID]
+	if e == nil {
+		e = &stateEntry{Mode: "live"}
+		states[st.ID] = e
+	}
+	return e
+}
+
+func now() float64 { return float64(nowFn().UnixNano()) / 1e9 }
+
+func trackFromRow(row *model.Track, lib *picker.Library) *model.Track {
+	if row == nil {
+		return nil
+	}
+	return lib.Full(row)
+}
+
+func rowForID(id string) *model.Track {
+	conn, err := state.Conn()
+	if err != nil {
+		return nil
+	}
+	row, err := store.TrackByID(conn, id)
+	if err != nil {
+		return nil
+	}
+	return row
+}
+
+func currentFromLedger(st *config.Station, lib *picker.Library, at float64) (*model.Track, float64, int) {
+	played := queue.Recent(st, 1)
+	if len(played) == 0 {
+		return nil, 0, 0
+	}
+	entry := played[len(played)-1]
+	trackID := entryString(entry, "id")
+	startedPtr := ledger.ParseStamp(entryString(entry, "t"))
+	if trackID == "" || startedPtr == nil {
+		return nil, 0, 0
+	}
+	row := rowForID(trackID)
+	track := trackFromRow(row, lib)
+	if track == nil {
+		return nil, 0, 0
+	}
+	duration := 0
+	if row != nil {
+		duration = row.Duration
+	}
+	if duration == 0 && track.Duration != 0 {
+		duration = track.Duration
+	}
+	if duration == 0 {
+		duration = FallbackDurationS
+	}
+	if at >= *startedPtr+float64(duration) {
+		return nil, 0, 0
+	}
+	return track, *startedPtr, duration
+}
+
+func currentFromNow(st *config.Station, lib *picker.Library, at float64) (*model.Track, float64, int) {
+	raw := mixer.NowTail(st)
+	if raw == "" {
+		return nil, 0, 0
+	}
+	artist, title := queue.SplitTitle(raw)
+	hit, err := state.FindTrack(artist, title)
+	if err != nil || hit == nil {
+		return nil, 0, 0
+	}
+	row := rowForID(hit.ID)
+	if row == nil {
+		return nil, 0, 0
+	}
+	info, err := os.Stat(st.NowFile())
+	if err != nil {
+		return nil, 0, 0
+	}
+	track := trackFromRow(row, lib)
+	if track == nil {
+		return nil, 0, 0
+	}
+	duration := row.Duration
+	if duration == 0 {
+		duration = track.Duration
+	}
+	if duration == 0 {
+		duration = FallbackDurationS
+	}
+	started := float64(info.ModTime().UnixNano()) / 1e9
+	if at >= started+float64(duration) {
+		return nil, 0, 0
+	}
+	return track, started, duration
+}
+
+func pickFromPool(st *config.Station, lib *picker.Library) *picker.Pick {
+	data, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		return nil
+	}
+	lines := splitLines(string(data))
+	for _, line := range lines {
+		trackID := subsonic.SongID(line)
+		if trackID == "" {
+			continue
+		}
+		row := rowForID(trackID)
+		if row != nil {
+			return &picker.Pick{Track: lib.Full(row), Reason: "Rotation", Strategy: "random"}
+		}
+	}
+	return nil
+}
+
+func splitLines(s string) []string {
+	out := []string{}
+	cur := ""
+	for _, r := range s {
+		if r == '\n' {
+			out = append(out, cur)
+			cur = ""
+		} else if r != '\r' {
+			cur += string(r)
+		}
+	}
+	if cur != "" {
+		out = append(out, cur)
+	}
+	return out
+}
+
+func choose(st *config.Station, lib *picker.Library) *picker.Pick {
+	if st.AlwaysPickVal {
+		rng := rand.New(rand.NewSource(nowFn().UnixNano()))
+		p, err := picker.PickNext(lib, st, rng, nil, []string{}, nil, true, nil)
+		if err == nil && p != nil {
+			return p
+		}
+	}
+	return pickFromPool(st, lib)
+}
+
+func advance(st *config.Station, lib *picker.Library, start *float64) {
+	startAt := now()
+	if start != nil {
+		startAt = *start
+	}
+	e := entryFor(st)
+	chosen := choose(st, lib)
+	if chosen == nil {
+		Logf("[%s] synthetic clock has nothing playable", st.ID)
+		e.Duration = 0
+		e.StartedAt = startAt
+		e.RetryAt = startAt + FailBackoffS
+		e.TrackID, e.URI, e.Line = "", "", ""
+		return
+	}
+	track := chosen.Track
+	picked := chosen.Reason != "Rotation" || chosen.Strategy != "random"
+	if picked {
+		_ = queue.RecordPick(st, track.ID, track.Title, track.Artist, chosen.Reason,
+			presence.Reason(st.ID, 0), chosen.Detail())
+	}
+	pool.SkipPast([]*config.Station{st}, track.ID, func(s string) { Logf("%s", s) })
+	for _, line := range mixer.NowLines(st) {
+		plays.Record(st, line)
+	}
+	line := track.Artist + " - " + track.Title
+	if picked {
+		plays.RecordTrack(st, track.ID, track.Title, track.Artist, nil, "")
+	} else {
+		src := "fallback_rotation"
+		plays.RecordTrack(st, track.ID, track.Title, track.Artist, &src, "")
+	}
+	for _, old := range mixer.WriteNow(st, line) {
+		plays.Record(st, old)
+	}
+	if info, err := os.Stat(st.NowFile()); err == nil {
+		t := time.Unix(int64(startAt), int64((startAt-float64(int64(startAt)))*1e9))
+		_ = info
+		_ = os.Chtimes(st.NowFile(), t, t)
+	}
+	duration := track.Duration
+	if duration == 0 {
+		duration = FallbackDurationS
+	}
+	e.Mode = "synth"
+	e.TrackID = track.ID
+	e.URI = track.URI
+	e.Line = line
+	e.StartedAt = startAt
+	e.Duration = duration
+	e.RetryAt = 0
+	Logf("[%s] synthetic %s — %s", st.ID, track.Artist, track.Title)
+}
+
+func entryString(e map[string]any, key string) string {
+	if v, ok := e[key]; ok && v != nil {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+// Enter takes over a station that has just gone off air.
+func Enter(st *config.Station) {
+	mu.Lock()
+	defer mu.Unlock()
+	e := entryFor(st)
+	if e.Mode == "synth" {
+		return
+	}
+	lib, err := state.Library()
+	if err != nil {
+		return
+	}
+	at := now()
+	queue.Clear(st)
+	mixer.ClearWaiting(st)
+	track, started, duration := currentFromNow(st, lib, at)
+	if track == nil {
+		track, started, duration = currentFromLedger(st, lib, at)
+	}
+	e.Mode = "synth"
+	e.LiveAt = 0
+	if track != nil {
+		e.TrackID = track.ID
+		e.URI = track.URI
+		e.Line = track.Artist + " - " + track.Title
+		e.StartedAt = started
+		e.Duration = duration
+		e.RetryAt = 0
+		return
+	}
+	advance(st, lib, &at)
+}
+
+func IsSynthetic(st *config.Station) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	e := states[st.ID]
+	return e != nil && e.Mode == "synth"
+}
+
+func RecentlyLive(st *config.Station, seconds float64) bool {
+	if seconds == 0 {
+		seconds = 5.0
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	e := states[st.ID]
+	if e == nil || e.Mode != "live" || e.LiveAt == 0 {
+		return false
+	}
+	return now()-e.LiveAt < seconds
+}
+
+// Startup initialises every station once the app has its first Icecast snapshot.
+func Startup(stations []*config.Station, snap map[string]icecast.MountState, confirmed bool) {
+	if snap == nil {
+		snap = icecast.ListenStates()
+	}
+	for _, st := range stations {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					Logf("[%s] synthetic startup failed: %v", st.ID, r)
+					mu.Lock()
+					entryFor(st).Mode = "live"
+					mu.Unlock()
+				}
+			}()
+			if !confirmed {
+				mu.Lock()
+				entryFor(st).Mode = "live"
+				mu.Unlock()
+				return
+			}
+			if _, _, live := icecast.LiveMount(snap, st); live {
+				mu.Lock()
+				entryFor(st).Mode = "live"
+				mu.Unlock()
+			} else {
+				Enter(st)
+			}
+		}()
+	}
+}
+
+// TickAll advances every synthetic station whose current track has run out.
+func TickAll() {
+	stations, err := state.Stations()
+	if err != nil {
+		return
+	}
+	for _, st := range stations {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					Logf("[%s] synthetic tick failed: %v", st.ID, r)
+				}
+			}()
+			mu.Lock()
+			e := states[st.ID]
+			if e == nil || e.Mode != "synth" {
+				mu.Unlock()
+				return
+			}
+			at := now()
+			if e.Duration <= 0 {
+				if at >= e.RetryAt {
+					lib, err := state.Library()
+					if err == nil {
+						advance(st, lib, &at)
+					}
+				}
+				mu.Unlock()
+				return
+			}
+			end := e.StartedAt + float64(e.Duration)
+			if at < end {
+				mu.Unlock()
+				return
+			}
+			lib, err := state.Library()
+			if err != nil {
+				mu.Unlock()
+				return
+			}
+			start := at
+			if at-end <= 5 {
+				start = end
+			}
+			advance(st, lib, &start)
+			mu.Unlock()
+		}()
+	}
+}
+
+func discardHandoff(st *config.Station) {
+	mixer.StopStage(st)
+	_ = os.Remove(st.HandoffFile())
+	queue.Clear(st)
+	mixer.ClearWaiting(st)
+}
+
+func waitLiveLine(st *config.Station, line string, timeout float64) bool {
+	if timeout == 0 {
+		timeout = 2.0
+	}
+	deadline := time.Now().Add(time.Duration(timeout * float64(time.Second)))
+	for time.Now().Before(deadline) {
+		if mixer.LiveLine(st) == line {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
+}
+
+// GoLive starts a listener stream at the synthetic current track's position.
+func GoLive(st *config.Station, codec string) bool {
+	mu.Lock()
+	defer mu.Unlock()
+	e := entryFor(st)
+	if e.Mode != "synth" {
+		if codec == "" {
+			return mixer.Start(st)
+		}
+		return mixer.Start(st, codec)
+	}
+	lib, err := state.Library()
+	if err != nil {
+		return false
+	}
+	at := now()
+	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) {
+		advance(st, lib, &at)
+	} else if at >= e.StartedAt+float64(e.Duration) {
+		advance(st, lib, &at)
+	}
+	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) {
+		Logf("[%s] go_live without a synthetic track", st.ID)
+		return false
+	}
+	elapsed := int(at - e.StartedAt)
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if elapsed > e.Duration-1 {
+		elapsed = e.Duration - 1
+		if elapsed < 0 {
+			elapsed = 0
+		}
+	}
+	uri := gain.WithCue(e.URI, float64(elapsed))
+	_ = atomic.Write(st.HandoffFile(), e.Line+"\n", nil)
+
+	hadQueued := queue.Queued(st) != ""
+	queue.Clear(st)
+	waitingBefore := mixer.PendingRIDs(st)
+	mixer.ClearWaiting(st)
+	if hadQueued || len(waitingBefore) > 0 {
+		time.Sleep(300 * time.Millisecond)
+		mixer.ClearWaiting(st)
+	}
+	before := mixer.AllRIDs()
+	if ok, _ := queue.Push(st, uri, e.Line); !ok {
+		_, _ = queue.Replace(st, uri, e.Line)
+	}
+	rid, ok := mixer.WaitNewRequest(before, uri)
+	if !ok {
+		Logf("[%s] synthetic handoff request was not ready", st.ID)
+		discardHandoff(st)
+		return false
+	}
+	if !mixer.StartStage(st) {
+		Logf("[%s] synthetic handoff could not start staging", st.ID)
+		discardHandoff(st)
+		return false
+	}
+	waiting := mixer.PendingRIDs(st)
+	contains := false
+	for _, w := range waiting {
+		if w == fmt.Sprintf("%d", rid) {
+			contains = true
+		}
+	}
+	if waiting == nil || contains {
+		mixer.Skip(st, codec)
+	}
+	if !waitLiveLine(st, e.Line, 2.0) {
+		Logf("[%s] synthetic handoff did not switch the source", st.ID)
+		discardHandoff(st)
+		return false
+	}
+	mixer.StopStage(st)
+	var started bool
+	if codec == "" {
+		started = mixer.Start(st)
+	} else {
+		started = mixer.Start(st, codec)
+	}
+	if !started {
+		Logf("[%s] synthetic handoff could not start the encoder", st.ID)
+		if codec == "" {
+			mixer.Stop(st)
+		} else {
+			mixer.Stop(st, codec)
+		}
+		discardHandoff(st)
+		return false
+	}
+	time.Sleep(100 * time.Millisecond)
+	_ = os.Remove(st.HandoffFile())
+	e.Mode = "live"
+	e.LiveAt = now()
+	e.RetryAt = 0
+	Logf("[%s] live at %ds of %s", st.ID, elapsed, e.Line)
+	return true
+}

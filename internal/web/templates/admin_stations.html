@@ -1,0 +1,37 @@
+{{define "title"}}Stations{{end}}
+{{define "main_class"}}studio{{end}}
+{{define "body"}}
+<h1>Stations</h1>
+
+{{if .query}}
+{{if .query.deleted}}
+  <p class="flash">“{{.query.deleted}}” was removed. Its history is still on disk.</p>
+{{end}}
+{{if .query.error}}
+  <p class="flash bad">{{.query.error}}</p>
+{{end}}
+{{end}}
+
+<div class="merge-bar">
+  <form method="post" action="/admin/new-station" class="inline">
+    <input type="text" name="name" placeholder="new station name" required>
+    <input type="text" name="new_id" placeholder="id (optional)" pattern="[a-z0-9-]+">
+    <button class="primary" type="submit">Add a station</button>
+  </form>
+</div>
+<p class="hint">A new station starts empty; set its genres on the next screen.</p>
+<div class="station-list">
+  {{range .items}}
+    <div class="station-card">
+      <div class="station-main">
+        <div class="station-title">{{.name}} <span class="station-slug">{{.id}}</span></div>
+      </div>
+      <a class="btn station-edit" href="/admin/stations/{{.id}}">Edit</a>
+    </div>
+  {{else}}
+    <p class="sub">No stations yet.</p>
+  {{end}}
+</div>
+<p class="sub">Adding, renaming or deleting a station restarts the audio engine for you, which causes a few seconds of silence on every station. The same actions by hand are under <a href="/admin/library">Library → Maintenance</a>.</p>
+{{end}}
+{{define "admin_stations.html"}}{{template "base.html" .}}{{end}}

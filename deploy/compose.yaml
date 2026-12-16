@@ -16,7 +16,7 @@ name: spica
 services:
   init:
     image: ghcr.io/rxavier/spica:${SPICA_TAG:-0.27.1}
-    command: ["python", "-m", "spica.bootstrap"]
+    command: ["/usr/local/bin/spica", "bootstrap"]
     user: "${PUID:-1000}:${PGID:-1000}"
     env_file: [.env]
     environment:
@@ -93,7 +93,7 @@ services:
     restart: unless-stopped
     user: "${PUID:-1000}:${PGID:-1000}"
     security_opt: ["no-new-privileges:true"]
-    command: ["python", "-m", "spica.worker"]
+    command: ["/usr/local/bin/spica-worker"]
     env_file: [.env]
     environment:
       - SPICA_CONFIG=/config

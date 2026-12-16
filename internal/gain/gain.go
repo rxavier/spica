@@ -1,0 +1,88 @@
+// Package gain turns the extractor's ReplayGain reading into one static gain
+// toward the station target and writes it onto a request URI as Liquidsoap's
+// liq_amplify annotation.
+package gain
+
+import (
+	"strconv"
+	"strings"
+
+	"github.com/rxavier/spica/internal/config"
+)
+
+// ReplayGainReferenceLUFS is ReplayGain's -18 LUFS reference.
+const ReplayGainReferenceLUFS = -18.0
+
+// Annotation is the Liquidsoap metadata key the mixer amplifies by.
+const Annotation = "liq_amplify"
+
+// LUFS returns integrated loudness from the extractor's replay gain.
+func LUFS(replayGain *float64) *float64 {
+	if replayGain == nil {
+		return nil
+	}
+	v := ReplayGainReferenceLUFS - *replayGain
+	return &v
+}
+
+// DB returns the gain to add, or nil when it is unknown or normalisation is off.
+func DB(replayGain *float64) *float64 {
+	if !config.Loudness || replayGain == nil {
+		return nil
+	}
+	loudness := ReplayGainReferenceLUFS - *replayGain
+	gain := config.LoudnessTargetLUFS - loudness
+	if gain > config.LoudnessMaxBoostDB {
+		gain = config.LoudnessMaxBoostDB
+	}
+	if gain < -config.LoudnessMaxCutDB {
+		gain = -config.LoudnessMaxCutDB
+	}
+	gain = round1(gain)
+	return &gain
+}
+
+// Annotate puts the gain on a request URI in Liquidsoap's annotate format.
+func Annotate(uri string, replayGain *float64) string {
+	gain := DB(replayGain)
+	if uri == "" || gain == nil {
+		return uri
+	}
+	return "annotate:" + Annotation + `="` + format1(*gain) + ` dB":` + uri
+}
+
+// WithCue starts a request seconds into the track using liquidsoap's
+// liq_cue_in annotation, merging into an existing annotate prefix when present.
+func WithCue(uri string, seconds float64) string {
+	if uri == "" {
+		return uri
+	}
+	if seconds < 0 {
+		seconds = 0
+	}
+	cue := "liq_cue_in=" + format1(seconds)
+	if strings.HasPrefix(uri, "annotate:") {
+		body := uri[len("annotate:"):]
+		if idx := strings.IndexByte(body, ':'); idx >= 0 {
+			meta, rest := body[:idx], body[idx+1:]
+			return "annotate:" + cue + "," + meta + ":" + rest
+		}
+	}
+	return "annotate:" + cue + ":" + uri
+}
+
+// round1 mirrors Python's round(value, 1): correctly round the exact binary value
+// to one decimal place, ties to even, and return the resulting float.
+func round1(value float64) float64 {
+	text := strconv.FormatFloat(value, 'f', 1, 64)
+	rounded, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return value
+	}
+	return rounded
+}
+
+// format1 mirrors Python's f"{value:.1f}".
+func format1(value float64) string {
+	return strconv.FormatFloat(value, 'f', 1, 64)
+}

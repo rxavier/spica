@@ -1,0 +1,15 @@
+{{define "title"}}{{.station.name}}{{end}}
+{{define "favicon"}}<link rel="icon" href="/logo/{{.station.id}}.png" type="image/png">{{end}}
+{{define "head"}}
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="Spica">
+  <meta property="og:title" content="{{.station.name}}">
+  <meta property="og:description" content="{{.og_description}}">
+  <meta property="og:url" content="{{.og_url}}">
+  {{if .og_image}}<meta property="og:image" content="{{.og_image}}">{{end}}
+  <meta name="twitter:card" content="summary_large_image">
+{{end}}
+{{define "body"}}
+{{template "_station_body.html" .}}
+{{end}}
+{{define "station.html"}}{{template "base.html" .}}{{end}}

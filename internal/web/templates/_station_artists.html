@@ -1,0 +1,28 @@
+{{define "_station_artists.html"}}
+<div class="artist-rows">
+  {{range .items}}
+    <div class="artist-row">
+      <span class="artist-name">{{.name}}</span>
+      <span class="sub">{{.tracks}}</span>
+      <button type="button" class="artist-exclude" data-exclude-artist="{{.name}}"
+              title="Never play this artist">exclude</button>
+    </div>
+  {{else}}
+    {{if $.q}}<p class="sub">No artist matches “{{$.q}}”.</p>
+    {{else}}<p class="sub">Nothing matches these rules.</p>{{end}}
+  {{end}}
+</div>
+{{if gt .pages 1}}
+<div class="artist-pager">
+  {{if gt .page 1}}
+    <a class="link" hx-get="/admin/stations/{{.station_id}}/artists?q={{urlencode .q}}&page={{sub .page 1}}"
+       hx-target="closest .results" hx-swap="innerHTML">previous</a>
+  {{end}}
+  <span class="sub">page {{.page}} of {{.pages}}</span>
+  {{if lt .page .pages}}
+    <a class="link" hx-get="/admin/stations/{{.station_id}}/artists?q={{urlencode .q}}&page={{add .page 1}}"
+       hx-target="closest .results" hx-swap="innerHTML">next</a>
+  {{end}}
+</div>
+{{end}}
+{{end}}

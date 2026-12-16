@@ -78,10 +78,10 @@ In the admin:
 
 ## Audio analysis
 
-Analysis is on by default. The picker image is the picker's half: numpy, the web stack
-and nothing else, on Alpine (~200 MB) for amd64 and arm64. The worker runs a second
-image, the same base plus the `spica_analyzer` package (AGPL, see
-`spica_analyzer/NOTICE`); it carries no ffmpeg and no ONNX runtime.
+Analysis is on by default. Both images are small Alpine containers with a static Go
+binary (amd64 and arm64). The picker image is MIT and contains no analyzer code. The
+worker runs a second image with the `spica-worker` binary and the AGPL analyzer
+extractor (see `deploy/extractor/NOTICE`); it carries no ffmpeg and no ONNX runtime.
 
 The analyzer runs `streaming_extractor_music` v2.1_beta2. The worker image builds it
 from the pinned Essentia commit (`e3940c0`) and the same libav/fftw/taglib versions
@@ -148,7 +148,7 @@ that old `clock_` sink.
 
 ## Model updates
 
-The image ships the revisions it was tested with in `spica/model-pins.json`, so a
+The image ships the revisions it was tested with in `internal/models/model-pins.json`, so a
 fresh deployment pins them without any setup. To move to other revisions, copy
 that file to `state/models/manifest.json` and edit it:
 
@@ -187,8 +187,8 @@ release tolerates the previous tagger contract, so the app and the artifact can 
 shipped in either order.
 
 ```sh
-docker compose run --rm picker python -m spica.models status
-docker compose run --rm picker python -m spica.models rollback ranker
+docker compose run --rm picker spica models status
+docker compose run --rm picker spica models rollback ranker
 ```
 
 `status` prints each pin, the resolved directory, the schema and the model id.

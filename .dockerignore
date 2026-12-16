@@ -1,10 +1,10 @@
 .git
 .venv
-.pytest_cache
 __pycache__
 *.pyc
 state
 config
-tests
 docs
-HANDOFF-analysis-ranker.md
+tools
+PR-224-review.md
+PR-228-review.md
