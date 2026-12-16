@@ -382,9 +382,15 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	if stationID != originalID {
 		w.Header().Set("HX-Redirect", "/admin/stations/"+stationID+"?saved="+pyQuote(message))
 	}
+	preview := poolPreview(&config.Station{
+		ID: stationID, Name: stationID,
+		IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude,
+	})
 	renderFragment(w, r, "_saved.html", map[string]any{
 		"message":    message,
 		"station_id": stationID,
+		"preview":    preview,
+		"oob":        true,
 	})
 }
 

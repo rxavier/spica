@@ -853,7 +853,9 @@ func TestStationLibraryFiltersAndActions(t *testing.T) {
 		"stream_codec": {"mp3"}}
 	rec = e.do(http.MethodPost, "/admin/stations/example", good.Encode(),
 		"application/x-www-form-urlencoded", cookie)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") {
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") ||
+		!strings.Contains(rec.Body.String(), `hx-swap-oob="outerHTML"`) ||
+		!strings.Contains(rec.Body.String(), `<div class="track">1 tracks</div>`) {
 		t.Fatalf("valid lineup save => %d %s", rec.Code, rec.Body.String())
 	}
 	for _, st := range readStationsFile(t, e.cfg) {

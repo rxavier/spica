@@ -14,10 +14,7 @@
 {{end}}
 {{end}}
 
-<div class="notice">
-  <div class="track">{{.preview.tracks}} tracks</div>
-  <div class="sub">{{.preview.artists}} artists · {{.preview.albums}} albums{{if index .preview.years 0}} · {{index .preview.years 0}}–{{index .preview.years 1}}{{end}} under the saved line-up</div>
-</div>
+{{template "_station_summary.html" .}}
 
 <section class="panel">
   <h2>Artwork</h2>
