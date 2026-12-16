@@ -218,12 +218,12 @@ it; the caches refill through the jobs above.
 
 ## Building the image yourself
 
-`compose.yaml` runs `ghcr.io/rxavier/spica:0.27.1` for the picker and init, and
-`ghcr.io/rxavier/spica:0.27.1-worker` for the worker. To build from source instead,
+`compose.yaml` runs `ghcr.io/rxavier/spica:0.28.0` for the picker and init, and
+`ghcr.io/rxavier/spica:0.28.0-worker` for the worker. To build from source instead,
 replace the `image:` lines in `init`, `picker` and `worker` with:
 
 ```yaml
-    build: https://github.com/rxavier/spica.git#v0.27.1
+    build: https://github.com/rxavier/spica.git#v0.28.0
 ```
 
 and give the worker a `build.target: worker`. With a local clone, use the two `dev`
