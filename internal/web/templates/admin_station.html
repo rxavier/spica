@@ -202,7 +202,7 @@
 </form>
 
 <form method="post" action="/admin/stations/{{.item.id}}/delete" class="deletebar"
-      onsubmit="return confirm('Delete the station “{{.item.name}}”? Its history stays on disk.')">
+      data-confirm="Delete the station “{{.item.name}}”? Its history stays on disk.">
   <span class="sub">Removing a station stops its stream and restarts the audio engine.</span>
   <button class="danger" type="submit">Delete this station</button>
 </form>
@@ -225,6 +225,27 @@
     ev.target.checked = true;
     if (note) note.hidden = false;
   });
+})();
+</script>
+
+<script>
+(function () {
+  const result = document.getElementById("save-result");
+  if (!result) return;
+  let timer = 0;
+  function arm() {
+    const toast = result.querySelector(".save-toast");
+    if (!toast) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => toast.remove(), 6000);
+  }
+  document.addEventListener("htmx:after:settle", arm);
+  document.addEventListener("htmx:after:swap", arm);
+  result.addEventListener("click", (event) => {
+    const toast = event.target.closest(".save-toast");
+    if (toast) toast.remove();
+  });
+  arm();
 })();
 </script>
 

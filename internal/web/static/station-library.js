@@ -202,4 +202,29 @@
     const form = chip.closest("form");
     if (form) clearFilter(form, chip.dataset.clearFilter);
   });
+
+  // Faceted dropdowns: the server sends the values available after the current
+  // filters (excluding each dropdown's own selection). Hide unavailable options
+  // without rebuilding the controls, so an open dropdown stays open and its
+  // search input keeps focus.
+  function applyFacets() {
+    const holder = document.getElementById("library-facets");
+    if (!holder) return;
+    let facets;
+    try { facets = JSON.parse(holder.dataset.facets || "{}"); } catch (e) { return; }
+    ["artist", "album", "track", "genre"].forEach(function (dim) {
+      const counts = facets[dim] || {};
+      document.querySelectorAll('.lib-dropdowns input[name="' + dim + '"]').forEach(function (input) {
+        const label = input.closest("label");
+        if (!label) return;
+        const n = Object.prototype.hasOwnProperty.call(counts, input.value) ? counts[input.value] : 0;
+        label.dataset.available = (n > 0 || input.checked) ? "1" : "0";
+        const sub = label.querySelector(".sub");
+        if (sub) sub.textContent = "· " + n;
+      });
+    });
+  }
+  document.addEventListener("htmx:after:swap", applyFacets);
+  document.addEventListener("htmx:after:settle", applyFacets);
+  applyFacets();
 })();

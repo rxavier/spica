@@ -732,6 +732,36 @@ func TestStationLibraryFiltersAndActions(t *testing.T) {
 	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag'),('t2','Pop','tag'),('t3','Rock','tag')`); err != nil {
 		t.Fatal(err)
 	}
+
+	// Facets are scoped by the other active filters: selecting an artist narrows
+	// album/track/genre options, while the artist list still lets another artist
+	// be added (its own filter is ignored).
+	view := buildLibrary(conn, "example", map[string]any{"id": "example", "name": "Example"},
+		url.Values{"artist": {"alpha"}}, lineupSets{})
+	albumVals := []string{}
+	for _, o := range view.AlbumOptions {
+		albumVals = append(albumVals, o.Value)
+	}
+	if !contains(albumVals, "alb-t1") || !contains(albumVals, "alb-t3") || contains(albumVals, "alb-t2") {
+		t.Fatalf("album facets for artist=alpha: %v", albumVals)
+	}
+	trackVals := []string{}
+	for _, o := range view.TrackOptions {
+		trackVals = append(trackVals, o.Value)
+	}
+	if !contains(trackVals, "t1") || !contains(trackVals, "t3") || contains(trackVals, "t2") {
+		t.Fatalf("track facets for artist=alpha: %v", trackVals)
+	}
+	genreVals := []string{}
+	for _, o := range view.GenreOptions {
+		genreVals = append(genreVals, o.Value)
+	}
+	if !contains(genreVals, "Rock") || contains(genreVals, "Pop") {
+		t.Fatalf("genre facets for artist=alpha: %v", genreVals)
+	}
+	if len(view.FacetJSON) == 0 || !strings.Contains(view.FacetJSON, `"t1":1`) {
+		t.Fatalf("facet JSON = %q", view.FacetJSON)
+	}
 	cookie := e.login(t)
 
 	form := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
@@ -742,6 +772,7 @@ func TestStationLibraryFiltersAndActions(t *testing.T) {
 	for _, want := range []string{
 		"AlphaSong", "BetaSong", "Include all 3", "whole library",
 		`name="include_tracks"`, `hx-post="/admin/stations/example/library`,
+		`id="confirm-dialog"`, `id="library-facets"`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("library page missing %q", want)

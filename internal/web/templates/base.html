@@ -11,6 +11,7 @@
   <link rel="preload" href="/static/oswald-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/static/style.css">
   <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/confirm.js" defer></script>
   <script src="/static/player.js" defer></script>
   {{block "head" .}}{{end}}
 </head>
@@ -50,6 +51,17 @@
 
     {{block "body" .}}{{end}}
   </main>
+
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title">
+    <form method="dialog">
+      <h2 id="confirm-title">Please confirm</h2>
+      <p id="confirm-message"></p>
+      <div class="confirm-actions">
+        <button type="submit" class="link" value="cancel">Cancel</button>
+        <button type="submit" class="danger" value="confirm">Confirm</button>
+      </div>
+    </form>
+  </dialog>
 
   <script>
     // If the custom player never initialises (a stale script, a browser saying no),

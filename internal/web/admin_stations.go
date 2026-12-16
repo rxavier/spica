@@ -348,6 +348,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 			renderFragment(w, r, "_saved.html", map[string]any{
 				"message":    "Nothing would play: this line-up matches no playable tracks. Nothing was saved.",
 				"station_id": originalID,
+				"error":      true,
 			})
 			return
 		}
@@ -358,6 +359,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		renderFragment(w, r, "_saved.html", map[string]any{
 			"message":    errMsg,
 			"station_id": originalID,
+			"error":      true,
 		})
 		return
 	}

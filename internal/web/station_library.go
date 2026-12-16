@@ -147,6 +147,7 @@ type libView struct {
 	TagPercent  float64
 	TagsEnabled bool
 	Stale       []string
+	FacetJSON   string
 
 	matchingIDs []string
 }
@@ -486,10 +487,7 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 	artistLabels := map[string]string{}
 	albumLabels := map[string]string{}
 	trackLabels := map[string]string{}
-	artistCounts := map[string]int{}
-	albumCounts := map[string]int{}
 	existingIDs := map[string]bool{}
-	genreCounts := map[string]int{}
 
 	rows := make([]*libRow, 0, len(rawRows))
 	for i := range rawRows {
@@ -518,11 +516,9 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		if _, ok := artistLabels[artistKey]; !ok {
 			artistLabels[artistKey] = artist
 		}
-		artistCounts[artistKey]++
 		if _, ok := albumLabels[albumKey]; !ok {
 			albumLabels[albumKey] = artist + " — " + album
 		}
-		albumCounts[albumKey]++
 
 		labels := labelsByTrack[t.ID]
 		genreText := ""
@@ -538,7 +534,6 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 			form := genres.Fold(genres.Canonical(label, true))
 			if form != "" {
 				genreForms[form] = true
-				genreCounts[label]++
 			}
 		}
 		tagValues := map[string]float64{}
@@ -609,38 +604,6 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		}
 	}
 
-	// Options for the four searchable dropdown filters.
-	artistOptions := make([]libOption, 0, len(artistLabels))
-	for key, label := range artistLabels {
-		artistOptions = append(artistOptions, libOption{
-			Value: key, Label: label, Count: strconv.Itoa(artistCounts[key]),
-		})
-	}
-	sortOptions(artistOptions)
-	albumOptions := make([]libOption, 0, len(albumLabels))
-	for key, label := range albumLabels {
-		albumOptions = append(albumOptions, libOption{
-			Value: key, Label: label, Count: strconv.Itoa(albumCounts[key]),
-		})
-	}
-	sortOptions(albumOptions)
-	trackOptions := make([]libOption, 0, len(rows))
-	for _, row := range rows {
-		trackOptions = append(trackOptions, libOption{
-			Value: row.ID, Label: trackLabels[row.ID],
-		})
-	}
-	sort.SliceStable(trackOptions, func(i, j int) bool {
-		return names.NameKey(trackOptions[i].Label) < names.NameKey(trackOptions[j].Label)
-	})
-	genreOptions := make([]libOption, 0, len(genreCounts))
-	for label, count := range genreCounts {
-		genreOptions = append(genreOptions, libOption{
-			Value: label, Label: label, Count: strconv.Itoa(count),
-		})
-	}
-	sortOptions(genreOptions)
-
 	// Range bounds come from the playable library so the full range is inactive.
 	yearLo, yearHi := 0, 0
 	durHi := 0
@@ -701,7 +664,6 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		tagColumns = append(tagColumns, libTagColumn{Key: spec.Name, Label: spec.Label, Unit: spec.Unit})
 	}
 
-	// Filter the table.
 	wantedGenres := map[string]bool{}
 	for _, label := range selectedGenres {
 		wantedGenres[genres.Fold(genres.Canonical(label, true))] = true
@@ -710,21 +672,24 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 	wantedAlbums := selectedSet(selectedAlbums, false)
 	wantedTracks := selectedSet(selectedTracks, false)
 
-	filtered := make([]*libRow, 0, len(rows))
-	for _, row := range rows {
-		if q != "" && !strings.Contains(row.Search, names.NameKey(q)) {
-			continue
+	// Filter predicate. Each dropdown facet ignores its own selection so options
+	// stay available to add another value, while every other active filter, range
+	// and status narrows what the dropdown offers.
+	qNeedle := names.NameKey(q)
+	rowMatches := func(row *libRow, ignore string) bool {
+		if q != "" && !strings.Contains(row.Search, qNeedle) {
+			return false
 		}
-		if len(wantedArtists) > 0 && !wantedArtists[row.ArtistKey] {
-			continue
+		if ignore != "artist" && len(wantedArtists) > 0 && !wantedArtists[row.ArtistKey] {
+			return false
 		}
-		if len(wantedAlbums) > 0 && !wantedAlbums[row.AlbumKey] {
-			continue
+		if ignore != "album" && len(wantedAlbums) > 0 && !wantedAlbums[row.AlbumKey] {
+			return false
 		}
-		if len(wantedTracks) > 0 && !wantedTracks[row.ID] {
-			continue
+		if ignore != "track" && len(wantedTracks) > 0 && !wantedTracks[row.ID] {
+			return false
 		}
-		if len(wantedGenres) > 0 {
+		if ignore != "genre" && len(wantedGenres) > 0 {
 			hit := false
 			for form := range row.GenreForms {
 				if wantedGenres[form] {
@@ -733,25 +698,24 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 				}
 			}
 			if !hit {
-				continue
+				return false
 			}
 		}
 		if yearRange.Active {
 			if row.Year == 0 || row.Year < int(math.Round(yearRange.Lo)) || row.Year > int(math.Round(yearRange.Hi)) {
-				continue
+				return false
 			}
 		}
 		if durationRange.Active {
 			if row.Duration == 0 || float64(row.Duration) < durationRange.Lo || float64(row.Duration) > durationRange.Hi {
-				continue
+				return false
 			}
 		}
 		if popRange.Active {
 			if row.Pop == nil || *row.Pop < popRange.Lo || *row.Pop > popRange.Hi {
-				continue
+				return false
 			}
 		}
-		drop := false
 		for _, spec := range libTagSpecs {
 			rng := tagRanges[spec.Name]
 			if !rng.Active {
@@ -759,21 +723,107 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 			}
 			v, ok := row.Tags[spec.Name]
 			if !ok || v < rng.Lo || v > rng.Hi {
-				drop = true
-				break
+				return false
 			}
 		}
-		if drop {
-			continue
-		}
 		if status == "included" && !row.Plays {
-			continue
+			return false
 		}
 		if status == "excluded" && row.Plays {
-			continue
+			return false
 		}
-		filtered = append(filtered, row)
+		return true
 	}
+
+	filtered := make([]*libRow, 0, len(rows))
+	for _, row := range rows {
+		if rowMatches(row, "") {
+			filtered = append(filtered, row)
+		}
+	}
+
+	// Faceted dropdown options: a dimension's options come from rows that match
+	// every active filter except that same dimension.
+	artistFacet := map[string]int{}
+	albumFacet := map[string]int{}
+	trackFacet := map[string]bool{}
+	genreFacet := map[string]int{}
+	for _, row := range rows {
+		if rowMatches(row, "artist") {
+			artistFacet[row.ArtistKey]++
+		}
+		if rowMatches(row, "album") {
+			albumFacet[row.AlbumKey]++
+		}
+		if rowMatches(row, "track") {
+			trackFacet[row.ID] = true
+		}
+		if rowMatches(row, "genre") {
+			for _, label := range row.Genres {
+				genreFacet[label]++
+			}
+		}
+	}
+	optionsFor := func(counts map[string]int, labels map[string]string, selected []string) []libOption {
+		out := make([]libOption, 0, len(counts))
+		have := map[string]bool{}
+		for key, count := range counts {
+			label := labels[key]
+			if label == "" {
+				label = key
+			}
+			out = append(out, libOption{Value: key, Label: label, Count: strconv.Itoa(count)})
+			have[key] = true
+		}
+		for _, key := range selected {
+			if have[key] {
+				continue
+			}
+			label := labels[key]
+			if label == "" {
+				label = key
+			}
+			out = append(out, libOption{Value: key, Label: label, Count: "0"})
+			have[key] = true
+		}
+		return out
+	}
+	artistOptions := optionsFor(artistFacet, artistLabels, selectedArtists)
+	sortOptions(artistOptions)
+	albumOptions := optionsFor(albumFacet, albumLabels, selectedAlbums)
+	sortOptions(albumOptions)
+	trackCounts := map[string]int{}
+	for id := range trackFacet {
+		trackCounts[id] = 1
+	}
+	for _, id := range selectedTracks {
+		if _, ok := trackCounts[id]; !ok {
+			trackCounts[id] = 0
+		}
+	}
+	trackOptions := make([]libOption, 0, len(trackCounts))
+	for id := range trackCounts {
+		trackOptions = append(trackOptions, libOption{Value: id, Label: trackLabels[id]})
+		if trackLabels[id] == "" {
+			trackOptions[len(trackOptions)-1].Label = id
+		}
+	}
+	sort.SliceStable(trackOptions, func(i, j int) bool {
+		return names.NameKey(trackOptions[i].Label) < names.NameKey(trackOptions[j].Label)
+	})
+	genreOptions := optionsFor(genreFacet, nil, selectedGenres)
+	sortOptions(genreOptions)
+
+	trackFacetCounts := map[string]int{}
+	for id := range trackFacet {
+		trackFacetCounts[id] = 1
+	}
+	facetsJSON, _ := json.Marshal(map[string]map[string]int{
+		"artist": artistFacet,
+		"album":  albumFacet,
+		"track":  trackFacetCounts,
+		"genre":  genreFacet,
+	})
 
 	// Sort.
 	less := func(a, b *libRow) bool {
@@ -975,7 +1025,7 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		Ranges: ranges, TagColumns: tagColumns, ActiveFilters: active,
 		DraftStats: draft, Tagged: taggedCount, TrackTotal: len(rows),
 		TagPercent: tagPercent, TagsEnabled: taggedCount > 0,
-		Stale: stale, matchingIDs: matchingIDs,
+		Stale: stale, FacetJSON: string(facetsJSON), matchingIDs: matchingIDs,
 	}
 }
 
