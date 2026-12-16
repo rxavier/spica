@@ -38,7 +38,7 @@
     if (clear) {
       clear.addEventListener("click", function () {
         box.querySelectorAll('input[type="checkbox"]').forEach(function (b) { b.checked = false; });
-        refresh(box);
+        box.dispatchEvent(new Event("change", { bubbles: true }));
       });
     }
 

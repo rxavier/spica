@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+
+	"github.com/rxavier/spica/internal/tags"
 )
 
 func env(key, def string) string {
@@ -144,27 +146,44 @@ const (
 	DefaultPickTemperature = 0.5
 )
 
+// TagRange is an inclusive post-hoc range for one tagger output. Nil means
+// unbounded on that side; tracks without a value pass.
+type TagRange struct {
+	Min *float64 `json:"min,omitempty"`
+	Max *float64 `json:"max,omitempty"`
+}
+
 // Station is one row of stations.json.
 type Station struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Tagline            string   `json:"tagline,omitempty"`
-	Tags               []string `json:"tags,omitempty"`
-	Language           string   `json:"language,omitempty"`
-	Country            string   `json:"country,omitempty"`
-	Logo               string   `json:"logo,omitempty"`
-	SavedAt            int64    `json:"saved_at,omitempty"`
-	IncludeTracks      []string `json:"include_tracks,omitempty"`
-	ExcludeTracks      []string `json:"exclude_tracks,omitempty"`
-	Streams            []string `json:"streams,omitempty"`
-	PickMode           string   `json:"pick_mode,omitempty"`
-	PickK              int      `json:"pick_k,omitempty"`
-	PickTemperature    float64  `json:"pick_temperature,omitempty"`
-	AlwaysPick         *bool    `json:"always_pick,omitempty"`
-	PenalizeGenre      *bool    `json:"penalize_genre,omitempty"`
-	PenalizeYear       *bool    `json:"penalize_year,omitempty"`
-	PenalizeArtist     *bool    `json:"penalize_artist,omitempty"`
-	PenalizeTransition bool     `json:"penalize_transition,omitempty"`
+	ID                 string              `json:"id"`
+	Name               string              `json:"name"`
+	Tagline            string              `json:"tagline,omitempty"`
+	Tags               []string            `json:"tags,omitempty"`
+	Language           string              `json:"language,omitempty"`
+	Country            string              `json:"country,omitempty"`
+	Logo               string              `json:"logo,omitempty"`
+	IncludeGenres      []string            `json:"include_genres,omitempty"`
+	ExcludeGenres      []string            `json:"exclude_genres,omitempty"`
+	IncludeArtists     []string            `json:"include_artists,omitempty"`
+	ExcludeArtists     []string            `json:"exclude_artists,omitempty"`
+	YearFrom           *int                `json:"year_from,omitempty"`
+	YearTo             *int                `json:"year_to,omitempty"`
+	MinDuration        *int                `json:"min_duration,omitempty"`
+	MaxDuration        *int                `json:"max_duration,omitempty"`
+	MinPopularity      *int                `json:"min_popularity,omitempty"`
+	MaxPopularity      *int                `json:"max_popularity,omitempty"`
+	TagRanges          map[string]TagRange `json:"tag_ranges,omitempty"`
+	IncludeTracks      []string            `json:"include_tracks,omitempty"`
+	ExcludeTracks      []string            `json:"exclude_tracks,omitempty"`
+	Streams            []string            `json:"streams,omitempty"`
+	PickMode           string              `json:"pick_mode,omitempty"`
+	PickK              int                 `json:"pick_k,omitempty"`
+	PickTemperature    float64             `json:"pick_temperature,omitempty"`
+	AlwaysPick         *bool               `json:"always_pick,omitempty"`
+	PenalizeGenre      *bool               `json:"penalize_genre,omitempty"`
+	PenalizeYear       *bool               `json:"penalize_year,omitempty"`
+	PenalizeArtist     *bool               `json:"penalize_artist,omitempty"`
+	PenalizeTransition bool                `json:"penalize_transition,omitempty"`
 
 	// resolved defaults
 	StreamSet         []string `json:"-"`
@@ -183,6 +202,32 @@ func (s *Station) Validate() error {
 	}
 	if s.PickTemperature < 0.05 || s.PickTemperature > 5.0 {
 		return fmt.Errorf("pick_temperature must be 0.05..5, got %g", s.PickTemperature)
+	}
+	if s.MinDuration != nil && *s.MinDuration < 0 {
+		return fmt.Errorf("min_duration must be >= 0, got %d", *s.MinDuration)
+	}
+	if s.MaxDuration != nil && *s.MaxDuration < 0 {
+		return fmt.Errorf("max_duration must be >= 0, got %d", *s.MaxDuration)
+	}
+	if s.MinDuration != nil && s.MaxDuration != nil && *s.MinDuration > *s.MaxDuration {
+		return fmt.Errorf("min_duration %d > max_duration %d", *s.MinDuration, *s.MaxDuration)
+	}
+	if s.MinPopularity != nil && (*s.MinPopularity < 0 || *s.MinPopularity > 100) {
+		return fmt.Errorf("min_popularity must be 0..100, got %d", *s.MinPopularity)
+	}
+	if s.MaxPopularity != nil && (*s.MaxPopularity < 0 || *s.MaxPopularity > 100) {
+		return fmt.Errorf("max_popularity must be 0..100, got %d", *s.MaxPopularity)
+	}
+	if s.MinPopularity != nil && s.MaxPopularity != nil && *s.MinPopularity > *s.MaxPopularity {
+		return fmt.Errorf("min_popularity %d > max_popularity %d", *s.MinPopularity, *s.MaxPopularity)
+	}
+	for name, rng := range s.TagRanges {
+		if _, ok := tags.Target[name]; !ok {
+			continue
+		}
+		if rng.Min != nil && rng.Max != nil && *rng.Min > *rng.Max {
+			return fmt.Errorf("tag_ranges.%s: min %g > max %g", name, *rng.Min, *rng.Max)
+		}
 	}
 	return nil
 }
@@ -439,6 +484,113 @@ func numberFloat(v any) (float64, bool) {
 	return 0, false
 }
 
+func parseTagRanges(v any) map[string]TagRange {
+	raw, ok := v.(map[string]any)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	known := map[string]bool{}
+	for _, name := range tags.ReliableTargets {
+		known[name] = true
+	}
+	out := map[string]TagRange{}
+	for name, entry := range raw {
+		if !known[name] {
+			continue
+		}
+		m, ok := entry.(map[string]any)
+		if !ok {
+			continue
+		}
+		var r TagRange
+		if f, ok := numberFloat(m["min"]); ok {
+			r.Min = &f
+		}
+		if f, ok := numberFloat(m["max"]); ok {
+			r.Max = &f
+		}
+		if r.Min != nil && r.Max != nil && *r.Min > *r.Max {
+			*r.Min, *r.Max = *r.Max, *r.Min
+		}
+		if r.Min != nil || r.Max != nil {
+			out[name] = r
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// StationFromMap parses one raw stations.json entry with the same coercions and
+// defaults LoadStations applies.
+func StationFromMap(item map[string]any) (*Station, error) {
+	st := &Station{
+		ID:                 asString(item["id"]),
+		Name:               asString(item["name"]),
+		Tagline:            strings.TrimSpace(asString(item["tagline"])),
+		Tags:               ParseTags(item["tags"]),
+		Language:           strings.TrimSpace(asString(item["language"])),
+		Country:            strings.ToUpper(strings.TrimSpace(asString(item["country"]))),
+		Logo:               strings.TrimSpace(asString(item["logo"])),
+		IncludeGenres:      asStringSlice(item["include_genres"]),
+		ExcludeGenres:      asStringSlice(item["exclude_genres"]),
+		IncludeArtists:     asStringSlice(item["include_artists"]),
+		ExcludeArtists:     asStringSlice(item["exclude_artists"]),
+		YearFrom:           asIntPtr(item["year_from"]),
+		YearTo:             asIntPtr(item["year_to"]),
+		MinDuration:        asIntPtr(item["min_duration"]),
+		MaxDuration:        asIntPtr(item["max_duration"]),
+		MinPopularity:      asIntPtr(item["min_popularity"]),
+		MaxPopularity:      asIntPtr(item["max_popularity"]),
+		TagRanges:          parseTagRanges(item["tag_ranges"]),
+		Streams:            ParseCodecs(item["streams"]),
+		PickMode:           strings.ToLower(asString(item["pick_mode"])),
+		PenalizeTransition: boolField(item, "penalize_transition", false),
+	}
+	st.IncludeTracks, st.ExcludeTracks = NormalizeLineup(
+		asStringSlice(item["include_tracks"]), asStringSlice(item["exclude_tracks"]))
+	if boolField(item, "exclude_instrumental", false) {
+		if _, ok := st.TagRanges["instrumentalness"]; !ok {
+			if st.TagRanges == nil {
+				st.TagRanges = map[string]TagRange{}
+			}
+			max := float64(tags.InstrumentalMax)
+			st.TagRanges["instrumentalness"] = TagRange{Max: &max}
+		}
+	}
+	if st.PickMode == "" {
+		st.PickMode = "topk"
+	}
+	st.PickK = DefaultPickK
+	if v, ok := item["pick_k"]; ok && pyTruthy(v) {
+		if f, ok := numberFloat(v); ok {
+			st.PickK = int(f)
+		}
+	}
+	st.PickTemperature = DefaultPickTemperature
+	if v, ok := item["pick_temperature"]; ok && pyTruthy(v) {
+		if f, ok := numberFloat(v); ok {
+			st.PickTemperature = f
+		}
+	}
+	st.AlwaysPickVal = boolField(item, "always_pick", true)
+	st.PenalizeGenreVal = boolField(item, "penalize_genre", false)
+	st.PenalizeYearVal = boolField(item, "penalize_year", true)
+	st.PenalizeArtistVal = boolField(item, "penalize_artist", true)
+	st.StreamSet = st.Streams
+	if len(st.Streams) == 0 {
+		st.Streams = append([]string(nil), DefaultCodecs...)
+	}
+	if len(st.StreamSet) == 0 {
+		st.StreamSet = append([]string(nil), DefaultCodecs...)
+	}
+	if err := st.Validate(); err != nil {
+		return nil, fmt.Errorf("station %s: %w", st.ID, err)
+	}
+	return st, nil
+}
+
 // LoadStations reads stations.json (or the given path).
 func LoadStations(path string) ([]*Station, error) {
 	if path == "" {
@@ -456,51 +608,9 @@ func LoadStations(path string) ([]*Station, error) {
 	}
 	out := make([]*Station, 0, len(doc.Stations))
 	for _, item := range doc.Stations {
-		st := &Station{
-			ID:                 asString(item["id"]),
-			Name:               asString(item["name"]),
-			Tagline:            strings.TrimSpace(asString(item["tagline"])),
-			Tags:               ParseTags(item["tags"]),
-			Language:           strings.TrimSpace(asString(item["language"])),
-			Country:            strings.ToUpper(strings.TrimSpace(asString(item["country"]))),
-			Logo:               strings.TrimSpace(asString(item["logo"])),
-			Streams:            ParseCodecs(item["streams"]),
-			PickMode:           strings.ToLower(asString(item["pick_mode"])),
-			PenalizeTransition: boolField(item, "penalize_transition", false),
-		}
-		if v := asIntPtr(item["saved_at"]); v != nil && *v > 0 {
-			st.SavedAt = int64(*v)
-		}
-		st.IncludeTracks, st.ExcludeTracks = NormalizeLineup(
-			asStringSlice(item["include_tracks"]), asStringSlice(item["exclude_tracks"]))
-		if st.PickMode == "" {
-			st.PickMode = "topk"
-		}
-		st.PickK = DefaultPickK
-		if v, ok := item["pick_k"]; ok && pyTruthy(v) {
-			if f, ok := numberFloat(v); ok {
-				st.PickK = int(f)
-			}
-		}
-		st.PickTemperature = DefaultPickTemperature
-		if v, ok := item["pick_temperature"]; ok && pyTruthy(v) {
-			if f, ok := numberFloat(v); ok {
-				st.PickTemperature = f
-			}
-		}
-		st.AlwaysPickVal = boolField(item, "always_pick", true)
-		st.PenalizeGenreVal = boolField(item, "penalize_genre", false)
-		st.PenalizeYearVal = boolField(item, "penalize_year", true)
-		st.PenalizeArtistVal = boolField(item, "penalize_artist", true)
-		st.StreamSet = st.Streams
-		if len(st.Streams) == 0 {
-			st.Streams = append([]string(nil), DefaultCodecs...)
-		}
-		if len(st.StreamSet) == 0 {
-			st.StreamSet = append([]string(nil), DefaultCodecs...)
-		}
-		if err := st.Validate(); err != nil {
-			return nil, fmt.Errorf("station %s: %w", st.ID, err)
+		st, err := StationFromMap(item)
+		if err != nil {
+			return nil, err
 		}
 		out = append(out, st)
 	}

@@ -97,14 +97,18 @@ func MissingMountDefaults(path string) []string {
 type starterStation struct {
 	ID              string   `json:"id"`
 	Name            string   `json:"name"`
-	IncludeTracks   []string `json:"include_tracks"`
-	ExcludeTracks   []string `json:"exclude_tracks"`
+	IncludeGenres   []string `json:"include_genres"`
+	ExcludeGenres   []string `json:"exclude_genres"`
+	IncludeArtists  []string `json:"include_artists"`
+	ExcludeArtists  []string `json:"exclude_artists"`
 	PickMode        string   `json:"pick_mode"`
 	PickK           int      `json:"pick_k"`
 	PickTemperature float64  `json:"pick_temperature"`
 	AlwaysPick      bool     `json:"always_pick"`
 	PenalizeYear    bool     `json:"penalize_year"`
 	PenalizeArtist  bool     `json:"penalize_artist"`
+	YearFrom        *int     `json:"year_from"`
+	YearTo          *int     `json:"year_to"`
 }
 
 // StarterStations is the JSON document written for a fresh stations.json.
@@ -115,8 +119,10 @@ func StarterStations() []byte {
 		Stations: []starterStation{{
 			ID:              "main",
 			Name:            "Everything",
-			IncludeTracks:   []string{},
-			ExcludeTracks:   []string{},
+			IncludeGenres:   []string{},
+			ExcludeGenres:   []string{},
+			IncludeArtists:  []string{},
+			ExcludeArtists:  []string{},
 			PickMode:        "topk",
 			PickK:           config.DefaultPickK,
 			PickTemperature: config.DefaultPickTemperature,

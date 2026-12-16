@@ -32,19 +32,19 @@ func TestStationRuleChangesInvalidateCaches(t *testing.T) {
 		t.Fatal(err)
 	}
 	lib := NewLibrary(conn)
-	st := &config.Station{ID: "s", Name: "S", IncludeTracks: []string{"r"}, StreamSet: []string{"mp3"}}
+	st := &config.Station{ID: "s", Name: "S", IncludeGenres: []string{"Rock"}, StreamSet: []string{"mp3"}}
 	rows := lib.StationRows(st)
 	if len(rows) != 1 || rows[0].ID != "r" {
 		t.Fatalf("rock rows = %v", rows)
 	}
 	// Mutating the same station in place must not reuse the old matcher/rows.
-	st.IncludeTracks = []string{"p"}
+	st.IncludeGenres = []string{"Pop"}
 	rows = lib.StationRows(st)
 	if len(rows) != 1 || rows[0].ID != "p" {
 		t.Fatalf("pop rows after rule edit = %v", rows)
 	}
 	// Empty includes mean the whole library and shape follows it.
-	st.IncludeTracks = nil
+	st.IncludeGenres = nil
 	if sh := lib.ShapeOf(st); sh.Tracks != 2 {
 		t.Fatalf("shape tracks = %d, want 2", sh.Tracks)
 	}

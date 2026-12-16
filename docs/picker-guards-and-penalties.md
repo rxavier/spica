@@ -8,19 +8,50 @@ all of them interact with the raw ranker output and the sampling step.
 The implementation lives in `internal/rules`, `internal/picker` (`rank.go`,
 `memory.go`, `penalties.go`, `shape.go`, `rankmath.go`) and `internal/config`.
 
-## Station line-up and settings
+## Station rules and settings
 
-A station's line-up is stored in `config/stations.json` and edited in the console's
-track table. It has two lists:
+A station's rules are stored in `config/stations.json` and edited in the console.
 
-- `include_tracks` — explicit track ids. Empty means the whole playable library;
-  once any track is included, only included tracks play.
-- `exclude_tracks` — track ids that never play. Excludes win over includes.
+### Raw membership: genres and artists
+
+- `include_genres` / `exclude_genres` — genre labels. Any included genre matches;
+  any excluded genre vetoes.
+- `include_artists` / `exclude_artists` — artist or album-artist names (folded,
+  case-insensitive).
+
+Specificity decides conflicts: **track overrides > artist rules > genre rules**.
+Within one level, **exclude beats include**. An included artist plays even when its
+genre is excluded; an excluded artist vetoes even when its genre is included. If
+no include rule is configured the raw membership is the whole playable library; if
+any include rule exists and none matches, the track is not in the station.
+
+`include_tracks` / `exclude_tracks` are explicit per-track overrides. They sit
+above everything: an included track plays and an excluded track does not, ignoring
+artist/genre rules and all post-hoc filters. Excludes win if an id appears in both.
+A track include on its own does not turn a whole-library station into a one-track
+station; it pins that track in.
+
+### Post-hoc filters
+
+Applied to tracks that passed raw membership (and not to track overrides):
+
+- `year_from` / `year_to` — inclusive year bounds.
+- `min_duration` / `max_duration` — inclusive duration bounds in seconds.
+- `min_popularity` / `max_popularity` — relative percentile band inside the
+  artist's own tracks (0–100). Artists with too few figures, a low ceiling or
+  mostly zero plays have no profile.
+- `tag_ranges` — inclusive min/max bounds for the reliable tagger outputs:
+  valence, energy, danceability, instrumentalness, acousticness, speechiness and
+  loudness.
+
+Unknown values pass every post-hoc filter: a track with no year, duration,
+popularity profile or not-yet-analysed tag is left alone. The legacy
+`exclude_instrumental` key loads as an instrumentalness max-0.8 range.
+
+### Settings
 
 | field | default | what it does |
 |---|---|---|
-| `include_tracks` | empty | explicit track line-up; empty means the whole playable library |
-| `exclude_tracks` | empty | tracks subtracted from either mode |
 | `pick_mode` | `topk` | `topk` samples from the best k, `argmax` takes the single best |
 | `pick_k` | `16` | size of the `topk` sample, clamped to 1–500 |
 | `pick_temperature` | `0.5` | softmax temperature of the `topk` draw, clamped to 0.05–5 |
@@ -33,35 +64,27 @@ the global 30 s floor (`config.MinTrackS`). Unknown duration is allowed.
 
 ### The console table
 
-The table is the source of truth for the line-up; its controls only decide which
-rows are visible. They never become station rules:
+The table below the rule panels shows every playable track with its **included** or
+**excluded** state and the winning reason (for example `artist include: X`,
+`genre exclude: Y`, `year 2010 above 1999` or `track include override`). Lower
+priority matches that were overridden are shown beside the reason.
 
-- search across artist, album and title;
-- a **new since last save** toggle for tracks first seen after the station's
-  `saved_at` timestamp (disabled until the station is saved once; first-seen times
-  survive index rebuilds);
-- multi-select dropdowns for artist, album, track and genre (OR within a dropdown,
-  AND across filters);
-- ranges for year, length and ListenBrainz popularity;
-- ranges for the seven reliable tagger tags: valence, energy, danceability,
-  instrumentalness, acousticness, speechiness and loudness.
-
-Row actions toggle a track between included, excluded and neutral. **Include all**
-and **Exclude all** apply to every track in the current filtered view, not just the
-visible page. A draft line-up lives in hidden form fields until **Save and rebuild
-rotation** commits it. A non-empty line-up that resolves to no playable tracks is
-refused rather than leaving a silent station.
-
-Older rule keys (`include_genres`, `exclude_genres`, `include_artists`,
-`exclude_artists`, `year_from`/`year_to`, duration and popularity bounds and
-`exclude_instrumental`) are ignored on load, so an old station starts on the whole
-library until its line-up is rebuilt.
+- The **All / Included / Excluded** toggle filters by evaluated state.
+- Search, multi-select dropdowns for artist, album, track and genre (OR within one
+  dropdown, AND across filters) and ranges for year, length, popularity and the
+  seven reliable tags shape only the table; they never become station rules.
+- Row actions add or remove explicit `include_tracks` / `exclude_tracks`
+  overrides. **Include all** and **Exclude all** add overrides for every track in
+  the current filtered view, not just the visible page.
+- Rule edits and row/bulk overrides live in the form until **Save and rebuild
+  rotation** commits them; saving refreshes the table and summary. Rules that
+  resolve to no playable tracks are refused rather than leaving a silent station.
 
 ## Order of operations
 
 For one pick on a station:
 
-1. **Station line-up** produces the eligible track set `E`.
+1. **Station rules** produce the eligible track set `E`.
 2. **Live guards** remove tracks that cannot air now, producing `E - X`. The guard
    ladder relaxes only its own windows if that would leave nothing.
 3. **Year escape** (hard guard, live default on) may remove candidates inside the

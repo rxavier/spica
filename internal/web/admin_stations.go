@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -11,9 +12,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
-	"time"
+
+	"golang.org/x/text/cases"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/rules"
@@ -93,6 +96,70 @@ func pruneLogos(raw []map[string]any) {
 	}
 }
 
+type tagRuleView struct {
+	Name, Label, Unit string
+	Step, Min, Max    string
+}
+
+func formatOptionalFloat(v *float64) string {
+	if v == nil {
+		return ""
+	}
+	return strconv.FormatFloat(*v, 'g', -1, 64)
+}
+
+func stationTagRuleViews(st *config.Station) []tagRuleView {
+	out := make([]tagRuleView, 0, len(libTagSpecs))
+	for _, spec := range libTagSpecs {
+		row := tagRuleView{
+			Name: spec.Name, Label: spec.Label, Unit: spec.Unit,
+			Step: strconv.FormatFloat(spec.Step, 'g', -1, 64),
+		}
+		if st != nil {
+			if rng, ok := st.TagRanges[spec.Name]; ok {
+				row.Min = formatOptionalFloat(rng.Min)
+				row.Max = formatOptionalFloat(rng.Max)
+			}
+		}
+		out = append(out, row)
+	}
+	return out
+}
+
+func stationRuleOptions(conn *sql.DB, item map[string]any) ([]map[string]any, []string) {
+	labelRows, _ := store.LabelCountsByTracks(conn)
+	allLabels := make([]map[string]any, 0, len(labelRows))
+	for _, row := range labelRows {
+		allLabels = append(allLabels, map[string]any{"label": row.Label, "n": row.Count})
+	}
+	artistRows, _ := store.RecordArtistCounts(conn)
+	artists := make([]string, 0, len(artistRows))
+	have := map[string]bool{}
+	for _, row := range artistRows {
+		artists = append(artists, row.Artist)
+		have[row.Artist] = true
+	}
+	chosen := map[string]bool{}
+	for _, name := range anyStringSlice(item["include_artists"]) {
+		chosen[name] = true
+	}
+	for _, name := range anyStringSlice(item["exclude_artists"]) {
+		chosen[name] = true
+	}
+	extra := make([]string, 0)
+	for name := range chosen {
+		if !have[name] {
+			extra = append(extra, name)
+		}
+	}
+	fold := cases.Fold()
+	sort.SliceStable(extra, func(i, j int) bool {
+		return fold.String(extra[i]) < fold.String(extra[j])
+	})
+	artists = append(artists, extra...)
+	return allLabels, artists
+}
+
 func stationFormContext(item map[string]any, st *config.Station) map[string]any {
 	copied := make(map[string]any, len(item)+2)
 	for k, v := range item {
@@ -102,16 +169,20 @@ func stationFormContext(item map[string]any, st *config.Station) map[string]any 
 	sets := lineupFromItem(item)
 	itemWith := itemWithLineup(copied, sets)
 	conn, _ := state.Conn()
-	view := buildLibrary(conn, st.ID, itemWith, url.Values{}, sets)
+	allLabels, artists := stationRuleOptions(conn, itemWith)
+	view := buildLibrary(conn, st.ID, st, sets, url.Values{})
 	return map[string]any{
-		"item":       itemWith,
-		"station":    stationToMap(st),
-		"preview":    poolPreview(st),
-		"lineup":     lineupSummaryFor(sets),
-		"library":    view,
-		"codecs":     config.Codecs,
-		"labels":     config.CodecLabel,
-		"extensions": config.CodecExt,
+		"item":        itemWith,
+		"station":     stationToMap(st),
+		"preview":     poolPreview(st),
+		"lineup":      lineupSummaryFor(sets),
+		"library":     view,
+		"all_labels":  allLabels,
+		"all_artists": artists,
+		"tag_rules":   stationTagRuleViews(st),
+		"codecs":      config.Codecs,
+		"labels":      config.CodecLabel,
+		"extensions":  config.CodecExt,
 	}
 }
 
@@ -157,6 +228,10 @@ type stationFormData struct {
 	tags               string
 	language           string
 	country            string
+	genres             []string
+	excludeGenres      []string
+	includeArtists     []string
+	excludeArtists     []string
 	pickMode           string
 	pickK              string
 	pickTemperature    string
@@ -165,7 +240,72 @@ type stationFormData struct {
 	penalizeYear       string
 	penalizeArtist     string
 	penalizeTransition string
+	yearFrom           string
+	yearTo             string
+	minDuration        string
+	maxDuration        string
+	minPopularity      string
+	maxPopularity      string
+	tagRanges          map[string]config.TagRange
 	streamCodec        []string
+}
+
+func parseOptionalFloat(value string) *float64 {
+	raw := strings.TrimSpace(value)
+	if raw == "" {
+		return nil
+	}
+	v, err := strconv.ParseFloat(raw, 64)
+	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
+		return nil
+	}
+	return &v
+}
+
+func parseStationTagRanges(r *http.Request) map[string]config.TagRange {
+	out := map[string]config.TagRange{}
+	for _, spec := range libTagSpecs {
+		lo := parseOptionalFloat(postValue(r, "tag_min_"+spec.Name))
+		hi := parseOptionalFloat(postValue(r, "tag_max_"+spec.Name))
+		if lo == nil && hi == nil {
+			continue
+		}
+		if lo != nil && hi != nil && *lo > *hi {
+			*lo, *hi = *hi, *lo
+		}
+		out[spec.Name] = config.TagRange{Min: lo, Max: hi}
+	}
+	return out
+}
+
+func stationFormFromRequest(r *http.Request) stationFormData {
+	return stationFormData{
+		name:               postValue(r, "name"),
+		tagline:            postValue(r, "tagline"),
+		tags:               postValue(r, "tags"),
+		language:           postValue(r, "language"),
+		country:            postValue(r, "country"),
+		genres:             postValues(r, "genres"),
+		excludeGenres:      postValues(r, "exclude_genres"),
+		includeArtists:     postValues(r, "include_artists"),
+		excludeArtists:     postValues(r, "exclude_artists"),
+		pickMode:           postValue(r, "pick_mode"),
+		pickK:              postValue(r, "pick_k"),
+		pickTemperature:    postValue(r, "pick_temperature"),
+		alwaysPick:         postValue(r, "always_pick"),
+		penalizeGenre:      postValue(r, "penalize_genre"),
+		penalizeYear:       postValue(r, "penalize_year"),
+		penalizeArtist:     postValue(r, "penalize_artist"),
+		penalizeTransition: postValue(r, "penalize_transition"),
+		yearFrom:           postValue(r, "year_from"),
+		yearTo:             postValue(r, "year_to"),
+		minDuration:        postValue(r, "min_duration"),
+		maxDuration:        postValue(r, "max_duration"),
+		minPopularity:      postValue(r, "min_popularity"),
+		maxPopularity:      postValue(r, "max_popularity"),
+		tagRanges:          parseStationTagRanges(r),
+		streamCodec:        postValues(r, "stream_codec"),
+	}
 }
 
 func sliceEqual(a, b []string) bool {
@@ -217,6 +357,86 @@ func flagValue(value string) bool {
 	return true
 }
 
+func durationsForm(minimum, maximum string) (*int, *int) {
+	low, high := intOrNone(minimum), intOrNone(maximum)
+	if low != nil && *low < 0 {
+		low = nil
+	}
+	if high != nil && *high < 0 {
+		high = nil
+	}
+	if low != nil && high != nil && *low > *high {
+		v := *low
+		*low = *high
+		*high = v
+	}
+	return low, high
+}
+
+func percentileBand(minimum, maximum string) (*int, *int) {
+	low, high := intOrNone(minimum), intOrNone(maximum)
+	clamp := func(v *int) *int {
+		if v == nil {
+			return nil
+		}
+		n := *v
+		if n < 0 {
+			n = 0
+		}
+		if n > 100 {
+			n = 100
+		}
+		return &n
+	}
+	low, high = clamp(low), clamp(high)
+	if low != nil && high != nil && *low > *high {
+		v := *low
+		*low = *high
+		*high = v
+	}
+	return low, high
+}
+
+func intValueOrNil(v *int) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func cleanArtistList(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, a := range values {
+		a = strings.TrimSpace(a)
+		if a == "" || seen[strings.ToLower(a)] {
+			continue
+		}
+		seen[strings.ToLower(a)] = true
+		out = append(out, a)
+	}
+	return out
+}
+
+func tagRangesToMap(ranges map[string]config.TagRange) map[string]any {
+	out := map[string]any{}
+	for _, spec := range libTagSpecs {
+		rng, ok := ranges[spec.Name]
+		if !ok || (rng.Min == nil && rng.Max == nil) {
+			continue
+		}
+		entry := map[string]any{}
+		if rng.Min != nil {
+			entry["min"] = *rng.Min
+		}
+		if rng.Max != nil {
+			entry["max"] = *rng.Max
+		}
+		out[spec.Name] = entry
+	}
+	return out
+}
+
 func applyStationForm(item map[string]any, stationID string, f stationFormData, sets lineupSets) bool {
 	wantedStreams := config.ParseCodecs(f.streamCodec)
 	beforeStreams := config.ParseCodecs(item["streams"])
@@ -225,13 +445,14 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	beforeTags := config.ParseTags(item["tags"])
 
 	for _, key := range []string{
-		"description", "popularity", "include_genres", "exclude_genres",
-		"include_artists", "exclude_artists", "include_albums", "exclude_albums",
-		"year_from", "year_to", "min_duration", "max_duration",
-		"min_popularity", "max_popularity", "exclude_instrumental",
+		"description", "popularity", "include_albums", "exclude_albums",
+		"exclude_instrumental", "saved_at",
 	} {
 		delete(item, key)
 	}
+
+	durationMin, durationMax := durationsForm(f.minDuration, f.maxDuration)
+	popMin, popMax := percentileBand(f.minPopularity, f.maxPopularity)
 
 	cleanName := strings.TrimSpace(f.name)
 	if cleanName == "" {
@@ -246,9 +467,23 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["tags"] = cleanTags
 	item["language"] = strings.TrimSpace(f.language)
 	item["country"] = strings.ToUpper(strings.TrimSpace(f.country))
+	item["include_genres"] = KnownLabels(f.genres)
+	item["exclude_genres"] = KnownLabels(f.excludeGenres)
+	item["include_artists"] = cleanArtistList(f.includeArtists)
+	item["exclude_artists"] = cleanArtistList(f.excludeArtists)
+	item["year_from"] = intValueOrNil(intOrNone(f.yearFrom))
+	item["year_to"] = intValueOrNil(intOrNone(f.yearTo))
+	item["min_duration"] = intValueOrNil(durationMin)
+	item["max_duration"] = intValueOrNil(durationMax)
+	item["min_popularity"] = intValueOrNil(popMin)
+	item["max_popularity"] = intValueOrNil(popMax)
+	if ranges := tagRangesToMap(f.tagRanges); len(ranges) > 0 {
+		item["tag_ranges"] = ranges
+	} else {
+		delete(item, "tag_ranges")
+	}
 	item["include_tracks"] = append([]string{}, sets.Include...)
 	item["exclude_tracks"] = append([]string{}, sets.Exclude...)
-	item["saved_at"] = time.Now().Unix()
 	item["pick_mode"] = pickMode(f.pickMode)
 	item["pick_k"] = pickK(f.pickK)
 	item["pick_temperature"] = pickTemperature(f.pickTemperature)
@@ -262,6 +497,34 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	return !sliceEqual(beforeStreams, wantedStreams) ||
 		beforeName != cleanName || beforeTagline != cleanTagline ||
 		!sliceEqual(beforeTags, afterTags)
+}
+
+func copyItemMap(item map[string]any) map[string]any {
+	out := make(map[string]any, len(item))
+	for k, v := range item {
+		out[k] = v
+	}
+	return out
+}
+
+// stationFromRequest evaluates the rules currently in the station form (the
+// draft values, not the saved station). Table actions and filters post the whole
+// form, so the table previews rule edits before Save.
+func stationFromRequest(r *http.Request, item map[string]any, sets lineupSets) *config.Station {
+	stationID := pyStr(item["id"])
+	candidate := copyItemMap(item)
+	applyStationForm(candidate, stationID, stationFormFromRequest(r), sets)
+	candidate["id"] = stationID
+	st, err := config.StationFromMap(candidate)
+	if err == nil {
+		return st
+	}
+	if saved, err := config.StationFromMap(item); err == nil {
+		saved.IncludeTracks = sets.Include
+		saved.ExcludeTracks = sets.Exclude
+		return saved
+	}
+	return &config.Station{ID: stationID, IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude}
 }
 
 func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]any, string, string, string) {
@@ -314,25 +577,10 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sets := lineupFromRequest(r, baseItem)
-	form := stationFormData{
-		name:               postValue(r, "name"),
-		tagline:            postValue(r, "tagline"),
-		tags:               postValue(r, "tags"),
-		language:           postValue(r, "language"),
-		country:            postValue(r, "country"),
-		pickMode:           postValue(r, "pick_mode"),
-		pickK:              postValue(r, "pick_k"),
-		pickTemperature:    postValue(r, "pick_temperature"),
-		alwaysPick:         postValue(r, "always_pick"),
-		penalizeGenre:      postValue(r, "penalize_genre"),
-		penalizeYear:       postValue(r, "penalize_year"),
-		penalizeArtist:     postValue(r, "penalize_artist"),
-		penalizeTransition: postValue(r, "penalize_transition"),
-		streamCodec:        postValues(r, "stream_codec"),
-	}
+	form := stationFormFromRequest(r)
 
-	// A non-empty line-up that resolves to nothing would put a silent station on
-	// air; refuse it before a rename can move any state files.
+	// Rules that resolve to nothing would put a silent station on air; refuse
+	// them before a rename can move any state files.
 	if conn, err := state.Conn(); err == nil {
 		playable := 0
 		if rows, err := store.PlayableTracks(conn); err == nil {
@@ -342,17 +590,19 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		candidate := &config.Station{
-			ID: originalID, Name: originalID,
-			IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude,
-		}
-		if playable > 0 && len(rules.RowsForStation(conn, candidate)) == 0 {
-			renderFragment(w, r, "_saved.html", map[string]any{
-				"message":    "Nothing would play: this line-up matches no playable tracks. Nothing was saved.",
-				"station_id": originalID,
-				"error":      true,
-			})
-			return
+		candidateMap := copyItemMap(baseItem)
+		applyStationForm(candidateMap, originalID, form, sets)
+		candidateMap["id"] = originalID
+		if candidate, perr := config.StationFromMap(candidateMap); perr == nil {
+			matches, merr := rules.PlayableMatches(conn, candidate)
+			if merr == nil && playable > 0 && len(matches) == 0 {
+				renderFragment(w, r, "_saved.html", map[string]any{
+					"message":    "Nothing would play: these rules match no playable tracks. Nothing was saved.",
+					"station_id": originalID,
+					"error":      true,
+				})
+				return
+			}
 		}
 	}
 
@@ -384,15 +634,38 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	if stationID != originalID {
 		w.Header().Set("HX-Redirect", "/admin/stations/"+stationID+"?saved="+pyQuote(message))
 	}
-	preview := poolPreview(&config.Station{
-		ID: stationID, Name: stationID,
-		IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude,
-	})
+	var savedSt *config.Station
+	if stations, err := state.Stations(); err == nil {
+		for _, st := range stations {
+			if st.ID == stationID {
+				savedSt = st
+				break
+			}
+		}
+	}
+	var preview map[string]any
+	var libraryCtx map[string]any
+	if savedSt != nil {
+		preview = poolPreview(savedSt)
+		if conn, err := state.Conn(); err == nil {
+			itemCtx := copyItemMap(baseItem)
+			itemCtx["id"] = stationID
+			itemCtx = itemWithLineup(itemCtx, sets)
+			view := buildLibrary(conn, stationID, savedSt, sets, requestParams(r))
+			libraryCtx = map[string]any{
+				"item":    itemCtx,
+				"library": view,
+				"lineup":  lineupSummaryFor(sets),
+				"oob":     false,
+			}
+		}
+	}
 	renderFragment(w, r, "_saved.html", map[string]any{
-		"message":    message,
-		"station_id": stationID,
-		"preview":    preview,
-		"oob":        true,
+		"message":     message,
+		"station_id":  stationID,
+		"preview":     preview,
+		"library_ctx": libraryCtx,
+		"oob":         true,
 	})
 }
 
@@ -427,9 +700,12 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"language":            "",
 		"country":             "",
 		"logo":                "",
+		"include_genres":      []string{},
+		"exclude_genres":      []string{},
+		"include_artists":     []string{},
+		"exclude_artists":     []string{},
 		"include_tracks":      []string{},
 		"exclude_tracks":      []string{},
-		"saved_at":            time.Now().Unix(),
 		"pick_mode":           "topk",
 		"pick_k":              config.DefaultPickK,
 		"pick_temperature":    config.DefaultPickTemperature,
@@ -438,6 +714,12 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"penalize_year":       true,
 		"penalize_artist":     true,
 		"penalize_transition": false,
+		"year_from":           nil,
+		"year_to":             nil,
+		"min_duration":        nil,
+		"max_duration":        nil,
+		"min_popularity":      nil,
+		"max_popularity":      nil,
 	})
 	if err := writeStations(raw); err != nil {
 		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)

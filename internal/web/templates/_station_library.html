@@ -30,7 +30,7 @@
 
 <div class="lineup-stats">
   <div class="track">{{.library.DraftStats.Tracks}} tracks</div>
-  <div class="sub">{{.library.DraftStats.Artists}} artists · {{.library.DraftStats.Albums}} albums{{if .library.DraftStats.YearFrom}} · {{.library.DraftStats.YearFrom}}–{{.library.DraftStats.YearTo}}{{end}} under this line-up</div>
+  <div class="sub">{{.library.DraftStats.Artists}} artists · {{.library.DraftStats.Albums}} albums{{if .library.DraftStats.YearFrom}} · {{.library.DraftStats.YearFrom}}–{{.library.DraftStats.YearTo}}{{end}} under these rules</div>
 </div>
 
 <div class="lib-bar">
@@ -97,7 +97,7 @@
         <th>genres</th>
         <th><button type="button" class="sorthead{{if eq .library.Sort "state"}} on{{end}}"
                     hx-post="{{.library.SortPost "state" false}}" hx-include="closest form"
-                    hx-target="#station-library" hx-swap="innerHTML">state{{.library.SortArrow "state"}}</button></th>
+                    hx-target="#station-library" hx-swap="innerHTML">state / why{{.library.SortArrow "state"}}</button></th>
         <th></th>
       </tr>
     </thead>
@@ -115,19 +115,17 @@
             </td>
           {{end}}
           <td class="sub genres" title="{{join " · " .Genres}}">{{.GenreText}}</td>
-          <td>
-            {{if .Plays}}
-              {{if eq .Direct "included"}}<span class="badge in">included</span>{{else}}<span class="badge">playing</span>{{end}}
-            {{else}}
-              {{if eq .Direct "excluded"}}<span class="badge out">excluded</span>{{else}}<span class="badge muted">not playing</span>{{end}}
-            {{end}}
+          <td class="state-cell">
+            {{if .Plays}}<span class="badge in">included</span>{{else}}<span class="badge out">excluded</span>{{end}}
+            <span class="state-reason">{{.Reason}}</span>
+            {{if .Overridden}}<span class="state-over" title="also matched: {{join "; " .Overridden}}">overrides {{join "; " .Overridden}}</span>{{end}}
           </td>
           <td class="acts">
             <span class="row-acts">
               {{if eq .Direct "included"}}
-                <button type="button" class="row-act on" title="Remove the explicit include"
+                <button type="button" class="row-act on" title="Remove the explicit include override"
                         hx-post="/admin/stations/{{$.item.id}}/library?action=clear&key={{urlencode .ID}}"
-                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">unpin</button>
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">clear</button>
                 <button type="button" class="row-act" title="Exclude this track"
                         hx-post="/admin/stations/{{$.item.id}}/library?action=exclude&key={{urlencode .ID}}"
                         hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">exclude</button>
@@ -135,9 +133,9 @@
                 <button type="button" class="row-act" title="Include this track"
                         hx-post="/admin/stations/{{$.item.id}}/library?action=include&key={{urlencode .ID}}"
                         hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">include</button>
-                <button type="button" class="row-act on" title="Remove the explicit exclusion"
+                <button type="button" class="row-act on" title="Remove the explicit exclusion override"
                         hx-post="/admin/stations/{{$.item.id}}/library?action=clear&key={{urlencode .ID}}"
-                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">allow</button>
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">clear</button>
               {{else}}
                 <button type="button" class="row-act" title="Include this track"
                         hx-post="/admin/stations/{{$.item.id}}/library?action=include&key={{urlencode .ID}}"

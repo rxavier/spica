@@ -61,7 +61,7 @@ type stationLineupSummary struct {
 }
 
 func (s stationLineupSummary) HasRules() bool {
-	return s.HasIncludes || s.ExcludeCount > 0
+	return s.IncludeCount > 0 || s.ExcludeCount > 0
 }
 
 type libOption struct {
@@ -103,8 +103,9 @@ type libRow struct {
 	Pop                               *float64
 	Direct                            string
 	Plays                             bool
+	Reason                            string
+	Overridden                        []string
 	Search                            string
-	FetchedAt                         int64
 	TagCells                          []libTagCell
 }
 
@@ -147,9 +148,6 @@ type libView struct {
 	TrackTotal  int
 	TagPercent  float64
 	TagsEnabled bool
-	HasSavedAt  bool
-	NewOnly     bool
-	NewCount    int
 	Stale       []string
 	FacetJSON   string
 
@@ -453,7 +451,7 @@ func sortOptions(options []libOption) {
 	})
 }
 
-func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params url.Values, sets lineupSets) *libView {
+func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineupSets, params url.Values) *libView {
 	q := truncate(strings.TrimSpace(params.Get("q")), 80)
 	selectedGenres := selectedList(params, "genre")
 	selectedArtists := selectedList(params, "artist")
@@ -478,17 +476,26 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 	if dir != "desc" {
 		dir = "asc"
 	}
-	savedAt := int64(intOrZero(item["saved_at"]))
-	hasSavedAt := savedAt > 0
-	newOnly := strings.TrimSpace(params.Get("new")) != "" && strings.TrimSpace(params.Get("new")) != "0"
-	if !hasSavedAt {
-		newOnly = false
-	}
 
 	labelsByTrack, _ := store.LabelsByTrack(conn)
 	tagsByTrack := currentTagMap()
+	tagData := make(map[string][]float32, len(tagsByTrack))
+	for id, vals := range tagsByTrack {
+		slice := make([]float32, len(vals))
+		copy(slice, vals[:])
+		tagData[id] = slice
+	}
 	pops, _ := popularity.Profiles(conn)
-	lineup := rules.NewLineup(sets.Include, sets.Exclude)
+	evalStation := config.Station{}
+	if st != nil {
+		evalStation = *st
+	}
+	evalStation.ID = stationID
+	evalStation.IncludeTracks = sets.Include
+	evalStation.ExcludeTracks = sets.Exclude
+	evaluator := rules.NewEvaluator(&evalStation, rules.Data{
+		Labels: labelsByTrack, Pops: pops, Tags: tagData,
+	})
 
 	rawRows, err := store.PlayableTracks(conn)
 	if err != nil {
@@ -570,19 +577,20 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		if t.Duration > 0 {
 			durationText = fmt.Sprintf("%d:%02d", t.Duration/60, t.Duration%60)
 		}
+		decision := evaluator.Decide(t)
 		rows = append(rows, &libRow{
 			ID: t.ID, Title: t.Title, Artist: artist, Album: album, AlbumID: t.AlbumID,
 			ArtistKey: artistKey, AlbumKey: albumKey, Year: t.Year, Duration: t.Duration,
 			DurationText: durationText,
 			Genres:       labels, GenreText: genreText, GenreForms: genreForms,
 			Tags: tagValues, HasTags: hasTags, Pop: pop,
-			Direct: lineup.Direct(t.ID), Plays: lineup.Plays(t.ID),
-			Search:    names.NameKey(artist + " " + album + " " + t.Title),
-			FetchedAt: t.FetchedAt,
+			Direct: decision.Direct, Plays: decision.Plays,
+			Reason: decision.Reason, Overridden: decision.Overridden,
+			Search: names.NameKey(artist + " " + album + " " + t.Title),
 		})
 	}
 
-	// Draft stats describe what the current line-up would play.
+	// Draft stats describe what the current rules and draft overrides would play.
 	statsArtists := map[string]bool{}
 	statsAlbums := map[string]bool{}
 	yearFrom, yearTo := 0, 0
@@ -691,9 +699,6 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		if q != "" && !strings.Contains(row.Search, qNeedle) {
 			return false
 		}
-		if newOnly && ignore != "new" && row.FetchedAt <= savedAt {
-			return false
-		}
 		if ignore != "artist" && len(wantedArtists) > 0 && !wantedArtists[row.ArtistKey] {
 			return false
 		}
@@ -749,14 +754,6 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		return true
 	}
 
-	newCount := 0
-	if hasSavedAt {
-		for _, row := range rows {
-			if row.FetchedAt > savedAt && rowMatches(row, "new") {
-				newCount++
-			}
-		}
-	}
 	filtered := make([]*libRow, 0, len(rows))
 	for _, row := range rows {
 		if rowMatches(row, "") {
@@ -1019,9 +1016,6 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		}
 		active = append(active, libFilterChip{Key: rng.Key, Label: strings.ToLower(rng.Label), Value: value})
 	}
-	if newOnly {
-		active = append(active, libFilterChip{Key: "new", Label: "new", Value: "since last save"})
-	}
 	if status != "all" {
 		active = append(active, libFilterChip{Key: "status", Label: "status", Value: status})
 	}
@@ -1050,12 +1044,11 @@ func buildLibrary(conn *sql.DB, stationID string, item map[string]any, params ur
 		Ranges: ranges, TagColumns: tagColumns, ActiveFilters: active,
 		DraftStats: draft, Tagged: taggedCount, TrackTotal: len(rows),
 		TagPercent: tagPercent, TagsEnabled: taggedCount > 0,
-		HasSavedAt: hasSavedAt, NewOnly: newOnly, NewCount: newCount,
 		Stale: stale, FacetJSON: string(facetsJSON), matchingIDs: matchingIDs,
 	}
 }
 
-func applyLibraryAction(conn *sql.DB, stationID string, item map[string]any, params url.Values, sets lineupSets) lineupSets {
+func applyLibraryAction(conn *sql.DB, stationID string, st *config.Station, params url.Values, sets lineupSets) lineupSets {
 	action := strings.ToLower(strings.TrimSpace(params.Get("action")))
 	key := strings.TrimSpace(params.Get("key"))
 	switch action {
@@ -1075,7 +1068,7 @@ func applyLibraryAction(conn *sql.DB, stationID string, item map[string]any, par
 	case "clear_all":
 		return lineupSets{}
 	case "include_all", "exclude_all":
-		view := buildLibrary(conn, stationID, itemWithLineup(item, sets), params, sets)
+		view := buildLibrary(conn, stationID, st, sets, params)
 		inc := append([]string{}, sets.Include...)
 		exc := append([]string{}, sets.Exclude...)
 		for _, id := range view.matchingIDs {
@@ -1127,10 +1120,12 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if action := strings.TrimSpace(params.Get("action")); action != "" {
-		sets = applyLibraryAction(conn, stationID, item, params, sets)
+		st := stationFromRequest(r, item, sets)
+		sets = applyLibraryAction(conn, stationID, st, params, sets)
 	}
+	st := stationFromRequest(r, item, sets)
 	itemWith := itemWithLineup(item, sets)
-	view := buildLibrary(conn, stationID, itemWith, params, sets)
+	view := buildLibrary(conn, stationID, st, sets, params)
 	ctx := map[string]any{
 		"item":    itemWith,
 		"library": view,
@@ -1161,9 +1156,14 @@ func handleAdminStationLibraryGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	view := buildLibrary(conn, stationID, itemWithLineup(item, sets), params, sets)
+	st, err := config.StationFromMap(item)
+	if err != nil {
+		st = &config.Station{ID: stationID}
+	}
+	view := buildLibrary(conn, stationID, st, sets, params)
+	itemWith := itemWithLineup(item, sets)
 	ctx := map[string]any{
-		"item":    itemWithLineup(item, sets),
+		"item":    itemWith,
 		"library": view,
 		"lineup":  lineupSummaryFor(sets),
 		"oob":     false,

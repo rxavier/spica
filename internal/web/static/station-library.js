@@ -1,6 +1,6 @@
-// The station line-up browser: dual-thumb range controls and filter ergonomics.
-// Membership is server-side; this file only keeps the sliders readable and stops
-// Enter from submitting the whole station form by accident.
+// The station library browser: dual-thumb range controls and filter ergonomics.
+// Rule evaluation is server-side; this file only keeps the sliders readable and
+// stops Enter from submitting the whole station form by accident.
 (function () {
   function format(value, kind, unit) {
     const number = Number(value);
@@ -176,13 +176,6 @@
         (node) => node.querySelector('input[name="' + key + '"]')
       );
       if (box) box.dispatchEvent(new Event("change", { bubbles: true }));
-      return;
-    }
-    if (key === "new") {
-      const box = form.querySelector('input[name="new"]');
-      if (!box) return;
-      box.checked = false;
-      box.dispatchEvent(new Event("change", { bubbles: true }));
       return;
     }
     if (key === "status") {

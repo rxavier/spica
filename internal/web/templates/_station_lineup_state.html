@@ -3,19 +3,18 @@
   <input type="hidden" name="include_tracks" value="{{.lineup.IncludeJSON}}">
   <input type="hidden" name="exclude_tracks" value="{{.lineup.ExcludeJSON}}">
   <div class="lineup-summary">
-    {{if .lineup.HasIncludes}}
-      <span class="chip on">{{.lineup.IncludeText}}</span>
+    {{if not .lineup.HasRules}}
+      <span class="chip on">no track overrides</span>
+      <span class="sub">The rules above define the station. Row actions pin individual tracks in or out.</span>
     {{else}}
-      <span class="chip on">whole library</span>
-      <span class="sub">No includes: every playable track is in. Including anything switches this station to an explicit line-up.</span>
-    {{end}}
-    {{if .lineup.ExcludeCount}}<span class="chip">{{.lineup.ExcludeText}}</span>{{end}}
-    {{if .lineup.HasRules}}
+      {{if .lineup.IncludeCount}}<span class="chip on">{{.lineup.IncludeText}}</span>{{end}}
+      {{if .lineup.ExcludeCount}}<span class="chip">{{.lineup.ExcludeText}}</span>{{end}}
+      <span class="sub">Track overrides ignore the rules and post-hoc filters.</span>
       <button type="button" class="danger lineup-clear"
               hx-post="/admin/stations/{{.item.id}}/library?action=clear_all&page=1"
               hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML"
-              hx-confirm="Clear the whole line-up? Every included and excluded track will be removed, and the station will play the whole library. This cannot be undone."
-              title="Remove every line-up rule and return to the whole library">Clear line-up</button>
+              hx-confirm="Clear every explicit track override? The station rules stay in place."
+              title="Remove every explicit track include and exclude">Clear overrides</button>
     {{end}}
   </div>
   {{if .library.Stale}}

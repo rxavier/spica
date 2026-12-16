@@ -7,16 +7,7 @@
            hx-include="closest form"
            hx-target="#station-library" hx-swap="innerHTML"
            hx-trigger="input changed delay:300ms, search">
-    <label class="new-filter{{if not .library.HasSavedAt}} off{{end}}"
-           title="{{if .library.HasSavedAt}}{{.library.NewCount}} new track(s); show only tracks not available at the last save{{else}}Save the station once to set a baseline{{end}}">
-      <input type="checkbox" name="new" value="1"
-             {{if .library.NewOnly}}checked{{end}}{{if not .library.HasSavedAt}} disabled{{end}}
-             hx-post="/admin/stations/{{.item.id}}/library?page=1"
-             hx-include="closest form" hx-target="#station-library"
-             hx-swap="innerHTML" hx-trigger="change">
-      <span>new since last save</span>
-    </label>
-    <span class="sub">Filters shape the table only; they never become station rules.</span>
+    <span class="sub">Filters shape this table only; they never become station rules.</span>
   </div>
 
   <div class="lib-dropdowns">
