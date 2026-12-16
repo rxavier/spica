@@ -7,8 +7,8 @@ not final code — adapt them to the existing class/DOM contract in §8.
 
 Companion artifacts: the reference photo used for sampling is cached at
 `/tmp/opencode/spica-st600.jpg` (ephemeral; re-download from §1 if gone). Palette hexes
-below were sampled from that photo and from `spica/static/logo-300.png` /
-`spica/static/spica.svg`, not invented.
+below were sampled from that photo and from `internal/web/static/logo-300.png` /
+`internal/web/static/spica.svg`, not invented.
 
 ---
 
@@ -56,7 +56,7 @@ signal red. Match its rendering language, not a photograph.
 | Cultural context (ES) | https://www.elsuplemento.com/mega/sumario/nostalgia/spica | leather case, handle, how it was carried/used |
 | The Argentine podium (ES) | https://vintaradio.com/la-noblex-7-mares-una-transoceanica-first-class | Spica vs Carina vs 7 Mares; stitched leather, metal fronts |
 | Variant history | https://antiqueradios.com/forums/viewtopic.php?t=63641 | ST-600/ST-608, dial star/arrow variants, Super 7 grille |
-| In-repo anchor | `spica/static/spica.svg`, `spica/static/logo-300.png` | brass gradient stops (`#f3dda8 → #c8a462 → #6b4b1f`), red stops (`#c2402f → #a3221c → #7a1611`), grain |
+| In-repo anchor | `internal/web/static/spica.svg`, `internal/web/static/logo-300.png` | brass gradient stops (`#f3dda8 → #c8a462 → #6b4b1f`), red stops (`#c2402f → #a3221c → #7a1611`), grain |
 
 Do not commit downloaded photos to the repo (member-uploaded, rights unclear); cite URLs.
 
@@ -66,7 +66,7 @@ Do not commit downloaded photos to the repo (member-uploaded, rights unclear); c
 
 Evidence, so the implementer knows what is being replaced and why:
 
-1. **Hard cuts everywhere.** `spica/templates/_station_body.html` swaps
+1. **Hard cuts everywhere.** `internal/web/templates/_station_body.html` swaps
    `hx-swap="outerHTML"` / `innerHTML` with no `transition:true`. The vendored
    `htmx.min.js` is **2.0.4 and already contains View Transitions support**
    (`startViewTransition` present in the bundle) — unused. Cover pops, play button is
@@ -75,7 +75,7 @@ Evidence, so the implementer knows what is being replaced and why:
    full reload, scroll reset, background flash. htmx exists only on the listener page.
 3. **Motion vocabulary = one blinking pill + six 4px bars.** Every other state change
    teleports. Modern feel comes from state *transitions*, not from a framework.
-4. **CSS is archaeology.** `spica/static/style.css`:
+4. **CSS is archaeology.** `internal/web/static/style.css`:
    - `--cream` used at line 251 (`.format select`) but **never defined** → color silently
      falls back; the fmt select renders wrong today.
    - lines 42–51: dead aliases (`--surface`, `--cream-on-dark`, …) from an older theme.
@@ -235,8 +235,8 @@ Self-host snippet (no CDN at runtime; same philosophy as vendored htmx):
 curl -sA "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36" \
   "https://fonts.googleapis.com/css2?family=Oswald:wght@400..600&display=swap"
 # → copy the latin woff2 URL from the response, then:
-curl -o spica/static/oswald-latin.woff2 "<that url>"
-curl -o spica/static/OFL.txt https://raw.githubusercontent.com/google/fonts/main/ofl/oswald/OFL.txt
+curl -o internal/web/static/oswald-latin.woff2 "<that url>"
+curl -o internal/web/static/OFL.txt https://raw.githubusercontent.com/google/fonts/main/ofl/oswald/OFL.txt
 ```
 
 ```css
@@ -519,7 +519,7 @@ block translated to the checked index; set `--pos` from JS on change, transition
   inside them change. `#live [data-track]` hidden marker must survive (`_live.html`).
 - **Templates**: `base.html`, `_station_body.html`, `_now.html`, `_history*.html`
   restructure freely; admin templates keep structure, restyle via tokens/components.
-  Tests assert no markup (verified: no class/markup assertions in `tests/`), but route
+  Tests assert no markup (verified: no class/markup assertions in the Go tests), but route
   tests render templates — keep contexts identical.
 - **Meta**: update `theme-color` to `--wall`; favicon/logo assets unchanged.
 - **`hx-preserve` on `<audio id="stream">`** (base.html): any body-level swap — history
@@ -529,7 +529,7 @@ block translated to the checked index; set `--pos` from JS on change, transition
 - **style.css**: full rewrite, single layer. Delete alias block, patch layer, dupes.
   Admin component classes (`.paper/.panel/.studio/.ledger/.chip/.ms/…`) keep their
   names so admin templates need no edits beyond optional heading markup.
-- **No CDN, no build step, no SPA.** Fonts and htmx vendored in `spica/static/`.
+- **No CDN, no build step, no SPA.** Fonts and htmx vendored in `internal/web/static/`.
 
 ## 9. Acceptance checklist
 

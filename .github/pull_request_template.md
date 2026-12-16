@@ -8,5 +8,5 @@
 
 ## Checked
 
-- [ ] Ran it (`uv run python -m spica.app`) or the container
+- [ ] Ran it (`go run ./cmd/spica`) or the container
 - [ ] Docs updated if behaviour moved
