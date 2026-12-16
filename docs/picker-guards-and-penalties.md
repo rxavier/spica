@@ -8,6 +8,27 @@ all of them interact with the raw ranker output and the sampling step.
 The implementation lives in `internal/rules`, `internal/picker` (`rank.go`,
 `memory.go`, `penalties.go`, `shape.go`, `rankmath.go`) and `internal/config`.
 
+## Station settings and defaults
+
+A station is defined in `config/stations.json` and edited in the console. Its identity
+and stream switches are covered in [Streams and station identity](streams.md); this
+document covers the rules that choose tracks.
+
+| field | default | what it does |
+|---|---|---|
+| `include_genres` / `exclude_genres` | empty | genre allow and deny lists; an empty include allows the whole library |
+| `include_artists` / `exclude_artists` | empty | always-welcome and never-play artist lists |
+| `year_from` / `year_to` | unset | inclusive release-year bounds; unknown year passes |
+| `min_duration` / `max_duration` | unset | bounds in seconds; 0 or empty means no bound |
+| `pick_mode` | `topk` | `topk` samples from the best k, `argmax` takes the single best |
+| `pick_k` | `16` | size of the `topk` sample, clamped to 1–500 |
+| `pick_temperature` | `0.5` | softmax temperature of the `topk` draw, clamped to 0.05–5 |
+| `always_pick` | `true` | keep programming even when nobody is listening |
+| `penalize_genre` / `penalize_year` / `penalize_artist` | off / on / on | soft recency-weighted repeat penalties |
+| `min_popularity` / `max_popularity` | unset | relative percentile band inside each artist, 0–100 |
+| `exclude_instrumental` | `false` | hard filter on tagger instrumentalness ≥ 0.8 |
+| `penalize_transition` | `false` | soft penalty on abrupt tag and BPM jumps from the track on air |
+
 ## Order of operations
 
 For one pick on a station:
@@ -55,6 +76,9 @@ not fixed constants:
 `name_key(album_artist or artist)`: NFKD, combining marks stripped, curly quotes
 and typographic dashes normalised, case-folded, whitespace collapsed. The year
 key is `mbz_year` when non-zero, otherwise the album `year`; `0` means unknown.
+These windows are derived, not station settings: the station's eligible pool is the
+input, so a large station gets a longer track and artist window and a narrow year range
+gets a narrower escape.
 
 ## Station rules (hard eligibility)
 
@@ -83,6 +107,17 @@ that station:
   station, the band is ignored rather than silencing it.
 - If the station rules match **no** tracks at all, the picker logs a warning and
   falls back to the whole playable library.
+
+### Popularity band
+
+Off by default. `min_popularity` and `max_popularity` are percentiles inside the
+artist's own ListenBrainz figures: 0 is their least played track, 100 their most. The
+band is a station rule, so the fallback rotation obeys it too.
+
+An artist is ignored by the band when fewer than five of their tracks have a figure,
+their ceiling is under 100 plays, or half their tracks are at zero. A band that would
+leave the station with nothing is ignored as well. A track with no figure at all (no
+recording MBID, or no ListenBrainz match) is unknown and passes.
 
 ## Live guards (hard exclusions)
 
@@ -122,10 +157,10 @@ last rung leaves nothing, the surviving set falls back to the station rows.
 ### Instrumental filter (`exclude_instrumental`)
 
 When enabled and tag rows exist for the installed tagger, candidates with
-`instrumentalness >= 0.8` are removed before the model is scored. If every
-candidate would be removed, the filter is skipped for that pick (the original
-rows are kept) rather than starving the station. Missing tags do not remove a
-track.
+`instrumentalness >= 0.8` are removed before the model is scored, and from the
+station's fallback rotation pool. If every candidate would be removed, the picker
+filter is skipped for that pick (the original rows are kept) rather than starving the
+station. Missing tags do not remove a track.
 
 ### Year escape
 
@@ -172,6 +207,8 @@ a context of up to 4 embeddings (`pickNext` constant `CONTEXT = 4`):
 
 ## Soft penalties
 
+`pick_temperature` samples lower-ranked tracks from the same neighbourhood, while a
+repeat penalty nudges the score away from whatever has been over-represented recently.
 Soft penalties are subtracted from the raw logits (`scores[i] = raw[i] -
 penalty[i]`) before top-k/argmax selection. They never remove candidates; they
 only change their relative rank. All are capped at **8.0 logits**.
@@ -295,7 +332,7 @@ The picked track records:
 - `score`/`post`: post-penalty score used for selection
 - `ceiling`: highest raw logit before penalties across analysed candidates
 - `penalty_detail`: each active axis's cost on the chosen track (rounded to 3
-  decimals), including `track`, `transition`, `transition`, and
+  decimals), including `track`, `genre`, `year`, `artist`, `transition` and
   `fragment chain` when active
 - `year_escape`: whether the year escape fired on this pick
 - `candidates`: count of surviving rows after rules/guards/filters/escape
@@ -309,3 +346,21 @@ The picked track records:
 `spica simulate` replays the whole path with an in-memory history for `--steps`
 picks (including `--mode argmax`, `--k`, `--temperature`, penalty toggles,
 `--year-escape`, `--no-chain`, and the simulation-only `--min-p` sampler).
+
+Before trusting a station, simulate it against the analysed store:
+
+```sh
+spica simulate --station example --steps 200
+spica simulate --station example --steps 200 --mode argmax
+spica simulate --station example --steps 200 --k 8 --temperature 0.5
+spica simulate --station example --steps 200 --penalize-artist
+spica simulate --station example --steps 200 --penalize-genre --penalize-year
+spica simulate --station example --steps 200 --year-escape
+```
+
+The simulation replays the exact pick path with a history it appends to, and reports
+artist and track gaps, label entropy against the station's own, and the embedding
+cosine to the first pick over time. The hard year-escape guard runs on live picks;
+`--year-escape` turns it on for the simulator too. It is the test for "does the station
+circle back to the same sound?" — the artist guard prevents the same artist, not the
+same style.

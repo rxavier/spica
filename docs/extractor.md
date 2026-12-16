@@ -73,6 +73,29 @@ After the patch, the remaining cost of that 103 s track is:
 | replay gain | 0.16 s |
 | tuning pass | 0.07 s |
 
+## Throughput and backfill
+
+A four-minute track takes about five or six seconds of one core, extraction included.
+100,000 tracks is roughly 160 core-hours, so run the worker with a few processes and
+expect the first backfill to take days. Tracks that share audio are extracted once,
+keyed by md5; a new embedding model re-embeds from stored features without decoding
+anything.
+
+## Platforms and fallback
+
+The bundled build is x86_64 only. On other architectures the build stage is skipped;
+AcousticBrainz never published an arm64 extractor, so analysis stays off there and the
+station picks randomly with the guards. A source checkout without the worker image can
+still fetch the published x86_64/i686 binary at runtime.
+
+## Rebuilding from saved features
+
+If a feature-contract change needs a rebuild from the saved raw extractor JSON, run:
+
+```sh
+spica-worker reflatten [--limit N] [--reset-dims]
+```
+
 ## Output parity
 
 The descriptor maths is unchanged, but the rebuild uses a different compiler and

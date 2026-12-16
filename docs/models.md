@@ -7,6 +7,48 @@ pins live in [`internal/models/model-pins.json`](../internal/models/model-pins.j
 and the analyzer/ranker boundary and licence split are described in
 [`deploy/extractor/NOTICE`](../deploy/extractor/NOTICE).
 
+## Analysis pipeline
+
+The worker analyses each track once and stores what the picker needs:
+
+1. **Audio from Subsonic.** The worker fetches `/rest/stream?id=…`, writes one
+   temporary file and deletes it. It never reads the music directory directly.
+2. **Low-level features.** `streaming_extractor_music` v2.1_beta2 (self-reports
+   `music 1.0`), the Essentia commit AcousticBrainz used. The worker image builds it
+   from pinned sources with a decode-once patch; the published static binary is the
+   fallback for source checkouts on x86_64/i686, while arm64 has no archive and
+   leaves analysis off. It reports 443 numeric scalar leaves, including all 377
+   columns the ranker selects, plus the 133 vector means the ranker reads (`mfcc`,
+   `gfcc`, `barkbands`, `erbbands`, `melbands`), replay gain and the audio md5. See
+   [The bundled Essentia extractor](extractor.md) for the build, parity and speed.
+3. **Spotify-style tags.** The small tagger predicts nine attributes from the same
+   low-level features: valence, energy, danceability, instrumentalness,
+   acousticness, speechiness, liveness, tempo and loudness. `liveness` and `tempo`
+   are weak and unused; the rest drive the station's instrumental filter and
+   transition smoothness.
+4. **The embedding.** The ranker's track encoder turns `377 + 133 + year` into one
+   256-d vector, stored beside the features. The 71 AcousticBrainz high-level
+   classifier probabilities are not used.
+
+The year is the other model input and has its own **MusicBrainz years** job: one
+release-group lookup per album (a name search when the tags carry no MusicBrainz id),
+with the album year as the fallback. Analysis holds back only the tracks whose year is
+still pending, so a track is not embedded from the album year and then rebuilt; the
+rest of the library is analysed normally. When a year changes afterwards, a re-embed
+runs from the stored low-level vector — no second audio pass.
+
+The ranker and tagger weights are fetched from Hugging Face into `state/models/`; the
+extractor is built into the worker image (or fetched as the fallback described above).
+A slice of 200 tracks is one analysis job and the rest is requeued, so the cheap jobs
+interleave with a backfill. Cost, throughput and the extractor commands are in
+[The bundled Essentia extractor](extractor.md).
+
+**Coverage.** A track with features but no embedding is not scored; a track with no
+features is not scored. If fewer than half of a station's candidate tracks have an
+embedding, the station draws uniformly from its guarded candidates. The library page
+shows both percentages and has the **Analyze** button; `POST /jobs` with
+`{"kind": "analysis"}` does the same (see [HTTP API](api.md)).
+
 ## Models
 
 | model | Hugging Face | licence | pinned revision | role |
