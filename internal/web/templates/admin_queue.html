@@ -1,0 +1,96 @@
+{{define "title"}}Queue{{end}}
+{{define "main_class"}}studio{{end}}
+{{define "body"}}
+<h1>Queue</h1>
+
+{{if gt (len .views) 1}}
+<nav class="presets" aria-label="stations">
+  {{range .views}}
+    <a class="key{{if and $.view (eq .station.id $.view.station.id)}} is-on{{end}}"
+       href="?station={{.station.id}}"><span class="label">{{.station.name}}</span></a>
+  {{end}}
+</nav>
+{{end}}
+
+{{if not .view}}
+  <p class="sub">No stations yet.</p>
+{{else}}
+{{$view := .view}}
+<h2>{{.view.station.name}} <span class="sub">· {{.view.station.id}}</span></h2>
+
+<div class="grid2">
+  <div class="notice">
+    <div class="muted">On air</div>
+    {{if or .view.now.artist .view.now.song .view.now.title}}
+      <div class="track">{{.view.now.artist}}{{if and .view.now.artist (or .view.now.song .view.now.title)}} — {{end}}{{or .view.now.song .view.now.title}}{{if .view.now.year}} ({{.view.now.year}}){{end}}</div>
+      {{if .view.now.album}}<div class="sub">{{.view.now.album}}</div>{{end}}
+    {{else}}
+      <div class="track empty">Off air</div>
+      <div class="sub">The station's clock is running, but nothing has been stamped yet.</div>
+    {{end}}
+    <div class="sub">{{.view.listeners}} listener{{if ne .view.listeners 1}}s{{end}} · {{.view.present_reason}}</div>
+  </div>
+
+  <div class="notice">
+    <div class="muted">What's next</div>
+    {{if or .view.next.artist .view.next.title}}
+      <div class="track">{{.view.next.artist}}{{if and .view.next.artist .view.next.title}} — {{end}}{{.view.next.title}}{{if .view.next.year}} ({{.view.next.year}}){{end}}</div>
+      {{if .view.next.album}}<div class="sub">{{.view.next.album}}</div>{{end}}
+    {{else}}
+      <div class="track empty">Nothing queued</div>
+    {{end}}
+  </div>
+</div>
+
+<div class="picklog">
+  {{range $view.picks}}
+    {{$pid := .id}}
+    <details>
+      <summary>
+        <time class="mono" data-t="{{.t}}" data-t-format="datetime">{{.at}}</time>
+        <span class="who">{{.artist}}{{if and .artist .title}} — {{end}}{{.title}}{{if .year}} ({{.year}}){{end}}</span>
+        <span class="said">{{.why}}</span>
+      </summary>
+      <div class="body">
+        {{if or (eqAny .strategy "topk" "argmax") .penalties}}
+          <div class="sub">
+            {{if eqAny .strategy "topk" "argmax"}}selection: {{.strategy}}{{end}}
+            {{if and (eqAny .strategy "topk" "argmax") .penalties}} · {{end}}
+            {{if .penalties}}penalties evaluated: {{join ", " .penalties}}{{end}}
+          </div>
+        {{end}}
+        {{if .year_escape}}<div class="sub">year escape: fired</div>{{end}}
+        {{if .artist_rank}}{{if gt .artist_rank 1}}<div class="sub">artist seat: rank {{.artist_rank}} of the artist's available songs</div>{{end}}{{end}}
+        {{if ne .score nil}}
+          <div class="sub mono">
+            raw {{printf3 .score}}
+            {{if ne .post nil}}→ post {{printf3 .post}}{{end}}
+            · best raw {{printf3 (or .ceiling 0.0)}}
+          </div>
+        {{end}}
+        {{if .penalty_detail}}
+          {{$pd := .penalty_detail}}
+          <div class="sub">costs: {{$first := true}}{{range $name, $value := $pd}}{{if not $first}} · {{end}}{{$name}} {{printf3 $value}}{{$first = false}}{{end}}</div>
+        {{end}}
+        {{if .top}}
+          <div class="top-scores">
+            <ol>
+              {{range .top}}
+                <li{{if eq .id $pid}} class="picked"{{end}}>
+                  <span class="score" title="post-penalty">{{printf3 .score}}</span>
+                  <span class="raw">{{$raw := get . "raw"}}{{if ne $raw nil}}raw {{printf3 $raw}}{{end}}</span>
+                  <span class="candidate">{{.artist}}{{if and .artist .title}} — {{end}}{{.title}}{{if get . "year"}} ({{get . "year"}}){{end}}</span>
+                </li>
+              {{end}}
+            </ol>
+          </div>
+        {{end}}
+      </div>
+    </details>
+  {{else}}
+    <p class="sub">No picks yet on this station.</p>
+  {{end}}
+</div>
+{{end}}
+{{end}}
+{{define "admin_queue.html"}}{{template "base.html" .}}{{end}}

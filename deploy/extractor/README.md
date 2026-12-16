@@ -23,7 +23,7 @@ To update the extractor, change the Essentia commit/hash in `build.sh`, refresh
 `decode-once.patch` against that commit, rebuild the worker image, and compare it
 with the published binary before adopting it:
 
-    uv run python -m tools.compare_extractor \
+    spica-worker compare-extractor \
         /opt/spica-extractor/streaming_extractor_music \
         /tmp/published/streaming_extractor_music \
         track.flac

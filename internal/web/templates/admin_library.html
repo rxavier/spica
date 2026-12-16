@@ -1,0 +1,145 @@
+{{define "title"}}Library{{end}}
+{{define "main_class"}}studio{{end}}
+{{define "body"}}
+<h1>Library</h1>
+<p class="sub">What the picker can use right now, and the one job behind each number. Every job is resumable and only fills gaps.</p>
+
+<h2>How the picker works</h2>
+<div class="notice">
+  <p class="sub">Each station scores every eligible track with the Spica ranker and either
+  samples from the top rank scores or takes the max rank score. When less than
+  {{.coverage_floor}}% of a station's candidates have an embedding, it draws uniformly
+  instead.</p>
+</div>
+
+<h2>What the picker knows</h2>
+<div class="tablewrap">
+  <table class="data signals">
+    <thead>
+      <tr><th>signal</th><th>coverage</th><th>what it changes</th><th>job</th><th class="act">run</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td class="strong">Genres</td>
+        <td>
+          <div class="strong">{{.coverage.genres.percent}}%</div>
+          <div class="bar"><span style="width: {{.coverage.genres.percent}}%"></span></div>
+          <div class="sub">{{.coverage.genres.known}} of {{.coverage.genres.total}} tracks</div>
+        </td>
+        <td class="sub">Which tracks a station may play, and the vocabulary its rules are written in.</td>
+        <td class="sub">MusicBrainz per artist, then per release group; the rest is inferred from the artist's own labels.</td>
+        <td class="act">
+          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+            <input type="hidden" name="kind" value="musicbrainz">
+            <button class="job-action" type="submit">Fetch MB</button>
+          </form>
+        </td>
+      </tr>
+      <tr id="years">
+        <td class="strong">Years</td>
+        <td>
+          <div class="strong">{{.coverage.years.percent}}%</div>
+          <div class="bar"><span style="width: {{.coverage.years.percent}}%"></span></div>
+          <div class="sub">{{.coverage.years.known}} of {{.coverage.years.total}} tracks have a first release{{if .coverage.years.fallback}} · {{.coverage.years.fallback}} use the album year{{end}}{{if .coverage.years.unknown}} · {{.coverage.years.unknown}} unknown{{end}}</div>
+        </td>
+        <td class="sub">
+          The ranker's year input. A MusicBrainz first release is what the model was
+          trained on; the album year is the fallback.
+          Analysis holds back only the tracks whose year is still pending.
+        </td>
+        <td class="sub">The release group's first-release year, one lookup per album; a recording lookup or a name search when the tags carry no MusicBrainz id.</td>
+        <td class="act">
+          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+            <input type="hidden" name="kind" value="years">
+            <button class="job-action" type="submit">Fetch years</button>
+          </form>
+        </td>
+      </tr>
+      <tr>
+        <td class="strong">Popularity</td>
+        <td>
+          <div class="strong">{{.coverage.popularity.percent}}%</div>
+          <div class="bar"><span style="width: {{.coverage.popularity.percent}}%"></span></div>
+          <div class="sub">{{.coverage.popularity.known}} of {{.coverage.popularity.total}} tracks</div>
+        </td>
+        <td class="sub">A station's min/max popularity band, as a percentile within the artist. Artists with too few figures, a low ceiling or mostly zeros are ignored.</td>
+        <td class="sub">ListenBrainz listen counts per recording. Tracks without a MusicBrainz id stay unknown.</td>
+        <td class="act">
+          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+            <input type="hidden" name="kind" value="popularity">
+            <button class="job-action" type="submit">Fetch</button>
+          </form>
+        </td>
+      </tr>
+      {{if .coverage.analysis}}
+      <tr>
+        <td class="strong">Audio analysis</td>
+        <td>
+          <div class="strong">{{.coverage.analysis.features.percent}}%</div>
+          <div class="bar"><span style="width: {{.coverage.analysis.features.percent}}%"></span></div>
+          <div class="sub">{{.coverage.analysis.features.known}} of {{.coverage.analysis.features.total}} tracks have features{{if .coverage.analysis.embeddings}} · {{.coverage.analysis.embeddings.percent}}% embedded{{end}}</div>
+        </td>
+        <td class="sub">AcousticBrainz features and the 256-d embedding the ranker scores.</td>
+        <td class="sub">Essentia DSP features and embeddings on the worker.</td>
+        <td class="act">
+          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+            <input type="hidden" name="kind" value="analysis">
+            <button class="job-action" type="submit">Analyze</button>
+          </form>
+        </td>
+      </tr>
+      {{else if .analysis_enabled}}
+      <tr>
+        <td class="strong">Audio analysis</td>
+        <td class="sub">not analysed yet</td>
+        <td class="sub">The ranker needs features before it can score a track.</td>
+        <td class="sub">Essentia DSP features and embeddings on the worker.</td>
+        <td class="act">
+          <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+            <input type="hidden" name="kind" value="analysis">
+            <button class="job-action" type="submit">Analyze</button>
+          </form>
+        </td>
+      </tr>
+      {{else}}
+      <tr>
+        <td class="strong">Audio analysis</td>
+        <td class="sub">off</td>
+        <td class="sub">Without it the stations draw randomly, with the repeat guards.</td>
+        <td class="sub">Set <code>SPICA_ANALYSIS=1</code> and run the worker on the <code>-worker</code> image.</td>
+        <td class="act"></td>
+      </tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+
+<h2>Library index</h2>
+<div class="track">{{.index_tracks}} tracks</div>
+<div class="sub">
+  {{if .library_error}}{{.library_error}}{{else if .library_scan}}last scan {{.library_scan}} · {{end}}
+  checked every {{.check_minutes}} min
+</div>
+<div class="merge-bar">
+  <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
+    <input type="hidden" name="kind" value="refresh">
+    <button class="primary" type="submit">Recheck the library now</button>
+  </form>
+  <span class="sub">Re-reads your library from Navidrome. The station keeps playing.</span>
+</div>
+
+<h2>Maintenance</h2>
+<div class="merge-bar">
+  <form class="inline" hx-post="/admin/reload" hx-target="#action-result" hx-swap="innerHTML">
+    <button class="link" type="submit">Regenerate spica.liq and restart the mixer</button>
+  </form>
+  <span class="sub">Regenerates the Liquidsoap script and restarts the audio engine; stations return in a few seconds.</span>
+</div>
+<div id="action-result"></div>
+
+<h2>Recent jobs</h2>
+<div id="jobs" hx-get="/admin/jobs" hx-trigger="every 5s [document.visibilityState === 'visible']" hx-swap="innerHTML">
+  {{template "_jobs.html" .}}
+</div>
+{{end}}
+{{define "admin_library.html"}}{{template "base.html" .}}{{end}}

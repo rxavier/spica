@@ -1,0 +1,375 @@
+// Package app wires the picker process: models, background pick loop, synthetic
+// clock and the HTTP surface.
+package app
+
+import (
+	"context"
+	"errors"
+	"log"
+	"math/rand"
+	"net/http"
+	"os"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rxavier/spica/internal/air"
+	"github.com/rxavier/spica/internal/bootstrap"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/models"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/plays"
+	"github.com/rxavier/spica/internal/pool"
+	"github.com/rxavier/spica/internal/presence"
+	"github.com/rxavier/spica/internal/queue"
+	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/synthetic"
+	"github.com/rxavier/spica/internal/web"
+)
+
+// rankerAdapter exposes models.Ranker through the picker's Scorer interface.
+type rankerAdapter struct {
+	r *models.Ranker
+}
+
+func (a *rankerAdapter) Score(context [][]float32, candidates [][]float32, chunk int) ([]float32, error) {
+	ctxMatrix, err := models.MatrixFromRows(context)
+	if err != nil {
+		return nil, err
+	}
+	candMatrix, err := models.MatrixFromRows(candidates)
+	if err != nil {
+		return nil, err
+	}
+	return a.r.ScoreChunk(ctxMatrix, candMatrix, chunk)
+}
+
+// Wire installs the model/play lookup hooks shared across packages.
+func Wire() {
+	picker.LoadRanker = func(directory string) (picker.Scorer, error) {
+		ranker, err := models.LoadRanker(directory)
+		if err != nil {
+			return nil, err
+		}
+		return &rankerAdapter{r: ranker}, nil
+	}
+	picker.RankerModelID = models.RankerModelID
+	picker.TaggerModelID = models.TaggerModelID
+	plays.SetLookupFunc(func(artist, title string) (plays.TrackInfo, bool) {
+		row, err := state.FindTrack(artist, title)
+		if err != nil || row == nil {
+			return plays.TrackInfo{}, false
+		}
+		return plays.TrackInfo{ID: row.ID, Title: row.Title, Artist: row.Artist}, true
+	})
+}
+
+var (
+	quietMu    sync.Mutex
+	quietSince = map[string]time.Time{}
+	indexMu    sync.Mutex
+	indexStamp int64
+	loopRNG    = rand.New(rand.NewSource(time.Now().UnixNano()))
+)
+
+func closeIfSilent(st *config.Station, states map[string]icecast.MountState) map[string]bool {
+	stopped := map[string]bool{}
+	now := time.Now()
+	for _, codec := range st.StreamSet {
+		mount := st.MountFor(codec)
+		key := st.ID + "/" + codec
+		stateMount, ok := states[mount]
+		if !ok || stateMount.Listeners > 0 {
+			quietMu.Lock()
+			delete(quietSince, key)
+			quietMu.Unlock()
+			continue
+		}
+		quietMu.Lock()
+		since, seen := quietSince[key]
+		if !seen {
+			since = now
+			quietSince[key] = now
+		}
+		quietMu.Unlock()
+		if now.Sub(since) >= time.Duration(config.IdleStopS)*time.Second {
+			if mixer.Stop(st, codec) {
+				log.Printf("[%s] closed %s after %ds without listeners", st.ID, codec, config.IdleStopS)
+				stopped[mount] = true
+			}
+			quietMu.Lock()
+			delete(quietSince, key)
+			quietMu.Unlock()
+		}
+	}
+	return stopped
+}
+
+func loop(ctx context.Context) {
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("loop error: %v", r)
+				}
+			}()
+			runLoopIteration()
+		}()
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(time.Duration(config.PollS) * time.Second):
+		}
+	}
+}
+
+func runLoopIteration() {
+	info, statErr := os.Stat(state.DBPath())
+	if statErr == nil && info.Size() >= 0 {
+		stamp := info.ModTime().UnixNano()
+		indexMu.Lock()
+		if stamp != 0 && stamp != indexStamp {
+			if indexStamp != 0 {
+				state.ForgetTracks()
+				log.Printf("index changed on disk — reloaded the track lookup")
+			}
+			indexStamp = stamp
+		}
+		indexMu.Unlock()
+	}
+	stations, err := state.Stations()
+	if err != nil {
+		log.Printf("loop error: %v", err)
+		return
+	}
+	lib, err := state.Library()
+	if err != nil {
+		log.Printf("loop error: %v", err)
+		return
+	}
+	for _, st := range stations {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[%s] loop station error: %v", st.ID, r)
+				}
+			}()
+			runStationIteration(st, lib)
+		}()
+	}
+}
+
+func runStationIteration(st *config.Station, lib *picker.Library) {
+	states := icecast.ListenStates()
+	snapshotCurrent := icecast.SnapshotIsCurrent()
+	fresh := mixer.NowLines(st)
+	if _, err := os.Stat(st.NowFile()); err == nil {
+		if len(queue.Recent(st, 1)) == 0 {
+			current := mixer.NowTail(st)
+			if current != "" {
+				plays.Record(st, current)
+				filtered := fresh[:0]
+				for _, line := range fresh {
+					if line != current {
+						filtered = append(filtered, line)
+					}
+				}
+				fresh = filtered
+			}
+		}
+		for _, line := range fresh {
+			plays.Record(st, line)
+		}
+	} else {
+		observing := ""
+		if _, ms, ok := icecast.LiveMount(states, st); ok {
+			observing = ms.Title
+		}
+		plays.Observe(st, observing)
+	}
+	stopped := closeIfSilent(st, states)
+	if !synthetic.IsSynthetic(st) {
+		remaining := false
+		for _, m := range st.Mounts() {
+			if !stopped[m] {
+				if _, ok := states[m]; ok {
+					remaining = true
+				}
+			}
+		}
+		offAir := len(stopped) > 0 && !remaining
+		_, _, live := icecast.LiveMount(states, st)
+		if !offAir && snapshotCurrent && !live && !synthetic.RecentlyLive(st, 5.0) {
+			offAir = true
+		}
+		if offAir {
+			synthetic.Enter(st)
+		}
+	}
+	if synthetic.IsSynthetic(st) {
+		air.LastUpdate(st.ID, map[string]any{"listeners": 0, "why": "off air — synthetic clock"})
+		return
+	}
+	if queue.Queued(st) != "" {
+		return
+	}
+	n := icecast.TotalListeners(states, st)
+	if !st.AlwaysPickVal {
+		if _, _, live := icecast.LiveMount(states, st); !live {
+			air.LastUpdate(st.ID, map[string]any{"why": "off air — no mount"})
+			return
+		}
+		report := presence.Report(st.ID, n)
+		if !report.Listening {
+			air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": report.Reason})
+			return
+		}
+	}
+	waiting := mixer.PendingURIs(st)
+	queuedIDs := []string{}
+	if waiting == nil {
+		last := air.LastGet(st.ID)
+		pushed, _ := last["pushed"].(float64)
+		if pushed != 0 && float64(time.Now().UnixNano())/1e9-pushed < float64(config.PickCooldown) {
+			return
+		}
+	} else {
+		if len(waiting) >= config.KeepAhead {
+			return
+		}
+		for _, uri := range waiting {
+			if id := subsonic.SongID(uri); id != "" {
+				queuedIDs = append(queuedIDs, id)
+			}
+		}
+	}
+	p, err := picker.PickNext(lib, st, loopRNG, nil, queuedIDs, nil, true, func(s string) { log.Print(s) })
+	if err != nil || p == nil {
+		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — playlist continues"})
+		return
+	}
+	aired := air.AirPick(st, air.Pick{Track: p.Track, Reason: p.Reason, Detail: p.Detail()}, false, func(s string) { log.Print(s) })
+	if !aired.OK {
+		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": aired.Why})
+		log.Printf("[%s] dropped a pick: %s is already waiting", st.ID, queue.Queued(st))
+		return
+	}
+	reason := p.Reason
+	if len(reason) > 60 {
+		reason = reason[:60]
+	}
+	log.Printf("[%s] queued %s — %s (%s)", st.ID, p.Track.Title, p.Track.Artist, reason)
+}
+
+func syntheticLoop(ctx context.Context) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("synthetic clock error: %v", r)
+					}
+				}()
+				synthetic.TickAll()
+			}()
+		}
+	}
+}
+
+func syncModels() {
+	if path, err := models.FetchRanker(config.RankerDir, func(s string) { log.Print(s) }); err != nil {
+		log.Printf("model sync failed for ranker: %v", err)
+		_ = path
+	}
+	if path, err := models.FetchTagger(config.TaggerDir, func(s string) { log.Print(s) }); err != nil {
+		log.Printf("model sync failed for tagger: %v", err)
+		_ = path
+	}
+}
+
+func warnStaleScript() {
+	path := os.Getenv("SPICA_LIQ")
+	if path == "" {
+		path = config.ConfigDir + "/spica.liq"
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	if strings.Contains(string(data), `output.dummy(id="clock_`) {
+		log.Printf("spica.liq still contains its old clock_ output.dummy; regenerate it (save a station or POST /liq) and restart the mixer — the old script will run a second clock beside the synthetic one")
+	}
+}
+
+// Run starts the picker process until ctx is cancelled.
+func Run(ctx context.Context) error {
+	Wire()
+	if _, err := bootstrap.Ensure(true); err != nil {
+		return err
+	}
+	warnStaleScript()
+	syncModels()
+	conn, err := state.Conn()
+	if err != nil {
+		return err
+	}
+	if err := features.EnsureExistingStore(); err != nil {
+		log.Printf("analysis store migration: %v", err)
+	}
+	if _, err := state.Library(); err != nil {
+		return err
+	}
+	icecast.StartRefresherContext(ctx)
+	states := icecast.Refresh()
+	confirmed := icecast.SnapshotIsCurrent()
+	stations, err := state.Stations()
+	if err != nil {
+		return err
+	}
+	pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) })
+	synthetic.Startup(stations, states, confirmed)
+	go loop(ctx)
+	go syntheticLoop(ctx)
+
+	addr := os.Getenv("SPICA_LISTEN")
+	if addr == "" {
+		addr = ":8030"
+	}
+	server := &http.Server{
+		Addr:              addr,
+		Handler:           web.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		err := server.ListenAndServe()
+		if err != nil && !errors.Is(err, http.ErrServerClosed) {
+			errc <- err
+		} else {
+			errc <- nil
+		}
+	}()
+	select {
+	case <-ctx.Done():
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+		mixer.CloseSession()
+		return nil
+	case err := <-errc:
+		return err
+	}
+}

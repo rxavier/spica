@@ -1,0 +1,23 @@
+{{define "_jobs.html"}}
+{{if .error}}<p class="flash">{{.error}}</p>{{end}}
+<div class="tablewrap">
+  <table class="data jobs">
+    <thead>
+      <tr><th>job</th><th>state</th><th>result</th><th class="num">when</th><th class="num">took</th></tr>
+    </thead>
+    <tbody>
+      {{range .jobs}}
+        <tr>
+          <td class="strong">{{.label}}<span class="kinds">{{.kind}}</span></td>
+          <td><span class="chip {{.status}}">{{.status}}</span></td>
+          <td class="sub">{{if .note}}{{.note}}{{else if .total}}{{comma .done}} of {{comma .total}}{{else}}—{{end}}</td>
+          <td class="num sub">{{if .finished_iso}}<time data-t="{{.finished_iso}}" data-t-format="datetime">{{replace (slice16 .finished_iso) "T" " "}}</time>{{else}}—{{end}}</td>
+          <td class="num sub">{{or .took "—"}}</td>
+        </tr>
+      {{else}}
+        <tr><td colspan="5" class="muted">nothing has run yet</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+</div>
+{{end}}

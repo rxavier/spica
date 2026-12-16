@@ -1,0 +1,179 @@
+package bootstrap
+
+import (
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/rxavier/spica/internal/config"
+)
+
+func setup(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	oldState, oldConfig, oldPublic := config.StateDir, config.ConfigDir, config.PublicURL
+	config.StateDir = dir
+	config.ConfigDir = dir
+	config.PublicURL = "https://radio.example.com"
+	t.Cleanup(func() {
+		config.StateDir, config.ConfigDir, config.PublicURL = oldState, oldConfig, oldPublic
+	})
+	return dir
+}
+
+func captureStdout(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stdout = w
+	defer func() { os.Stdout = old }()
+	fn()
+	_ = w.Close()
+	out, _ := io.ReadAll(r)
+	_ = r.Close()
+	return string(out)
+}
+
+func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "sourcepw")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "adminpw")
+	made, err := Ensure(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(made, ",") != "icecast.xml,stations.json,spica.liq" {
+		t.Fatalf("made=%v", made)
+	}
+	info, err := os.Stat(filepath.Join(dir, "icecast.xml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm()&0o077 != 0 {
+		t.Fatalf("icecast.xml mode=%v", info.Mode().Perm())
+	}
+	text, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
+	s := string(text)
+	for _, want := range []string{"<charset>UTF-8</charset>", "Access-Control-Allow-Origin", "Icy-MetaData", "<hostname>radio.example.com</hostname>", "<source-password>sourcepw</source-password>", "<admin-password>adminpw</admin-password>"} {
+		if !strings.Contains(s, want) {
+			t.Errorf("icecast.xml missing %q", want)
+		}
+	}
+	if missing := MissingMountDefaults(filepath.Join(dir, "icecast.xml")); len(missing) != 0 {
+		t.Fatalf("unexpected missing defaults: %v", missing)
+	}
+	starter, _ := os.ReadFile(filepath.Join(dir, "stations.json"))
+	wantStarter := `{
+  "stations": [
+    {
+      "id": "main",
+      "name": "Everything",
+      "include_genres": [],
+      "exclude_genres": [],
+      "include_artists": [],
+      "exclude_artists": [],
+      "pick_mode": "topk",
+      "pick_k": 16,
+      "pick_temperature": 0.5,
+      "always_pick": true,
+      "penalize_year": true,
+      "penalize_artist": true,
+      "year_from": null,
+      "year_to": null
+    }
+  ]
+}
+`
+	if string(starter) != wantStarter {
+		t.Errorf("starter stations differ:\n%s", starter)
+	}
+	script, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
+	if !strings.Contains(string(script), `password="sourcepw"`) {
+		t.Errorf("spica.liq did not pick up source password")
+	}
+}
+
+func TestStartupWarnsWhenIcecastLacksMountDefaults(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "y")
+	if err := os.WriteFile(filepath.Join(dir, "icecast.xml"),
+		[]byte("<icecast><authentication><source-password>x</source-password></authentication></icecast>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out := captureStdout(t, func() {
+		if _, err := Ensure(true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	for _, want := range []string{"UTF-8 metadata charset", "CORS headers", "deploy/README.md"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestFreshInstallDoesNotWarn(t *testing.T) {
+	setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "y")
+	out := captureStdout(t, func() {
+		if _, err := Ensure(true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if strings.Contains(out, "deploy/README.md") {
+		t.Errorf("fresh install warned: %s", out)
+	}
+	if strings.Contains(out, "generated an Icecast source password") {
+		t.Errorf("env password should not be printed as generated: %s", out)
+	}
+}
+
+func TestGeneratedPasswordIsPrintedAndReused(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "")
+	out := captureStdout(t, func() {
+		if _, err := Ensure(true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "generated an Icecast source password") {
+		t.Fatalf("missing generated warning: %s", out)
+	}
+	ice, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
+	liq, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
+	var pw string
+	s := string(ice)
+	if i := strings.Index(s, "<source-password>"); i >= 0 {
+		rest := s[i+len("<source-password>"):]
+		if j := strings.Index(rest, "</source-password>"); j >= 0 {
+			pw = rest[:j]
+		}
+	}
+	if len(pw) != 32 {
+		t.Fatalf("generated password %q", pw)
+	}
+	if !strings.Contains(string(liq), `password="`+pw+`"`) {
+		t.Fatalf("generated script does not reuse icecast password")
+	}
+	// Running again must not touch existing files.
+	before := string(ice)
+	made, err := Ensure(false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(made) != 0 {
+		t.Fatalf("made=%v", made)
+	}
+	after, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
+	if string(after) != before {
+		t.Fatalf("existing icecast.xml was rewritten")
+	}
+}

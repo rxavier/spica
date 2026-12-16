@@ -1,7 +1,7 @@
 name: tests
 
-# Every push and pull request runs the suite. It is hermetic by design — no model, no
-# network, no station — so it costs a few seconds and can be the first thing to fail.
+# Every push and pull request runs the suite. It is hermetic by design — no model,
+# no network, no station — so it costs a few seconds and can be the first thing to fail.
 
 on:
   push:
@@ -9,12 +9,14 @@ on:
   pull_request:
 
 jobs:
-  pytest:
+  go:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/setup-go@v5
         with:
-          python-version: "3.14"
-      - run: uv sync --group dev
-      - run: uv run pytest
+          go-version: "1.27"
+      - run: test -z "$(gofmt -l cmd internal)"
+      - run: go vet ./...
+      - run: go test -race ./...
+      - run: go build ./cmd/spica ./cmd/spica-worker

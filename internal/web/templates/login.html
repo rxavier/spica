@@ -1,0 +1,17 @@
+{{define "title"}}Sign in{{end}}
+{{define "main_class"}}studio loginpage{{end}}
+{{define "body"}}
+<div class="login">
+  <div class="paper">
+    <h1>Sign in</h1>
+    <p class="sub">This side of Spica writes: stations, genres, the picker's settings.</p>
+    <form method="post" action="/admin/login" class="loginform">
+      <label for="password">password</label>
+      <input type="password" id="password" name="password" autofocus required>
+      <button class="primary" type="submit">Enter</button>
+    </form>
+    {{if .error}}<p class="loginerror">{{.error}}</p>{{end}}
+  </div>
+</div>
+{{end}}
+{{define "login.html"}}{{template "base.html" .}}{{end}}

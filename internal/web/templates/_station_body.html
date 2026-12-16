@@ -1,0 +1,78 @@
+{{define "_station_body.html"}}
+{{$cover := ""}}{{if .now.album_id}}{{$cover = printf "/art/%s?v=%s" .now.album_id .now.cover_tag}}{{end}}
+<div id="station">
+  <section class="console" data-player
+           data-station="{{.station.id}}"
+           data-name="{{.station.name}}"
+           data-start="/s/{{.station.id}}/start"
+           data-state="/s/{{.station.id}}/state">
+    <nav class="presets" aria-label="stations">
+      {{range $i, $s := .stations}}
+        <button type="button" class="key{{if eq $s.id $.station.id}} is-on{{end}}"
+                hx-get="/s/{{$s.id}}/body" hx-target="#station" hx-swap="outerMorph"
+                hx-push-url="/s/{{$s.id}}"
+                {{if eq $s.id $.station.id}}aria-current="page"{{end}}>
+          <span class="num">{{printf "%02d" (add $i 1)}}</span>
+          <span class="label">{{$s.name}}</span>
+        </button>
+      {{end}}
+    </nav>
+
+    <div class="stage">
+      <div class="sleeve" id="sleeve">
+        {{/* The star sits under the cover, so a cover that never loads leaves the
+             sleeve looking off air instead of broken. */}}
+        <span class="star" aria-hidden="true">
+          <svg viewBox="0 0 100 100"><path d="M50 10 L58 42 L90 50 L58 58 L50 90 L42 58 L10 50 L42 42 Z"/></svg>
+        </span>
+        {{if $cover}}<img class="cover live" src="{{$cover}}" alt="">{{end}}
+      </div>
+
+      {{/* The now block polls on its own; the sleeve above is outside it and copies
+           the cover across when the track changes. */}}
+      <div class="playcol">
+        <div id="live" hx-get="/s/{{.station.id}}/live"
+             hx-trigger="every 5s [document.visibilityState === 'visible'], refresh"
+             data-refresh-visible hx-swap="innerMorph transition:true">
+          {{template "_live.html" .}}
+        </div>
+
+        <div class="transport">
+          <button class="play" type="button" aria-label="listen">
+            <svg viewBox="0 0 24 24" class="i-play"><path d="M8 5.2v13.6L19 12z"/></svg>
+            <svg viewBox="0 0 24 24" class="i-stop"><rect x="7" y="7" width="10" height="10" rx="1.6"/></svg>
+          </button>
+          <span class="pill">press play</span>
+          <span class="meter" id="meter" aria-hidden="true"><i></i></span>
+          <span class="err"></span>
+
+          <div class="settings">
+            {{if gt (len .station.stream_set) 1}}
+              {{/* Not hx-morph-skip: the stations do not all publish the same codecs, so
+                   the option set has to morph. player.js restores the listener's pick. */}}
+              <div class="fmt" role="radiogroup" aria-label="stream format"
+                   style="--count: {{len .station.stream_set}}">
+                {{range $i, $c := .station.stream_set}}
+                  <label><input type="radio" name="fmt" value="{{$c}}"
+                    {{if eq $i 0}}checked{{end}}><span>{{index $.labels $c}}</span></label>
+                {{end}}
+                <i class="slider" aria-hidden="true"></i>
+              </div>
+            {{end}}
+            <label class="volume" title="volume">
+              <span class="tag">vol</span>
+              <input type="range" min="0" max="100" value="80" aria-label="volume">
+            </label>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div id="hist" hx-get="/s/{{.station.id}}/history"
+       hx-trigger="every 60s [document.visibilityState === 'visible'], refresh"
+       data-refresh-visible hx-swap="innerMorph">
+    {{template "_history.html" .}}
+  </div>
+</div>
+{{end}}

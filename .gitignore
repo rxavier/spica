@@ -1,3 +1,8 @@
+# Go binaries
+/spica
+/spica-worker
+coverage.out
+
 # Python
 __pycache__/
 *.py[cod]
@@ -6,8 +11,8 @@ venv/
 
 # Local state: an index, pools, queues and history are all rebuildable, and none
 # of it belongs in git.
-state/
-config/
+/state/
+/config/
 *.db
 *.db-wal
 *.db-shm
@@ -21,3 +26,4 @@ config/
 .DS_Store
 .idea/
 .vscode/
+*.test

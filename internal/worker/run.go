@@ -1,0 +1,415 @@
+package worker
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"log"
+	"os"
+	"time"
+
+	"github.com/rxavier/spica/internal/analyzer"
+	"github.com/rxavier/spica/internal/bootstrap"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/models"
+	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/years"
+)
+
+const (
+	PollSeconds = 5
+	ModelCheckS = 60
+	RetryS      = 3600
+)
+
+var Handlers = map[string]Handler{
+	"refresh":     RunRefresh,
+	"popularity":  RunPopularity,
+	"musicbrainz": RunMusicbrainz,
+	"years":       RunYears,
+	"analysis":    RunAnalysis,
+	"reembed":     RunReembed,
+	"retag":       RunRetag,
+}
+
+var analysisUnavailable = false
+
+type followup struct {
+	kind    string
+	counter func(*sql.DB) (int, error)
+	label   string
+}
+
+var Followups = []followup{
+	{"years", MissingYears, "release year check(s) waiting"},
+	{"musicbrainz", MissingMusicbrainz, "artist(s) and release(s) without genres"},
+	{"popularity", MissingPopularity, "track(s) without a listen count"},
+}
+
+func due(conn *sql.DB, kind string, enabled bool, backlog func() (int, error)) bool {
+	if !enabled {
+		return false
+	}
+	pending, err := store.PendingJob(conn, kind)
+	if err == nil && pending != nil {
+		return false
+	}
+	last, err := jobs.Last(conn, kind)
+	if err == nil && last != nil && last.Status == "failed" {
+		finished := int64(0)
+		if last.FinishedAt != nil {
+			finished = *last.FinishedAt
+		}
+		if float64(time.Now().Unix()-finished) < RetryS {
+			return false
+		}
+	}
+	n, err := backlog()
+	if err != nil {
+		fmt.Printf("%s: could not count the backlog: %v\n", kind, err)
+		return false
+	}
+	return n > 0
+}
+
+func analysisDue(conn *sql.DB) bool {
+	if config.ExtractorBinary != "" {
+		if info, err := os.Stat(config.ExtractorBinary); err != nil || info.IsDir() {
+			if !analysisUnavailable {
+				fmt.Printf("analysis: SPICA_EXTRACTOR points to %s, which does not exist\n", config.ExtractorBinary)
+				analysisUnavailable = true
+			}
+			return false
+		}
+	}
+	if !analyzer.Available(config.ExtractorBinary, config.BundledExtractor) {
+		if !analysisUnavailable {
+			fmt.Println("analysis: no extractor for this platform — the backfill is off")
+			analysisUnavailable = true
+		}
+		return false
+	}
+	analysisUnavailable = false
+	backlog := func() (int, error) {
+		fs, err := features.Connect("", false, true)
+		if err != nil || fs == nil {
+			return store.LibrarySize(conn, true)
+		}
+		defer fs.Close()
+		pending, err := years.PendingTrackIDs(conn)
+		if err != nil {
+			return 0, err
+		}
+		version := ""
+		if id, err := models.TaggerModelID(config.TaggerDir); err == nil && id != "" {
+			version = features.TagVersion(id)
+		}
+		tagsPending := 0
+		if version != "" {
+			if n, err := features.PendingTags(fs, version); err == nil {
+				tagsPending = n
+			}
+		}
+		rows, err := features.Todo(conn, fs, -1, "", pending)
+		if err != nil {
+			return 0, err
+		}
+		return len(rows) + tagsPending, nil
+	}
+	return due(conn, "analysis", config.Analysis, backlog)
+}
+
+func mapString(m map[string]any, key string) string {
+	v := m[key]
+	if v == nil {
+		return ""
+	}
+	if s, ok := v.(string); ok {
+		return s
+	}
+	return fmt.Sprint(v)
+}
+
+func mapInt(m map[string]any, key string) int {
+	switch v := m[key].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case string:
+		var n int
+		fmt.Sscanf(v, "%d", &n)
+		return n
+	}
+	return 0
+}
+
+func mapBool(m map[string]any, key string) bool {
+	switch v := m[key].(type) {
+	case bool:
+		return v
+	case string:
+		l := v
+		return !(l == "" || l == "0" || l == "false" || l == "False" || l == "no" || l == "off")
+	case float64:
+		return v != 0
+	}
+	return false
+}
+
+// StaleReason explains why the index should be rebuilt, or "" when current.
+func StaleReason(conn *sql.DB) (string, error) {
+	status, err := subsonic.ScanStatus(context.Background())
+	if err != nil {
+		return "", err
+	}
+	if mapBool(status, "scanning") {
+		return "", nil
+	}
+	lastScan := mapString(status, "lastScan")
+	indexedScan, err := store.Meta(conn, "last_scan", "")
+	if err != nil {
+		return "", err
+	}
+	if lastScan != "" && lastScan != indexedScan {
+		return "Navidrome scanned at " + lastScan, nil
+	}
+	failed, _ := store.Meta(conn, "scan_failed", "")
+	if failed != "" {
+		retryAfterRaw, _ := store.Meta(conn, "scan_retry_after", "0")
+		var retryAfter int64
+		fmt.Sscanf(retryAfterRaw, "%d", &retryAfter)
+		if retryAfter > time.Now().Unix() {
+			return "", nil
+		}
+		return "retrying the albums that failed", nil
+	}
+	have, err := store.LibrarySize(conn, true)
+	if err != nil {
+		return "", err
+	}
+	theirs := mapInt(status, "count")
+	if theirs != 0 && theirs != have {
+		return fmt.Sprintf("library has %d tracks, index has %d", theirs, have), nil
+	}
+	return "", nil
+}
+
+func retryDue(conn *sql.DB, kind string, after int64) bool {
+	last, err := jobs.Last(conn, kind)
+	if err != nil || last == nil || last.Status != "failed" {
+		return false
+	}
+	finished := int64(0)
+	if last.FinishedAt != nil {
+		finished = *last.FinishedAt
+	}
+	return time.Now().Unix()-finished > after
+}
+
+// QueueModelWork queues the work a changed model implies: re-embed and re-tag.
+func QueueModelWork(conn *sql.DB) {
+	if !config.Analysis {
+		return
+	}
+	if _, err := models.FetchRanker(config.RankerDir, func(s string) { fmt.Println(s) }); err != nil {
+		fmt.Printf("model sync failed: %v\n", err)
+		return
+	}
+	if _, err := models.FetchTagger(config.TaggerDir, func(s string) { fmt.Println(s) }); err != nil {
+		fmt.Printf("model sync failed: %v\n", err)
+		return
+	}
+	fs, err := features.Connect("", false, true)
+	if err != nil || fs == nil {
+		return
+	}
+	defer fs.Close()
+	model, err := models.RankerModelID(config.RankerDir)
+	if err != nil {
+		return
+	}
+	remaining, err := features.CountEmbeddingTodo(fs, model, "")
+	if err != nil {
+		fmt.Printf("model caches: %v\n", err)
+		return
+	}
+	if remaining > 0 {
+		fmt.Printf("%d track(s) to embed for %s — queueing\n", remaining, model)
+		_, _ = jobs.Create(conn, "reembed")
+	}
+	taggerID, err := models.TaggerModelID(config.TaggerDir)
+	if err == nil && taggerID != "" {
+		version := features.TagVersion(taggerID)
+		pending, err := features.PendingTags(fs, version)
+		if err != nil {
+			fmt.Printf("model caches: %v\n", err)
+			return
+		}
+		if pending > 0 {
+			fmt.Printf("%d track(s) to tag for %s — queueing\n", pending, version)
+			_, _ = jobs.Create(conn, "retag")
+		}
+	}
+}
+
+func QueueFollowups(conn *sql.DB, seen map[string]int) bool {
+	queued := false
+	for _, f := range Followups {
+		missing, err := f.counter(conn)
+		if err != nil {
+			fmt.Printf("%s: could not count the backlog: %v\n", f.kind, err)
+			continue
+		}
+		prev := -1
+		if v, ok := seen[f.kind]; ok {
+			prev = v
+		}
+		dueNow := (missing > 0 && missing > prev) || retryDue(conn, f.kind, RetryS)
+		seen[f.kind] = missing
+		if dueNow {
+			fmt.Printf("%d %s — queueing\n", missing, f.label)
+			_, _ = jobs.Create(conn, f.kind)
+			queued = true
+			break
+		}
+	}
+	if analysisDue(conn) {
+		fmt.Println("audio analysis backlog — queueing")
+		_, _ = jobs.Create(conn, "analysis")
+		queued = true
+	}
+	return queued
+}
+
+func Main() int { return MainContext(context.Background()) }
+
+// MainContext runs the worker loop until ctx is cancelled.
+func MainContext(ctx context.Context) int {
+	picker.RankerModelID = models.RankerModelID
+	picker.TaggerModelID = models.TaggerModelID
+	if _, err := bootstrap.Ensure(false); err != nil {
+		fmt.Println(err)
+	}
+	_ = config.EnsureDirs()
+	conn, err := navidrome.Connect(config.StateDir + "/index.db")
+	if err != nil {
+		fmt.Printf("worker: %v\n", err)
+		return 1
+	}
+	if err := jobs.EnsureSchema(conn); err != nil {
+		fmt.Printf("worker: %v\n", err)
+		return 1
+	}
+	if stale, err := store.RequeueRunningJobs(conn); err == nil && stale > 0 {
+		fmt.Printf("%d interrupted job(s) queued again\n", stale)
+	}
+	if err := features.EnsureExistingStore(); err != nil {
+		fmt.Printf("analysis store migration: %v\n", err)
+	}
+	QueueModelWork(conn)
+	fmt.Printf("worker ready — polling for jobs every %ds\n", PollSeconds)
+	lastStale := int64(0)
+	lastIdle := int64(0)
+	lastModels := int64(0)
+	seen := map[string]int{}
+	for _, f := range Followups {
+		if n, err := f.counter(conn); err == nil {
+			seen[f.kind] = n
+		} else {
+			seen[f.kind] = 0
+		}
+	}
+	for {
+		if ctx.Err() != nil {
+			return 0
+		}
+		now := time.Now().Unix()
+		if now-lastStale > int64(config.RefreshCheckS) {
+			lastStale = now
+			why, err := StaleReason(conn)
+			if err != nil {
+				fmt.Printf("staleness check failed: %v\n", err)
+				why = ""
+			}
+			if why != "" {
+				fmt.Printf("index stale (%s) — queueing refresh\n", why)
+				_, _ = jobs.Create(conn, "refresh")
+			}
+		}
+		job, err := jobs.Claim(conn)
+		if err != nil {
+			fmt.Printf("could not claim a job: %v\n", err)
+			if sleepCtx(ctx, PollSeconds) {
+				return 0
+			}
+			continue
+		}
+		if job == nil {
+			if time.Now().Unix()-lastModels > ModelCheckS {
+				lastModels = time.Now().Unix()
+				QueueModelWork(conn)
+			}
+			if time.Now().Unix()-lastIdle > int64(config.RefreshCheckS) {
+				lastIdle = time.Now().Unix()
+				if QueueFollowups(conn, seen) {
+					continue
+				}
+			}
+			if sleepCtx(ctx, PollSeconds) {
+				return 0
+			}
+			continue
+		}
+		kind, jobID := job.Kind, job.ID
+		fmt.Printf("job %d %s: start\n", jobID, kind)
+		var result map[string]any
+		handler := Handlers[kind]
+		if handler == nil {
+			_ = jobs.Fail(conn, jobID, "no handler for job kind "+kind)
+			fmt.Printf("job %d %s: FAILED no handler\n", jobID, kind)
+			continue
+		}
+		err = func() (runErr error) {
+			defer func() {
+				if r := recover(); r != nil {
+					runErr = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			result, runErr = handler(ctx, conn, jobID, func(s string) { log.Print(s) })
+			return runErr
+		}()
+		if err != nil {
+			_ = jobs.Fail(conn, jobID, err.Error())
+			fmt.Printf("job %d %s: FAILED %v\n", jobID, kind, err)
+		} else {
+			_ = jobs.Finish(conn, jobID, result)
+			fmt.Printf("job %d %s: done %v\n", jobID, kind, result)
+		}
+		if jobs.Sliced[kind] && result != nil {
+			if rem, ok := result["remaining"].(int); ok && rem > 0 {
+				QueueFollowups(conn, seen)
+				_, _ = jobs.Create(conn, kind)
+			}
+		}
+		lastIdle = 0
+	}
+}
+
+func sleepCtx(ctx context.Context, seconds int) bool {
+	timer := time.NewTimer(time.Duration(seconds) * time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return true
+	case <-timer.C:
+		return false
+	}
+}

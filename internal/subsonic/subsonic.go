@@ -1,0 +1,674 @@
+// Package subsonic is the Navidrome Subsonic API client.
+//
+// The radio treats Navidrome as a service, not as a set of files: the index is
+// paged out of getAlbumList2 + getAlbum, and tracks are played by handing
+// Liquidsoap a rest/stream?id=... URL. Nothing here needs Navidrome's database,
+// its storage layout, or a mount of the music tree.
+//
+// Credentials are the operator's: NAVIDROME_URL, NAVIDROME_USER, NAVIDROME_PASS.
+// Requests use Subsonic token auth (a salted md5) so the password is never in a
+// URL, which matters because the URLs it produces end up in pool files and the
+// queue file that Liquidsoap reads.
+package subsonic
+
+import (
+	"bytes"
+	"context"
+	"crypto/md5"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rxavier/spica/internal/atomic"
+	"github.com/rxavier/spica/internal/config"
+)
+
+const (
+	APIVersion = "1.16.1"
+	Client     = "radio"
+	AlbumPage  = 500
+)
+
+var authKeys = []string{"u", "t", "s", "v", "c", "f"}
+
+// retryable statuses mean "later".
+var retryable = map[int]bool{429: true, 500: true, 502: true, 503: true, 504: true}
+
+// ErrCoverUnavailable means Navidrome could not answer for this cover. It says
+// nothing about the artwork itself.
+var ErrCoverUnavailable = errors.New("cover unavailable")
+
+// HTTPError is a non-2xx response from Navidrome.
+type HTTPError struct {
+	StatusCode int
+	URL        string
+}
+
+func (e *HTTPError) Error() string {
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
+// Seams for tests (kept private; tests live in this package).
+var (
+	httpClient = &http.Client{}
+	sleep      = time.Sleep
+)
+
+// ---------------------------------------------------------------- salt and auth
+
+var (
+	saltMu     sync.Mutex
+	cachedSalt string
+)
+
+// SaltFile is where the one-per-installation salt lives.
+func SaltFile() string {
+	return filepath.Join(config.StateDir, ".subsonic-salt")
+}
+
+// ResetSalt forgets the in-memory salt cache. Tests move the state dir between
+// temporary states; production never needs this.
+func ResetSalt() {
+	saltMu.Lock()
+	cachedSalt = ""
+	saltMu.Unlock()
+}
+
+func randomSalt() (string, error) {
+	var buf [8]byte
+	if _, err := rand.Read(buf[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(buf[:]), nil
+}
+
+// Salt returns the one salt per installation, kept on disk so URLs stay valid
+// across restarts.
+//
+// Cached in memory: it is read off disk on every API call and every stream URL
+// otherwise. Creation is exclusive, so the two processes that start together
+// agree on one salt instead of each writing its own and leaving the file holding
+// whichever finished last.
+func Salt() (string, error) {
+	saltMu.Lock()
+	defer saltMu.Unlock()
+	if cachedSalt != "" {
+		return cachedSalt, nil
+	}
+	path := SaltFile()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return "", err
+	}
+	salt, err := randomSalt()
+	if err != nil {
+		return "", err
+	}
+	fd, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	switch {
+	case errors.Is(err, fs.ErrExist):
+		// Somebody else won the creation; use theirs.
+		raw, rerr := os.ReadFile(path)
+		if rerr != nil {
+			return "", rerr
+		}
+		cachedSalt = strings.TrimSpace(string(raw))
+	case err != nil:
+		return "", err
+	default:
+		_, werr := fd.WriteString(salt + "\n")
+		cerr := fd.Close()
+		if werr != nil {
+			return "", werr
+		}
+		if cerr != nil {
+			return "", cerr
+		}
+		cachedSalt = salt
+	}
+	if cachedSalt == "" {
+		// The file exists but is empty: give it one and keep the mode tight.
+		cachedSalt = salt
+		mode := fs.FileMode(0o600)
+		if err := atomic.Write(path, salt+"\n", &mode); err != nil {
+			return "", err
+		}
+	}
+	return cachedSalt, nil
+}
+
+// Auth returns the Subsonic auth query parameters.
+func Auth() (map[string]string, error) {
+	salt, err := Salt()
+	if err != nil {
+		return nil, err
+	}
+	sum := md5.Sum([]byte(config.NavidromePass + salt))
+	return map[string]string{
+		"u": config.NavidromeUser,
+		"t": hex.EncodeToString(sum[:]),
+		"s": salt,
+		"v": APIVersion,
+		"c": Client,
+		"f": "json",
+	}, nil
+}
+
+func BaseURL() string {
+	return strings.TrimRight(config.NavidromeURL, "/")
+}
+
+// encodeOrdered mirrors Python's urllib.parse.urlencode over an ordered mapping
+// (space -> '+', same escaping as url.QueryEscape, no sorting).
+func encodeOrdered(pairs [][2]string) string {
+	var b strings.Builder
+	for i, kv := range pairs {
+		if i > 0 {
+			b.WriteByte('&')
+		}
+		b.WriteString(url.QueryEscape(kv[0]))
+		b.WriteByte('=')
+		b.WriteString(url.QueryEscape(kv[1]))
+	}
+	return b.String()
+}
+
+// ---------------------------------------------------------------- HTTP transport
+
+// response pairs the HTTP response with the per-request cancel func so closing
+// the body releases the timeout context.
+type response struct {
+	*http.Response
+	cancel context.CancelFunc
+}
+
+func (r *response) Close() error {
+	err := r.Response.Body.Close()
+	r.cancel()
+	return err
+}
+
+// open requests url, retrying only the statuses that mean "later" and transport
+// errors/timeouts. The caller must close the returned response.
+func open(ctx context.Context, rawURL string, timeout time.Duration, attempts int) (*response, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if attempts < 1 {
+		attempts = 1
+	}
+	var last error
+	for attempt := 0; attempt < attempts; attempt++ {
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
+		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
+		if err != nil {
+			cancel()
+			return nil, err
+		}
+		resp, err := httpClient.Do(req)
+		if err == nil {
+			if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+				return &response{Response: resp, cancel: cancel}, nil
+			}
+			_ = resp.Body.Close()
+			cancel()
+			last = &HTTPError{StatusCode: resp.StatusCode, URL: rawURL}
+			if !retryable[resp.StatusCode] {
+				return nil, last
+			}
+		} else {
+			cancel()
+			if ctx.Err() != nil {
+				// The caller cancelled: do not keep retrying.
+				return nil, err
+			}
+			last = err
+		}
+		if attempt+1 < attempts {
+			sleep(time.Duration(2+attempt*4) * time.Second)
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+		}
+	}
+	if last == nil {
+		last = errors.New("no Navidrome response")
+	}
+	return nil, last
+}
+
+func readAllAndClose(resp *response) ([]byte, error) {
+	data, err := io.ReadAll(resp.Response.Body)
+	cerr := resp.Close()
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		return nil, cerr
+	}
+	return data, nil
+}
+
+// ---------------------------------------------------------------- JSON helpers
+
+// parseObject decodes a JSON object with numbers as float64 (Python's json
+// module gives int for integer literals and float for fractional ones; callers
+// coerce loosely). Numbers may also arrive as strings, which are left alone.
+func parseObject(data []byte) (map[string]any, error) {
+	var out map[string]any
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	if out == nil {
+		out = map[string]any{}
+	}
+	return out, nil
+}
+
+func asObject(v any) map[string]any {
+	m, _ := v.(map[string]any)
+	return m
+}
+
+func asSlice(v any) []any {
+	if s, ok := v.([]any); ok {
+		return s
+	}
+	return nil
+}
+
+func asString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case json.Number:
+		return x.String()
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	default:
+		return fmt.Sprint(x)
+	}
+}
+
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case string:
+		return x != ""
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	case int:
+		return x != 0
+	default:
+		return true
+	}
+}
+
+// ---------------------------------------------------------------- API calls
+
+// Call performs one API call, returning the `subsonic-response` body. It
+// returns an error on failure (including a Subsonic error document).
+func Call(ctx context.Context, method string, params map[string]string) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	auth, err := Auth()
+	if err != nil {
+		return nil, err
+	}
+	pairs := make([][2]string, 0, len(authKeys)+len(params))
+	for _, key := range authKeys {
+		val, ok := params[key]
+		if !ok {
+			val = auth[key]
+		}
+		pairs = append(pairs, [2]string{key, val})
+	}
+	extra := make([]string, 0, len(params))
+	for key := range params {
+		known := false
+		for _, k := range authKeys {
+			if k == key {
+				known = true
+				break
+			}
+		}
+		if !known {
+			extra = append(extra, key)
+		}
+	}
+	sort.Strings(extra)
+	for _, key := range extra {
+		pairs = append(pairs, [2]string{key, params[key]})
+	}
+	rawURL := fmt.Sprintf("%s/rest/%s?%s", BaseURL(), method, encodeOrdered(pairs))
+	resp, err := open(ctx, rawURL, 30*time.Second, 3)
+	if err != nil {
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) {
+			return nil, fmt.Errorf("%s: HTTP %d", method, httpErr.StatusCode)
+		}
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	data, err := readAllAndClose(resp)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	body, err := parseObject(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", method, err)
+	}
+	payload := asObject(body["subsonic-response"])
+	if asString(payload["status"]) != "ok" {
+		errObj := asObject(payload["error"])
+		return nil, fmt.Errorf("%s: %s %s", method,
+			asString(errObj["code"]), asString(errObj["message"]))
+	}
+	return payload, nil
+}
+
+// IterAlbums yields every album, paged. Album first, because Subsonic has no
+// "all songs" call. page <= 0 means AlbumPage.
+func IterAlbums(ctx context.Context, page int, yield func(album map[string]any) error) error {
+	if page <= 0 {
+		page = AlbumPage
+	}
+	offset := 0
+	for {
+		payload, err := Call(ctx, "getAlbumList2", map[string]string{
+			"type":   "alphabeticalByName",
+			"size":   strconv.Itoa(page),
+			"offset": strconv.Itoa(offset),
+		})
+		if err != nil {
+			return err
+		}
+		list := asObject(payload["albumList2"])
+		rawAlbums := asSlice(list["album"])
+		albums := make([]map[string]any, 0, len(rawAlbums))
+		for _, item := range rawAlbums {
+			if m := asObject(item); m != nil {
+				albums = append(albums, m)
+			}
+		}
+		for _, album := range albums {
+			if err := yield(album); err != nil {
+				return err
+			}
+		}
+		if len(albums) < page {
+			return nil
+		}
+		offset += page
+	}
+}
+
+// AlbumSongs returns one album's songs.
+func AlbumSongs(ctx context.Context, albumID string) ([]map[string]any, error) {
+	payload, err := Call(ctx, "getAlbum", map[string]string{"id": albumID})
+	if err != nil {
+		return nil, err
+	}
+	album := asObject(payload["album"])
+	rawSongs := asSlice(album["song"])
+	if rawSongs == nil {
+		if single := asObject(album["song"]); single != nil {
+			rawSongs = []any{single}
+		}
+	}
+	out := make([]map[string]any, 0, len(rawSongs))
+	for _, item := range rawSongs {
+		if m := asObject(item); m != nil {
+			out = append(out, m)
+		}
+	}
+	return out, nil
+}
+
+// GetArtist returns one artist, including the `musicBrainzId` Navidrome holds
+// for it.
+func GetArtist(ctx context.Context, artistID string) (map[string]any, error) {
+	payload, err := Call(ctx, "getArtist", map[string]string{"id": artistID})
+	if err != nil {
+		return nil, err
+	}
+	artist := asObject(payload["artist"])
+	if artist == nil {
+		artist = map[string]any{}
+	}
+	return artist, nil
+}
+
+// SongGenres extracts a song's genre names: OpenSubsonic gives a `genres`
+// array; stock Subsonic gives one string.
+func SongGenres(song map[string]any) []string {
+	out := make([]string, 0)
+	for _, item := range asSlice(song["genres"]) {
+		var name any
+		if m, ok := item.(map[string]any); ok {
+			name = m["name"]
+		} else {
+			name = item
+		}
+		if truthy(name) {
+			out = append(out, asString(name))
+		}
+	}
+	if len(out) == 0 && truthy(song["genre"]) {
+		out = append(out, asString(song["genre"]))
+	}
+	return out
+}
+
+// StreamURL is a URL Liquidsoap can play directly. Token auth, so no password
+// in the URL.
+func StreamURL(songID string) (string, error) {
+	auth, err := Auth()
+	if err != nil {
+		return "", err
+	}
+	pairs := make([][2]string, 0, len(authKeys)+1)
+	for _, key := range authKeys {
+		pairs = append(pairs, [2]string{key, auth[key]})
+	}
+	pairs = append(pairs, [2]string{"id", songID})
+	return fmt.Sprintf("%s/rest/stream?%s", BaseURL(), encodeOrdered(pairs)), nil
+}
+
+var schemeRe = regexp.MustCompile(`https?://`)
+
+// SongID returns the id inside a stream URL this module produced, or "".
+//
+// Pool files, the queue file and Liquidsoap's own request metadata all hand back
+// these URLs, and the id is the only part anyone needs from them. A request can
+// arrive wrapped in Liquidsoap's annotate:key="value": prefix (the per-track gain
+// lives there), so the target URL is found before it is parsed.
+func SongID(rawURL string) string {
+	if strings.HasPrefix(rawURL, "annotate:") {
+		if loc := schemeRe.FindStringIndex(rawURL); loc != nil {
+			rawURL = rawURL[loc[0]:]
+		}
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	values, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		// urllib.parse.parse_qs is tolerant; fall back to scanning the query.
+		for _, part := range strings.Split(u.RawQuery, "&") {
+			kv := strings.SplitN(part, "=", 2)
+			if len(kv) != 2 {
+				continue
+			}
+			key, kerr := url.QueryUnescape(kv[0])
+			if kerr != nil {
+				continue
+			}
+			if key == "id" {
+				val, verr := url.QueryUnescape(kv[1])
+				if verr != nil {
+					return ""
+				}
+				return val
+			}
+		}
+		return ""
+	}
+	ids := values["id"]
+	if len(ids) == 0 {
+		return ""
+	}
+	return ids[0]
+}
+
+// ScanStatus returns Navidrome's own view of the library: cheap proof that the
+// index is stale. It returns an error when Navidrome cannot answer; an outage is
+// not the same fact as "no scan running".
+func ScanStatus(ctx context.Context) (map[string]any, error) {
+	payload, err := Call(ctx, "getScanStatus", nil)
+	if err != nil {
+		return nil, err
+	}
+	status := asObject(payload["scanStatus"])
+	if status == nil {
+		status = map[string]any{}
+	}
+	return status, nil
+}
+
+// CoverArt returns album cover bytes, or an empty slice when the album
+// genuinely has none.
+//
+// A failed request is not a cover-less album, and the caller caches "no cover" on
+// disk for a day — so a timeout returns ErrCoverUnavailable instead of returning
+// nothing.
+func CoverArt(ctx context.Context, coverID string, size int) ([]byte, error) {
+	if coverID == "" {
+		return []byte{}, nil
+	}
+	auth, err := Auth()
+	if err != nil {
+		return nil, err
+	}
+	pairs := make([][2]string, 0, len(authKeys)+2)
+	for _, key := range authKeys {
+		pairs = append(pairs, [2]string{key, auth[key]})
+	}
+	pairs = append(pairs, [2]string{"id", coverID}, [2]string{"size", strconv.Itoa(size)})
+	rawURL := fmt.Sprintf("%s/rest/getCoverArt?%s", BaseURL(), encodeOrdered(pairs))
+	resp, err := open(ctx, rawURL, 15*time.Second, 2)
+	if err != nil {
+		var httpErr *HTTPError
+		if errors.As(err, &httpErr) {
+			if httpErr.StatusCode == 404 {
+				return []byte{}, nil
+			}
+			return nil, fmt.Errorf("%w: HTTP %d", ErrCoverUnavailable, httpErr.StatusCode)
+		}
+		return nil, fmt.Errorf("%w: %v", ErrCoverUnavailable, err)
+	}
+	data, err := readAllAndClose(resp)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrCoverUnavailable, err)
+	}
+	// A bad credential or an unknown album comes back as 200 and a Subsonic error
+	// document, not as an image. Cached as art, that poisons the album until the
+	// file is deleted, so treat it like any other unavailable cover.
+	trimmed := bytes.TrimLeft(data, " \t\n\r\v\f")
+	if len(trimmed) > 0 && trimmed[0] == '{' {
+		return nil, fmt.Errorf("%w: subsonic error document", ErrCoverUnavailable)
+	}
+	return data, nil
+}
+
+func copyStream(ctx context.Context, rawURL, target string, timeout time.Duration, attempts int) (string, error) {
+	resp, err := open(ctx, rawURL, timeout, attempts)
+	if err != nil {
+		return "", err
+	}
+	fh, err := os.Create(target)
+	if err != nil {
+		_ = resp.Close()
+		return "", err
+	}
+	_, copyErr := io.Copy(fh, resp.Body)
+	closeErr := fh.Close()
+	bodyErr := resp.Close()
+	if copyErr != nil {
+		return "", copyErr
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if bodyErr != nil {
+		return "", bodyErr
+	}
+	return target, nil
+}
+
+// Download fetches a track to disk, for anything that needs the bytes rather than
+// a stream.
+func Download(ctx context.Context, songID, target string) (string, error) {
+	streamURL, err := StreamURL(songID)
+	if err != nil {
+		return "", err
+	}
+	return copyStream(ctx, streamURL, target, 120*time.Second, 2)
+}
+
+// DownloadTranscoded fetches a track for analysis rather than for listening.
+//
+// Analysis works at 16 kHz mono, so asking Navidrome for a small MP3 costs a
+// fraction of the bytes of the original FLAC and changes nothing the models see.
+// bitrate <= 0 and an empty format use the Python defaults (96, "mp3").
+func DownloadTranscoded(ctx context.Context, songID, target string, bitrate int, format string) (string, error) {
+	if format == "" {
+		format = "mp3"
+	}
+	if bitrate <= 0 {
+		bitrate = 96
+	}
+	auth, err := Auth()
+	if err != nil {
+		return "", err
+	}
+	pairs := make([][2]string, 0, len(authKeys)+3)
+	for _, key := range authKeys {
+		pairs = append(pairs, [2]string{key, auth[key]})
+	}
+	pairs = append(pairs,
+		[2]string{"id", songID},
+		[2]string{"format", format},
+		[2]string{"maxBitRate", strconv.Itoa(bitrate)},
+	)
+	rawURL := fmt.Sprintf("%s/rest/stream?%s", BaseURL(), encodeOrdered(pairs))
+	return copyStream(ctx, rawURL, target, 120*time.Second, 2)
+}

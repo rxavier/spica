@@ -1,0 +1,68 @@
+package picker
+
+import "github.com/rxavier/spica/internal/model"
+
+// Pick is what one pick chose, with the diagnostics the console logs.
+type Pick struct {
+	Track         *model.Track
+	Reason        string
+	Strategy      string
+	Coverage      *float64
+	Score         *float64
+	Post          *float64
+	Ceiling       *float64
+	Year          *int
+	PenaltyDetail map[string]float64
+	YearEscape    bool
+	ArtistRank    *int
+	Candidates    int
+	Penalties     []string
+	Top           []map[string]any
+}
+
+// Detail is the pick-log detail object (omitting nil values as Python does).
+func (p *Pick) Detail() map[string]any {
+	out := map[string]any{}
+	put := func(key string, value any, include bool) {
+		if include {
+			out[key] = value
+		}
+	}
+	put("strategy", p.Strategy, p.Strategy != "")
+	if p.Coverage != nil {
+		out["coverage"] = *p.Coverage
+	}
+	if p.Score != nil {
+		out["score"] = *p.Score
+	}
+	if p.Post != nil {
+		out["post"] = *p.Post
+	}
+	if p.Ceiling != nil {
+		out["ceiling"] = *p.Ceiling
+	}
+	if p.Year != nil {
+		out["year"] = *p.Year
+	}
+	if len(p.PenaltyDetail) > 0 {
+		out["penalty_detail"] = p.PenaltyDetail
+	}
+	if p.YearEscape {
+		out["year_escape"] = true
+	}
+	if p.ArtistRank != nil {
+		out["artist_rank"] = *p.ArtistRank
+	}
+	out["candidates"] = p.Candidates
+	penalties := p.Penalties
+	if penalties == nil {
+		penalties = []string{}
+	}
+	out["penalties"] = penalties
+	top := p.Top
+	if top == nil {
+		top = []map[string]any{}
+	}
+	out["top"] = top
+	return out
+}

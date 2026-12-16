@@ -1,0 +1,525 @@
+// Package pool builds and rotates each station's fallback rotation.
+package pool
+
+import (
+	"container/heap"
+	"crypto/rand"
+	"database/sql"
+	"encoding/binary"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+
+	"golang.org/x/crypto/blake2b"
+
+	"github.com/rxavier/spica/internal/atomic"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/gain"
+	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/names"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/queue"
+	"github.com/rxavier/spica/internal/rules"
+	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/subsonic"
+)
+
+func score(station *config.Station, row *model.Track, salt uint64) float64 {
+	h, _ := blake2b.New(8, nil)
+	fmt.Fprintf(h, "%s|%d|%s", station.ID, salt, row.ID)
+	sum := h.Sum(nil)
+	return float64(binary.BigEndian.Uint64(sum)) / 18446744073709551616.0
+}
+
+type heapItem struct {
+	key   float64
+	index int
+}
+
+type minHeapByKey []heapItem
+
+func (h minHeapByKey) Len() int { return len(h) }
+func (h minHeapByKey) Less(i, j int) bool {
+	if h[i].key != h[j].key {
+		return h[i].key < h[j].key
+	}
+	return h[i].index < h[j].index
+}
+func (h minHeapByKey) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *minHeapByKey) Push(x any)   { *h = append(*h, x.(heapItem)) }
+func (h *minHeapByKey) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+type waitHeap []heapItem
+
+func (h waitHeap) Len() int { return len(h) }
+func (h waitHeap) Less(i, j int) bool {
+	if h[i].key != h[j].key {
+		return h[i].key < h[j].key
+	}
+	return h[i].index < h[j].index
+}
+func (h waitHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *waitHeap) Push(x any)   { *h = append(*h, x.(heapItem)) }
+func (h *waitHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
+}
+
+func randomSalt() uint64 {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return binary.LittleEndian.Uint64(b[:])
+}
+
+func artistOf(row *model.Track) string {
+	if row.AlbumArtist != "" {
+		return row.AlbumArtist
+	}
+	return row.Artist
+}
+
+// Order returns a fresh random order for every rebuild, with spacing rules.
+func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtists []string, seedAlbum string, artistWindow int) []*model.Track {
+	if artistWindow == 0 {
+		artistWindow = picker.ShapeOf(rows).ArtistWindow
+	}
+	scores := make([]float64, len(rows))
+	for i, row := range rows {
+		scores[i] = score(station, row, salt)
+	}
+	ranked := make([]int, len(rows))
+	for i := range ranked {
+		ranked[i] = i
+	}
+	sort.SliceStable(ranked, func(a, b int) bool { return scores[ranked[a]] < scores[ranked[b]] })
+
+	seed := seedArtists
+	if len(seed) > artistWindow {
+		seed = seed[len(seed)-artistWindow:]
+	}
+	seedUntil := map[string]int{}
+	for i, name := range seed {
+		wait := artistWindow + 1 - len(seed) + i
+		if wait > seedUntil[name] {
+			seedUntil[name] = wait
+		}
+	}
+	albumUntil := map[string]int{}
+	if seedAlbum != "" {
+		albumUntil[seedAlbum] = 1
+	}
+
+	available := &minHeapByKey{}
+	deferred := &waitHeap{}
+	taken := make([]bool, len(rows))
+	for index, row := range rows {
+		artist := artistOf(row)
+		wait := seedUntil[artist]
+		if albumUntil[row.AlbumID] > wait {
+			wait = albumUntil[row.AlbumID]
+		}
+		if wait > 0 {
+			heap.Push(deferred, heapItem{float64(wait), index})
+		} else {
+			heap.Push(available, heapItem{scores[index], index})
+		}
+	}
+	out := make([]*model.Track, 0, len(rows))
+	lastArtist := map[string]int{}
+	lastAlbum := map[string]int{}
+	fallback := 0
+	step := 0
+	for len(out) < len(rows) {
+		for deferred.Len() > 0 && (*deferred)[0].key <= float64(step) {
+			item := heap.Pop(deferred).(heapItem)
+			if !taken[item.index] {
+				heap.Push(available, heapItem{scores[item.index], item.index})
+			}
+		}
+		chosen := -1
+		for available.Len() > 0 {
+			item := heap.Pop(available).(heapItem)
+			index := item.index
+			if taken[index] {
+				continue
+			}
+			row := rows[index]
+			artist := artistOf(row)
+			la, ok := lastArtist[artist]
+			if !ok {
+				la = -1000
+			}
+			lb, ok := lastAlbum[row.AlbumID]
+			if !ok {
+				lb = -1000
+			}
+			wait := la + artistWindow + 1
+			if lb+2 > wait {
+				wait = lb + 2
+			}
+			if wait <= step {
+				chosen = index
+				break
+			}
+			heap.Push(deferred, heapItem{float64(wait), index})
+		}
+		if chosen == -1 {
+			for fallback < len(ranked) && taken[ranked[fallback]] {
+				fallback++
+			}
+			if fallback < len(ranked) {
+				chosen = ranked[fallback]
+				fallback++
+			}
+		}
+		if chosen == -1 {
+			break
+		}
+		row := rows[chosen]
+		taken[chosen] = true
+		out = append(out, row)
+		lastArtist[artistOf(row)] = step
+		lastAlbum[row.AlbumID] = step
+		step++
+	}
+	return out
+}
+
+func readPool(st *config.Station) []string {
+	data, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		return nil
+	}
+	lines := strings.Split(string(data), "\n")
+	out := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if strings.TrimSpace(line) != "" {
+			out = append(out, line)
+		}
+	}
+	return out
+}
+
+func indexOf(lines []string, trackID string) int {
+	for i, line := range lines {
+		if subsonic.SongID(line) == trackID {
+			return i
+		}
+	}
+	return -1
+}
+
+func onAirID(st *config.Station, rows []*model.Track) string {
+	artist, title := queue.SplitTitle(mixer.NowTail(st))
+	if title == "" {
+		return ""
+	}
+	wantedTitle := names.NameKey(title)
+	byTitle := make([]*model.Track, 0)
+	for _, row := range rows {
+		if names.NameKey(row.Title) == wantedTitle {
+			byTitle = append(byTitle, row)
+		}
+	}
+	if len(byTitle) == 0 {
+		return ""
+	}
+	wantedArtist := names.NameKey(artist)
+	exact := make([]*model.Track, 0)
+	for _, row := range byTitle {
+		if names.NameKey(row.Artist) == wantedArtist {
+			exact = append(exact, row)
+		}
+	}
+	chosen := exact
+	if len(chosen) == 0 {
+		chosen = byTitle
+	}
+	if len(chosen) == 1 {
+		return chosen[0].ID
+	}
+	return ""
+}
+
+func rewrite(st *config.Station, lines []string) error {
+	return atomic.Write(st.PoolFile(), strings.Join(lines, "\n")+"\n", nil)
+}
+
+func rotateAfter(st *config.Station, trackID string) bool {
+	lines := readPool(st)
+	if len(lines) < 2 {
+		return false
+	}
+	at := indexOf(lines, trackID)
+	if at < 0 {
+		return false
+	}
+	rotated := append(append([]string{}, lines[at+1:]...), lines[:at+1]...)
+	if equalStrings(rotated, lines) {
+		return false
+	}
+	_ = rewrite(st, rotated)
+	return true
+}
+
+func rotateTo(st *config.Station, trackID string) bool {
+	lines := readPool(st)
+	if len(lines) < 2 {
+		return false
+	}
+	at := indexOf(lines, trackID)
+	if at <= 0 {
+		return false
+	}
+	rotated := append(append([]string{}, lines[at:]...), lines[:at]...)
+	_ = rewrite(st, rotated)
+	return true
+}
+
+func equalStrings(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func SkipPast(stations []*config.Station, trackID string, log func(string)) {
+	if trackID == "" {
+		return
+	}
+	for _, st := range stations {
+		if rotateAfter(st, trackID) && log != nil {
+			log("pool " + st.ID + ": skipped past " + trackID)
+		}
+	}
+}
+
+func RewindTo(st *config.Station, trackID string, log func(string)) bool {
+	if trackID == "" {
+		return false
+	}
+	if rotateTo(st, trackID) {
+		if log != nil {
+			log("pool " + st.ID + ": " + trackID + " is back at the head")
+		}
+		return true
+	}
+	return false
+}
+
+// ResumeAfterNowPlaying rotates each pool so its head follows the track on air.
+func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(string)) {
+	for _, st := range stations {
+		rows := rules.RowsForStation(conn, st)
+		current := onAirID(st, rows)
+		if current != "" {
+			if rotateAfter(st, current) && log != nil {
+				log("pool " + st.ID + ": resumes after the track on air")
+			}
+			continue
+		}
+		played := queue.Recent(st, 1)
+		if len(played) > 0 {
+			last := played[len(played)-1]
+			id := entryString(last, "id")
+			if id != "" && rotateAfter(st, id) && log != nil {
+				log("pool " + st.ID + ": resumed after " + entryString(last, "artist") + " — " + entryString(last, "title"))
+			}
+		}
+	}
+}
+
+func entryString(e map[string]any, key string) string {
+	if v, ok := e[key]; ok && v != nil {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
+}
+
+func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[string]bool, []string, string) {
+	need := sh.TrackWindow
+	if sh.ArtistWindow > need {
+		need = sh.ArtistWindow
+	}
+	recent := queue.Recent(station, need)
+	entries := make([]map[string]any, len(recent))
+	for i := range recent {
+		entries[i] = recent[len(recent)-1-i]
+	}
+	avoid := map[string]bool{}
+	for i, e := range entries {
+		if i >= sh.TrackWindow {
+			break
+		}
+		if id := entryString(e, "id"); id != "" {
+			avoid[id] = true
+		}
+	}
+	ids := make([]string, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, entryString(e, "id"))
+	}
+	rowsByID := map[string]*model.Track{}
+	if rows, err := store.TracksByIDs(conn, ids); err == nil {
+		for i := range rows {
+			rowsByID[rows[i].ID] = &rows[i]
+		}
+	}
+	artists := make([]string, 0)
+	album := ""
+	for _, e := range entries {
+		row := rowsByID[entryString(e, "id")]
+		name := ""
+		if row != nil {
+			name = artistOf(row)
+		} else {
+			name = entryString(e, "artist")
+		}
+		if name != "" && len(artists) < sh.ArtistWindow {
+			artists = append(artists, name)
+		}
+		if album == "" && row != nil && row.AlbumID != "" {
+			album = row.AlbumID
+		}
+	}
+	return avoid, artists, album
+}
+
+func instrumentalTags(storeConn *sql.DB) map[string][]float32 {
+	out := map[string][]float32{}
+	if storeConn == nil || picker.TaggerModelID == nil {
+		return out
+	}
+	id, err := picker.TaggerModelID(config.TaggerDir)
+	if err != nil || id == "" {
+		return out
+	}
+	version := features.TagVersion(id)
+	rows, err := features.TagsByTrack(storeConn, version)
+	if err != nil {
+		return out
+	}
+	for tid, vals := range rows {
+		slice := make([]float32, 9)
+		copy(slice, vals[:])
+		out[tid] = slice
+	}
+	return out
+}
+
+// WritePools rebuilds every station's fallback rotation.
+func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[string]int {
+	if log == nil {
+		log = func(string) {}
+	}
+	counts := map[string]int{}
+	var featureStore *sql.DB
+	gains := map[string]*float64{}
+	var tagMap map[string][]float32
+	storeConn, err := features.Connect("", false, true)
+	if err == nil && storeConn != nil {
+		featureStore = storeConn
+		defer featureStore.Close()
+		if g, err := store.ReplayGains(featureStore); err == nil {
+			gains = g
+		}
+		anyInstrumental := false
+		for _, st := range stations {
+			if st.ExcludeInstrumental {
+				anyInstrumental = true
+				break
+			}
+		}
+		if anyInstrumental {
+			tagMap = instrumentalTags(featureStore)
+		}
+	}
+	for _, st := range stations {
+		rows := rules.RowsForStation(conn, st)
+		known := rows
+		stShape := picker.ShapeOf(known)
+		if st.ExcludeInstrumental && len(tagMap) > 0 {
+			kept := make([]*model.Track, 0, len(rows))
+			for _, r := range rows {
+				if !isInstrumental(tagMap[r.ID]) {
+					kept = append(kept, r)
+				}
+			}
+			if len(kept) > 0 {
+				rows = kept
+			}
+		}
+		avoid, recentArtists, lastAlbum := recentContext(conn, st, stShape)
+		if len(avoid) > 0 {
+			kept := make([]*model.Track, 0, len(rows))
+			for _, r := range rows {
+				if !avoid[r.ID] {
+					kept = append(kept, r)
+				}
+			}
+			minKeep := len(rows) / 2
+			if minKeep < 1 {
+				minKeep = 1
+			}
+			if len(kept) >= minKeep {
+				rows = kept
+			}
+		}
+		ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape.ArtistWindow)
+		_ = os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755)
+		pairs := make([][2]string, 0, len(ordered))
+		seen := map[string]bool{}
+		for _, r := range ordered {
+			uri := gain.Annotate(r.URI, gains[r.ID])
+			if seen[r.ID] {
+				continue
+			}
+			seen[r.ID] = true
+			pairs = append(pairs, [2]string{r.ID, uri})
+		}
+		current := onAirID(st, known)
+		if current != "" {
+			for i, pair := range pairs {
+				if pair[0] == current {
+					pairs = append(append([][2]string{}, pairs[i+1:]...), pairs[:i+1]...)
+					break
+				}
+			}
+		}
+		uris := make([]string, len(pairs))
+		for i, p := range pairs {
+			uris[i] = p[1]
+		}
+		_ = atomic.Write(st.PoolFile(), strings.Join(uris, "\n")+"\n", nil)
+		counts[st.ID] = len(pairs)
+		log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(pairs)))
+	}
+	return counts
+}
+
+func isInstrumental(vals []float32) bool {
+	if vals == nil {
+		return false
+	}
+	return len(vals) > 3 && vals[3] >= 0.8
+}

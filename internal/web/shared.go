@@ -1,0 +1,1004 @@
+package web
+
+import (
+	"bytes"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"log"
+	"math"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/rxavier/spica/internal/atomic"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/liqgen"
+	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/names"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/pool"
+	"github.com/rxavier/spica/internal/queue"
+	"github.com/rxavier/spica/internal/rules"
+	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/years"
+)
+
+const (
+	CoverSize = 600
+	ThumbSize = 96
+)
+
+var albumIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
+
+var sourceLabels = map[string]string{
+	"dj":                "Pick",
+	"fallback_rotation": "Rotation",
+}
+
+func sourceLabel(source string) string {
+	if label, ok := sourceLabels[source]; ok {
+		return label
+	}
+	return source
+}
+
+func artDir() string {
+	return filepath.Join(config.StateDir, "art")
+}
+
+// PublicBase is the address listeners use, never the proxy's http:// view of it.
+func PublicBase(r *http.Request) string {
+	if config.PublicURL != "" {
+		return strings.TrimRight(config.PublicURL, "/")
+	}
+	scheme := "http"
+	if r.TLS != nil {
+		scheme = "https"
+	}
+	host := r.Host
+	if host == "" {
+		host = r.URL.Host
+	}
+	return scheme + "://" + strings.TrimRight(host, "/")
+}
+
+// StationLogoURL is one stable address per station for playlists, directories
+// and link previews.
+func StationLogoURL(base string, station *config.Station) string {
+	return base + "/logo/" + station.ID + ".png"
+}
+
+// StationStreamURL is the always-on relay URL, with the codec suffix only when
+// it is not the default.
+func StationStreamURL(base string, station *config.Station, codec string) string {
+	u := base + "/listen/" + station.ID
+	if codec != "" && (len(station.StreamSet) == 0 || codec != station.StreamSet[0]) {
+		u += "/" + codec
+	}
+	return u
+}
+
+func fastAPIError(w http.ResponseWriter, status int, detail any) {
+	fastAPIErrorHeaders(w, status, detail, nil)
+}
+
+func fastAPIErrorHeaders(w http.ResponseWriter, status int, detail any, headers map[string]string) {
+	for k, v := range headers {
+		w.Header().Set(k, v)
+	}
+	w.Header().Set("Content-Type", "application/json")
+	writeJSONBytes(w, status, map[string]any{"detail": detail})
+}
+
+func writeJSON(w http.ResponseWriter, status int, value any) {
+	w.Header().Set("Content-Type", "application/json")
+	writeJSONBytes(w, status, value)
+}
+
+func writeJSONBytes(w http.ResponseWriter, status int, value any) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(value); err != nil {
+		http.Error(w, "json encode error", http.StatusInternalServerError)
+		return
+	}
+	data := bytes.TrimSuffix(buf.Bytes(), []byte("\n"))
+	w.WriteHeader(status)
+	_, _ = w.Write(data)
+}
+
+func redirectTo(w http.ResponseWriter, location string, status int) {
+	w.Header().Set("Location", location)
+	w.WriteHeader(status)
+}
+
+// StationOr404 looks up a station by id, writing a FastAPI-shaped 404 when it
+// is unknown.
+func StationOr404(w http.ResponseWriter, stationID string) (*config.Station, bool) {
+	stations, err := state.Stations()
+	if err != nil {
+		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		return nil, false
+	}
+	for _, st := range stations {
+		if st.ID == stationID {
+			return st, true
+		}
+	}
+	fastAPIError(w, http.StatusNotFound, "unknown station "+stationID)
+	return nil, false
+}
+
+func stationToMap(st *config.Station) map[string]any {
+	return map[string]any{
+		"id":         st.ID,
+		"name":       st.Name,
+		"stream_set": st.StreamSet,
+	}
+}
+
+func copyStrings(items []string) []string {
+	out := make([]string, len(items))
+	copy(out, items)
+	return out
+}
+
+func stationMaps(stations []*config.Station) []map[string]any {
+	out := make([]map[string]any, 0, len(stations))
+	for _, st := range stations {
+		out = append(out, stationToMap(st))
+	}
+	return out
+}
+
+// NextTrack is the track waiting for the mixer, with the fields an API wants.
+func NextTrack(st *config.Station) map[string]any {
+	var waiting []string
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				waiting = nil
+			}
+		}()
+		waiting = mixer.QueuedIDs(st)
+	}()
+	if len(waiting) == 0 {
+		return nil
+	}
+	conn, err := state.Conn()
+	if err != nil {
+		return nil
+	}
+	row, err := store.TrackByID(conn, waiting[0])
+	if err != nil || row == nil {
+		return nil
+	}
+	return map[string]any{
+		"id":       row.ID,
+		"artist":   row.Artist,
+		"title":    row.Title,
+		"album":    row.Album,
+		"album_id": state.AlbumFor(row.ID),
+		"duration": row.Duration,
+	}
+}
+
+// NowTiming reports when the current track started and how long it runs.
+func NowTiming(st *config.Station, now map[string]any) map[string]any {
+	var started *float64
+	if info, err := os.Stat(st.NowFile()); err == nil {
+		v := float64(info.ModTime().UnixNano()) / 1e9
+		started = &v
+	}
+	if started == nil {
+		played := queue.Recent(st, 1)
+		if len(played) > 0 {
+			last := played[len(played)-1]
+			started = ledger.ParseStamp(pyStr(last["t"]))
+		}
+	}
+	duration := 0
+	trackID := pyStr(now["track_id"])
+	if trackID != "" {
+		if conn, err := state.Conn(); err == nil {
+			if d, err := store.TrackDurationByID(conn, trackID); err == nil {
+				duration = d
+			}
+		}
+	}
+	var elapsed any
+	if started != nil {
+		nowSecs := float64(time.Now().UnixNano()) / 1e9
+		e := int(nowSecs - *started)
+		if e < 0 {
+			e = 0
+		}
+		if duration > 0 && e > duration {
+			e = duration
+		}
+		elapsed = e
+	}
+	var startedAt string
+	var startedEpoch any
+	if started != nil {
+		startedAt = ledger.UTCStamp(*started)
+		startedEpoch = int(*started)
+	}
+	return map[string]any{
+		"started_at":    startedAt,
+		"started_epoch": startedEpoch,
+		"elapsed":       elapsed,
+		"duration":      duration,
+	}
+}
+
+// HistoryItems returns recent airings, newest first, shaped for an API.
+// Optional arguments after limit: currentTrackID string, currentStarted *float64.
+func HistoryItems(st *config.Station, limit int, opts ...any) []map[string]any {
+	var currentTrackID string
+	var currentStarted *float64
+	if len(opts) > 0 {
+		if s, ok := opts[0].(string); ok {
+			currentTrackID = s
+		}
+	}
+	if len(opts) > 1 && opts[1] != nil {
+		switch v := opts[1].(type) {
+		case *float64:
+			currentStarted = v
+		case float64:
+			c := v
+			currentStarted = &c
+		case int:
+			c := float64(v)
+			currentStarted = &c
+		}
+	}
+	if limit < 1 {
+		limit = 1
+	}
+	played := queue.Recent(st, limit)
+	rows := make([]map[string]any, 0, len(played))
+	for i := len(played) - 1; i >= 0; i-- {
+		rows = append(rows, played[i])
+	}
+	ids := make([]string, 0, len(rows))
+	for _, row := range rows {
+		if id := pyStr(row["id"]); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	known := map[string]*trackBrief{}
+	if len(ids) > 0 {
+		if conn, err := state.Conn(); err == nil {
+			if tracks, err := store.TracksByIDs(conn, ids); err == nil {
+				for _, tr := range tracks {
+					row := tr
+					known[row.ID] = &trackBrief{
+						ID: row.ID, Album: row.Album, AlbumID: row.AlbumID, Duration: row.Duration,
+					}
+				}
+			}
+		}
+	}
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		id := pyStr(row["id"])
+		data := known[id]
+		artist := pyStr(row["artist"])
+		title := pyStr(row["title"])
+		albumID := ""
+		album := ""
+		duration := 0
+		if data != nil {
+			albumID = data.AlbumID
+			album = data.Album
+			duration = data.Duration
+		}
+		if albumID == "" {
+			albumID = state.AlbumFor(id)
+		}
+		if albumID == "" {
+			if found, _ := state.FindTrack(artist, title); found != nil {
+				albumID = found.AlbumID
+				artist, title = found.Artist, found.Title
+			}
+		}
+		if album == "" && albumID != "" {
+			if conn, err := state.Conn(); err == nil {
+				album, _ = store.AlbumName(conn, albumID)
+			}
+		}
+		if duration == 0 && id != "" {
+			if conn, err := state.Conn(); err == nil {
+				duration, _ = store.TrackDurationByID(conn, id)
+			}
+		}
+		var playedAt *float64
+		playedAt = ledger.ParseStamp(pyStr(row["t"]))
+		if data != nil && data.ID == currentTrackID && currentStarted != nil {
+			v := *currentStarted
+			playedAt = &v
+		}
+		var playedAtVal any
+		iso := ""
+		if playedAt != nil {
+			playedAtVal = *playedAt
+			if *playedAt != 0 {
+				iso = ledger.UTCStamp(*playedAt)
+			}
+		}
+		src := pyStr(row["source"])
+		out = append(out, map[string]any{
+			"id":            id,
+			"artist":        artist,
+			"title":         title,
+			"album":         album,
+			"album_id":      albumID,
+			"duration":      duration,
+			"played_at":     playedAtVal,
+			"played_at_iso": iso,
+			"source":        src,
+			"source_label":  sourceLabel(src),
+		})
+	}
+	albumIDs := make([]string, 0, len(out))
+	for _, row := range out {
+		albumIDs = append(albumIDs, pyStr(row["album_id"]))
+	}
+	covers := state.CoverTags(albumIDs)
+	for _, row := range out {
+		albumID := pyStr(row["album_id"])
+		tag := covers[albumID]
+		if tag == "" {
+			tag = "0"
+		}
+		row["cover_tag"] = tag
+	}
+	return out
+}
+
+type trackBrief struct {
+	ID       string
+	Album    string
+	AlbumID  string
+	Duration int
+}
+
+// ApiSong is one track in the shape the JSON surfaces use, with an absolute
+// cover URL.
+func ApiSong(row map[string]any, base string) map[string]any {
+	albumID := pyStr(row["album_id"])
+	artist := pyStr(row["artist"])
+	title := pyStr(row["title"])
+	art := ""
+	if albumID != "" {
+		art = base + "/art/" + albumID
+		var tag string
+		if v, ok := row["cover_tag"]; !ok || v == nil {
+			tag = state.CoverTag(albumID)
+		} else {
+			tag = pyStr(v)
+		}
+		if tag != "" {
+			art += "?v=" + tag
+		}
+	}
+	text := ""
+	if artist != "" && title != "" {
+		text = artist + " - " + title
+	} else if artist != "" {
+		text = artist
+	} else if title != "" {
+		text = title
+	}
+	return map[string]any{
+		"id":       pyStr(row["id"]),
+		"title":    title,
+		"artist":   artist,
+		"album":    pyStr(row["album"]),
+		"text":     text,
+		"art":      art,
+		"duration": intOrZero(row["duration"]),
+	}
+}
+
+// NowPlaying describes what is on air for a station.
+func NowPlaying(st *config.Station, states ...map[string]icecast.MountState) map[string]any {
+	var snap map[string]icecast.MountState
+	if len(states) > 0 && states[0] != nil {
+		snap = states[0]
+	} else {
+		snap = icecast.ListenStates()
+	}
+	_, mountState, live := icecast.LiveMount(snap, st)
+	raw := ""
+	if live {
+		raw = strings.TrimSpace(mountState.Title)
+	}
+	if raw == "" {
+		raw = mixer.NowTail(st)
+	}
+	if strings.Contains(raw, "://") {
+		raw = ""
+	}
+	artist, song := queue.SplitTitle(raw)
+
+	var found *struct {
+		ID      string
+		Artist  string
+		Title   string
+		AlbumID string
+	}
+	if tr, _ := state.FindTrack(artist, song); tr != nil {
+		artist, song = tr.Artist, tr.Title
+		found = &struct {
+			ID      string
+			Artist  string
+			Title   string
+			AlbumID string
+		}{ID: tr.ID, Artist: tr.Artist, Title: tr.Title, AlbumID: tr.AlbumID}
+	}
+	albumID := ""
+	if found != nil {
+		albumID = found.AlbumID
+	}
+
+	played := queue.Recent(st, 1)
+	var last map[string]any
+	if len(played) > 0 {
+		last = played[len(played)-1]
+	}
+	entry := map[string]any{}
+	if raw == "" && last != nil {
+		artist = pyStr(last["artist"])
+		song = pyStr(last["title"])
+		albumID = state.AlbumFor(pyStr(last["id"]))
+		entry = last
+	} else if last != nil {
+		if names.Norm(pyStr(last["artist"])+" "+pyStr(last["title"])) ==
+			names.Norm(artist+" "+song) {
+			entry = last
+		}
+	}
+
+	trackID := pyStr(entry["id"])
+	if trackID == "" && found != nil {
+		trackID = found.ID
+	}
+	if albumID == "" && trackID != "" {
+		albumID = state.AlbumFor(trackID)
+	}
+	if albumID == "" && found != nil {
+		albumID = found.AlbumID
+	}
+
+	if len(entry) == 0 && (song != "" || raw != "") {
+		titleForPick := song
+		if titleForPick == "" {
+			titleForPick = raw
+		}
+		if pick := ledger.PickFor(st, trackID, titleForPick); len(pick) > 0 {
+			entry = map[string]any{"source": "dj", "why": pick["reason"]}
+		} else {
+			entry = map[string]any{"source": "fallback_rotation", "why": ""}
+		}
+	}
+
+	album := ""
+	if albumID != "" {
+		if conn, err := state.Conn(); err == nil {
+			album, _ = store.AlbumName(conn, albumID)
+		}
+	}
+
+	source := pyStr(entry["source"])
+	queued := NextTrack(st)
+	queuedLabel := ""
+	if queued != nil {
+		queuedLabel = pyStr(queued["artist"]) + " — " + pyStr(queued["title"])
+	} else {
+		queuedLabel = queue.Queued(st)
+	}
+	listeners := 0
+	if live {
+		listeners = mountState.Listeners
+	}
+	return map[string]any{
+		"listeners": listeners,
+		"title":     raw,
+		"artist":    artist,
+		"song":      song,
+		"album":     album,
+		// Python's in-memory title index carries only four columns, so its
+		// now_playing "year" is always empty; keep the same shape.
+		"year":         "",
+		"queued":       queuedLabel,
+		"queued_track": queued,
+		"why":          pyStr(entry["why"]),
+		"source":       source,
+		"source_label": sourceLabel(source),
+		"track_id":     trackID,
+		"album_id":     albumID,
+		"cover_tag":    state.CoverTag(albumID),
+	}
+}
+
+// HistoryOf is most recent first, with the cover and a current flag.
+func HistoryOf(st *config.Station, limit int, now map[string]any) []map[string]any {
+	live := ""
+	if now != nil {
+		live = names.Norm(pyStr(now["artist"]) + " " + pyStr(now["song"]))
+	}
+	played := queue.Recent(st, limit)
+	rows := make([]map[string]any, 0, len(played))
+	for i := len(played) - 1; i >= 0; i-- {
+		row := map[string]any{}
+		for k, v := range played[i] {
+			row[k] = v
+		}
+		stamp := pyStr(row["t"])
+		row["stamp"] = stamp
+		clock := ""
+		if moment := ledger.ParseStamp(stamp); moment != nil {
+			clock = time.Unix(int64(math.Floor(*moment)), 0).UTC().Format("15:04")
+		}
+		row["clock"] = clock
+		albumID := state.AlbumFor(pyStr(row["id"]))
+		if albumID == "" {
+			if found, _ := state.FindTrack(pyStr(row["artist"]), pyStr(row["title"])); found != nil {
+				albumID = found.AlbumID
+				row["artist"] = found.Artist
+				row["title"] = found.Title
+			}
+		}
+		row["album_id"] = albumID
+		row["current"] = live != "" &&
+			names.Norm(pyStr(row["artist"])+" "+pyStr(row["title"])) == live
+		rawSource := pyStr(row["source"])
+		row["source_raw"] = rawSource
+		row["source"] = sourceLabel(rawSource)
+		rows = append(rows, row)
+	}
+	albumIDs := make([]string, 0, len(rows))
+	for _, row := range rows {
+		albumIDs = append(albumIDs, pyStr(row["album_id"]))
+	}
+	tags := state.CoverTags(albumIDs)
+	for _, row := range rows {
+		tag := tags[pyStr(row["album_id"])]
+		if tag == "" {
+			tag = "0"
+		}
+		row["cover_tag"] = tag
+	}
+	return rows
+}
+
+// StreamStates is one row per stream the station publishes.
+func StreamStates(st *config.Station, states map[string]icecast.MountState) []map[string]any {
+	out := make([]map[string]any, 0, len(st.StreamSet))
+	for _, codec := range st.StreamSet {
+		mount := st.MountFor(codec)
+		listeners := 0
+		live := false
+		if ms, ok := states[mount]; ok {
+			listeners = ms.Listeners
+			live = true
+		}
+		out = append(out, map[string]any{
+			"codec":     codec,
+			"label":     config.CodecLabel[codec],
+			"mount":     mount,
+			"listeners": listeners,
+			"live":      live,
+		})
+	}
+	return out
+}
+
+// PoolSize counts the non-empty lines in the station's fallback pool.
+func PoolSize(st *config.Station) int {
+	data, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, line := range strings.Split(string(data), "\n") {
+		if strings.TrimSpace(line) != "" {
+			count++
+		}
+	}
+	return count
+}
+
+func poolPreview(st *config.Station) map[string]any {
+	conn, err := state.Conn()
+	if err != nil {
+		return map[string]any{"tracks": 0, "artists": 0, "albums": 0, "years": []int{0, 0}}
+	}
+	rows := rules.RowsForStation(conn, st)
+	artists := map[string]bool{}
+	albums := map[string]bool{}
+	minYear, maxYear := 0, 0
+	for _, r := range rows {
+		artist := r.AlbumArtist
+		if artist == "" {
+			artist = r.Artist
+		}
+		if artist == "" {
+			artist = "?"
+		}
+		album := r.Album
+		if album == "" {
+			album = "?"
+		}
+		artists[artist] = true
+		albums[artist+" — "+album] = true
+		if r.Year != 0 {
+			if minYear == 0 || r.Year < minYear {
+				minYear = r.Year
+			}
+			if r.Year > maxYear {
+				maxYear = r.Year
+			}
+		}
+	}
+	return map[string]any{
+		"tracks":  len(rows),
+		"artists": len(artists),
+		"albums":  len(albums),
+		"years":   []int{minYear, maxYear},
+	}
+}
+
+func stationContext(st *config.Station) map[string]any {
+	now := NowPlaying(st)
+	stations, _ := state.Stations()
+	return map[string]any{
+		"station":  stationToMap(st),
+		"stations": stationMaps(stations),
+		"now":      now,
+		"labels":   config.CodecLabel,
+		"history":  HistoryOf(st, 15, now),
+		"pool":     PoolSize(st),
+	}
+}
+
+func packCounts(known, total int) map[string]any {
+	remaining := total - known
+	if remaining < 0 {
+		remaining = 0
+	}
+	percent := 0.0
+	if total != 0 {
+		percent = math.Floor(float64(known)*1000.0/float64(total)) / 10.0
+	}
+	return map[string]any{
+		"known":     known,
+		"total":     total,
+		"remaining": remaining,
+		"percent":   percent,
+	}
+}
+
+var (
+	coverageMu    sync.Mutex
+	coverageCache = map[*sql.DB]struct {
+		at   time.Time
+		data map[string]any
+	}{}
+)
+
+// CoverageContext combines genre, feature and embedding coverage for both the
+// API and the library page. The SQL counts are cached for five seconds per
+// connection, as in the Python process.
+func CoverageContext(conn *sql.DB) map[string]any {
+	now := time.Now()
+	coverageMu.Lock()
+	entry, ok := coverageCache[conn]
+	if ok && now.Sub(entry.at) < 5*time.Second {
+		base := entry.data
+		coverageMu.Unlock()
+		out := make(map[string]any, len(base)+1)
+		for k, v := range base {
+			out[k] = v
+		}
+		addAnalysisCoverage(conn, out)
+		return out
+	}
+	coverageMu.Unlock()
+
+	counts, err := store.CoverageCounts(conn)
+	if err != nil {
+		counts = store.CoverageCount{}
+	}
+	out := map[string]any{
+		"genres":     packCounts(counts.GenreKnown, counts.Total),
+		"popularity": packCounts(counts.PopularityKnown, counts.Total),
+	}
+	yearsOut := map[string]any{
+		"known": 0, "fallback": 0, "unknown": 0, "total": 0, "percent": 0.0, "pending": 0,
+	}
+	if ys, err := years.Status(conn); err == nil {
+		yearsOut = map[string]any{
+			"known": ys.Known, "fallback": ys.Fallback, "unknown": ys.Unknown,
+			"total": ys.Total, "percent": ys.Percent, "pending": ys.Pending,
+		}
+	}
+	out["years"] = yearsOut
+	coverageMu.Lock()
+	coverageCache[conn] = struct {
+		at   time.Time
+		data map[string]any
+	}{now, out}
+	coverageMu.Unlock()
+	result := make(map[string]any, len(out)+1)
+	for k, v := range out {
+		result[k] = v
+	}
+	addAnalysisCoverage(conn, result)
+	return result
+}
+
+func addAnalysisCoverage(conn *sql.DB, out map[string]any) {
+	extra := features.CoverageFor(conn, func(dir string) (string, error) {
+		if picker.RankerModelID == nil {
+			return "", fmt.Errorf("ranker model id hook not wired")
+		}
+		return picker.RankerModelID(dir)
+	})
+	if extra != nil {
+		out["analysis"] = extra
+	}
+}
+
+func writeStations(items []map[string]any) error {
+	if items == nil {
+		items = []map[string]any{}
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(map[string]any{"stations": items}); err != nil {
+		return err
+	}
+	return atomic.Write(filepath.Join(config.ConfigDir, "stations.json"), buf.String(), nil)
+}
+
+func rawStations() []map[string]any {
+	path := filepath.Join(config.ConfigDir, "stations.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return []map[string]any{}
+	}
+	var doc struct {
+		Stations []map[string]any `json:"stations"`
+	}
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return []map[string]any{}
+	}
+	if doc.Stations == nil {
+		return []map[string]any{}
+	}
+	return doc.Stations
+}
+
+var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
+
+func slugify(text string) string {
+	cleaned := slugRe.ReplaceAllString(strings.ToLower(strings.TrimSpace(text)), "-")
+	cleaned = strings.Trim(cleaned, "-")
+	if len(cleaned) > 32 {
+		cleaned = cleaned[:32]
+	}
+	return cleaned
+}
+
+func moveState(oldID, newID string) []string {
+	moved := []string{}
+	for _, pair := range [][2]string{
+		{"pools", ".m3u"},
+		{"history", ".jsonl"},
+		{"history", ".picks.jsonl"},
+		{"queue", ".txt"},
+	} {
+		folder, suffix := pair[0], pair[1]
+		src := filepath.Join(config.StateDir, folder, oldID+suffix)
+		dst := filepath.Join(config.StateDir, folder, newID+suffix)
+		if _, err := os.Stat(src); err != nil {
+			continue
+		}
+		if _, err := os.Stat(dst); err == nil {
+			continue
+		}
+		if err := os.Rename(src, dst); err == nil {
+			moved = append(moved, folder+"/"+newID+suffix)
+		}
+	}
+	return moved
+}
+
+func applyStationScript() string {
+	stations, err := state.ReloadStations()
+	if err != nil {
+		return fmt.Sprintf("mixer restart failed: %v", err)
+	}
+	password := os.Getenv("ICECAST_SOURCE_PASSWORD")
+	if _, err := liqgen.Write(stations, password); err != nil {
+		return fmt.Sprintf("mixer restart failed: %v", err)
+	}
+	return restartMixer()
+}
+
+func restartMixer() string {
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("web: mixer close panic: %v", r)
+			}
+		}()
+		mixer.Close()
+	}()
+	return "The mixer was told to restart; every station returns in a few seconds."
+}
+
+func intOrNone(value string) *int {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return nil
+	}
+	digits := value
+	if strings.HasPrefix(digits, "-") {
+		digits = digits[1:]
+	}
+	if digits == "" {
+		return nil
+	}
+	for _, r := range digits {
+		if r < '0' || r > '9' {
+			return nil
+		}
+	}
+	n, err := strconv.Atoi(value)
+	if err != nil {
+		return nil
+	}
+	return &n
+}
+
+// KnownLabels keeps only labels the library actually has, matching canonical
+// rollups the same way the console offers them.
+func KnownLabels(names []string) []string {
+	conn, err := state.Conn()
+	if err != nil {
+		return []string{}
+	}
+	stored, err := store.KnownLabels(conn)
+	if err != nil {
+		return []string{}
+	}
+	canonical := map[string]bool{}
+	for _, label := range stored {
+		canonical[genres.Fold(genres.Canonical(label, true))] = true
+	}
+	seen := map[string]bool{}
+	out := []string{}
+	for _, name := range names {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		if canonical[genres.Fold(genres.Canonical(name, true))] && !seen[name] {
+			seen[name] = true
+			out = append(out, name)
+		}
+	}
+	return out
+}
+
+func rebuildPools() map[string]int {
+	stations, err := state.ReloadStations()
+	if err != nil {
+		return map[string]int{}
+	}
+	conn, err := state.Conn()
+	if err != nil {
+		return map[string]int{}
+	}
+	return pool.WritePools(conn, stations, func(string) {})
+}
+
+func genreCounts(conn *sql.DB) []map[string]any {
+	counts, _ := store.LabelCounts(conn)
+	type entry struct {
+		tracks  int
+		members map[string]int
+	}
+	rolled := map[string]*entry{}
+	for _, row := range counts {
+		name := genres.Pretty(genres.Canonical(row.Label, true))
+		e := rolled[name]
+		if e == nil {
+			e = &entry{members: map[string]int{}}
+			rolled[name] = e
+		}
+		e.tracks += row.Count
+		e.members[row.Label] = row.Count
+	}
+	albums := map[string]map[string]bool{}
+	sources := map[string]map[string]bool{}
+	if rows, err := store.AlbumGenreSources(conn); err == nil {
+		for _, row := range rows {
+			name := genres.Pretty(genres.Canonical(row.Label, true))
+			if albums[name] == nil {
+				albums[name] = map[string]bool{}
+			}
+			albums[name][row.AlbumID] = true
+			if sources[name] == nil {
+				sources[name] = map[string]bool{}
+			}
+			sources[name][row.Source] = true
+		}
+	}
+	names := make([]string, 0, len(rolled))
+	for name := range rolled {
+		names = append(names, name)
+	}
+	sort.SliceStable(names, func(i, j int) bool {
+		a, b := rolled[names[i]], rolled[names[j]]
+		if a.tracks != b.tracks {
+			return a.tracks > b.tracks
+		}
+		return names[i] < names[j]
+	})
+	out := make([]map[string]any, 0, len(names))
+	for _, name := range names {
+		e := rolled[name]
+		memberNames := make([]string, 0, len(e.members))
+		for m := range e.members {
+			memberNames = append(memberNames, m)
+		}
+		sort.SliceStable(memberNames, func(i, j int) bool {
+			ci, cj := e.members[memberNames[i]], e.members[memberNames[j]]
+			if ci != cj {
+				return ci > cj
+			}
+			return memberNames[i] < memberNames[j]
+		})
+		members := make([]map[string]any, 0, len(memberNames))
+		for _, m := range memberNames {
+			if m == name {
+				continue
+			}
+			members = append(members, map[string]any{"label": m, "tracks": e.members[m]})
+		}
+		srcList := make([]string, 0, len(sources[name]))
+		for s := range sources[name] {
+			srcList = append(srcList, s)
+		}
+		sort.Strings(srcList)
+		out = append(out, map[string]any{
+			"label":   name,
+			"tracks":  e.tracks,
+			"albums":  len(albums[name]),
+			"sources": srcList,
+			"members": members,
+		})
+	}
+	return out
+}

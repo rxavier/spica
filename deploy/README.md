@@ -27,9 +27,20 @@ openssl rand -hex 16   # SPICA_ADMIN_PASSWORD
 Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`. `TZ` only affects
 container log timestamps; the console shows each browser's own clock.
 
+**Where the credentials go**, all in that one `.env`, mode 600:
+
+- `ICECAST_SOURCE_PASSWORD` — what the mixer publishes with. Written into `icecast.xml`
+  on first run, so set it before the first start.
+- `ICECAST_ADMIN_PASSWORD` — Icecast's own `/admin` pages.
+- `SPICA_ADMIN_PASSWORD` — the console. Empty disables admin writes.
+- `NAVIDROME_URL`, `NAVIDROME_USER`, `NAVIDROME_PASS` — a Navidrome account for the
+  radio. The Subsonic token is minted from a salt kept in `state/` and never expires, so
+  treat a leaked stream URL like a leaked password. Give the radio its own user.
+- `MB_USER_AGENT` — optional contact string for MusicBrainz.
+
 `.env` is not quite the only place a credential lives: the radio's Subsonic token is
 derived from a salt kept in `state/` and never expires, so `state/` is worth as much as
-`.env` — see the credentials list in the main README.
+`.env`.
 
 `SPICA_PUBLIC_URL` matters if you will listen from another machine: it is the address
 Icecast puts in its stream URLs, and the first-run `icecast.xml` hostname is derived
@@ -78,10 +89,10 @@ In the admin:
 
 ## Audio analysis
 
-Analysis is on by default. The picker image is the picker's half: numpy, the web stack
-and nothing else, on Alpine (~200 MB) for amd64 and arm64. The worker runs a second
-image, the same base plus the `spica_analyzer` package (AGPL, see
-`spica_analyzer/NOTICE`); it carries no ffmpeg and no ONNX runtime.
+Analysis is on by default. Both images are small Alpine containers with a static Go
+binary (amd64 and arm64). The picker image is MIT and contains no analyzer code. The
+worker runs a second image with the `spica-worker` binary and the AGPL analyzer
+extractor (see `deploy/extractor/NOTICE`); it carries no ffmpeg and no ONNX runtime.
 
 The analyzer runs `streaming_extractor_music` v2.1_beta2. The worker image builds it
 from the pinned Essentia commit (`e3940c0`) and the same libav/fftw/taglib versions
@@ -97,10 +108,14 @@ the worker image can still fetch the published binary at runtime.
 
 The MIT ranker weights (~7 MB) and the Spotify-style tagger weights (~1.3 MB,
 research licence) are fetched into `state/models/` on first use. The released ranker
-uses the low-level descriptors and the year only; the old high-level classifier
-models are not fetched or run. The tagger supplies the station's instrumental filter and
-energy/valence transition penalty. Set
+uses the 377 low-level descriptors, the 133 vector means and the year; the old
+high-level classifier models are not fetched or run. The tagger supplies the station's
+instrumental filter and the energy, valence, acousticness and danceability transition
+axes; BPM comes directly from Essentia. Set
 `SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
+See [`docs/models.md`](../docs/models.md) and
+[`docs/extractor.md`](../docs/extractor.md) for the analysis pipeline, model
+contracts and extractor measurements.
 
 If you build locally, build two:
 
@@ -148,7 +163,7 @@ that old `clock_` sink.
 
 ## Model updates
 
-The image ships the revisions it was tested with in `spica/model-pins.json`, so a
+The image ships the revisions it was tested with in `internal/models/model-pins.json`, so a
 fresh deployment pins them without any setup. To move to other revisions, copy
 that file to `state/models/manifest.json` and edit it:
 
@@ -161,7 +176,10 @@ that file to `state/models/manifest.json` and edit it:
 }
 ```
 
-The state file wins over the image's pins. `SPICA_RANKER_REVISION` /
+An older `analysis.db` from before the vector-block contract (version `/1`) is
+migrated in place with an empty `vectors` column so it stays readable; its old rows are
+not current-version features, so the worker queues a fresh analysis backfill instead of
+failing. The state file wins over the image's pins. `SPICA_RANKER_REVISION` /
 `SPICA_TAGGER_REVISION` override both for one run (optionally with
 `SPICA_<KIND>_SHA256`); a revision pinned without a `sha256` is refused.
 
@@ -187,8 +205,11 @@ release tolerates the previous tagger contract, so the app and the artifact can 
 shipped in either order.
 
 ```sh
-docker compose run --rm picker python -m spica.models status
-docker compose run --rm picker python -m spica.models rollback ranker
+docker compose run --rm picker spica models status
+docker compose run --rm picker spica models rollback ranker
+docker compose run --rm worker spica-worker reflatten --limit 100
+docker compose run --rm worker spica-worker compare-extractor \
+    /opt/spica-extractor/streaming_extractor_music /tmp/published/streaming_extractor_music track.flac
 ```
 
 `status` prints each pin, the resolved directory, the schema and the model id.
@@ -221,18 +242,117 @@ Traefik all work. Two things to know:
 
 Audio at `:8000` is what players use; the web UI only needs `:8030`.
 
-## Ports and data
+## Configuration
 
-| path | what it holds |
-|---|---|
-| `config/` | stations, Icecast, the generated Liquidsoap script, provider keys |
-| `state/` | the index, `analysis.db`, `models/`, pools, play history, queue, cover art |
+The `.env` next to `compose.yaml` is the whole surface; `config/stations.json` holds the
+rack and is edited in the console.
 
-Both are bind mounts, so a backup is `tar` of those two directories. `state/` also
-holds `index.db`, which is rebuilt from Navidrome at any time with *Recheck the
-library now*; `config/` is the part worth keeping.
+| variable | default | what |
+|---|---|---|
+| `NAVIDROME_URL` / `_USER` / `_PASS` | — | the Subsonic API (required) |
+| `SPICA_ADMIN_PASSWORD` | — | console password; empty disables writes |
+| `ICECAST_SOURCE_PASSWORD` | — | Icecast source password (the mixer) |
+| `ICECAST_ADMIN_PASSWORD` | generated | Icecast's own admin pages, first run |
+| `TZ` | `UTC` | container log timestamps; the console uses each browser's clock |
+| `SPICA_PUBLIC_URL` | — | the address in stream URLs and links; also the first-run Icecast hostname |
+| `SPICA_INDEXABLE` | `0` | allow directories to index the stations (streaminfo flags only) |
+| `MB_USER_AGENT` | the project default | MusicBrainz contact |
+| `SPICA_ANALYSIS` | `1` | run the feature backfill |
+| `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
+| `SPICA_ANALYSIS_WORKERS` | `min(2, cpu)` | processes per analysis job |
+| `SPICA_LOUDNESS` | `1` | apply the replay gain |
+| `SPICA_LOUDNESS_TARGET` | `-14` | integrated loudness target |
+| `SPICA_STREAM_RATE` | `44100` | MP3/FLAC encoder rate; the library's own rate avoids resampling |
+| `SPICA_STATE` / `SPICA_CONFIG` | `./state` / `./config` | set by the compose |
+| `SPICA_LISTEN` | `:8030` | internal bind-address override (default matches the container) |
 
-## Stopping
+`PUID`, `PGID`, `SPICA_TAG`, `ICECAST_PORT` and `SPICA_PORT` are compose settings; the
+model revision overrides are covered under [Model updates](#model-updates). The slice
+sizes, MusicBrainz TTL, poll cadence, gain margins, encoder idle window and the 30 s
+minimum track are constants in `internal/config/config.go`; they are tuned together
+rather than per install. Station picker controls (`pick_mode`, `pick_k`,
+`pick_temperature`, `always_pick`, penalties and rules) live in `stations.json`; see
+[`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md).
 
-`docker compose down` stops everything and keeps your data. Stations go off air
-when the containers stop; nothing is written to your music library, ever.
+## Operations
+
+The picker is the web process; the worker is a second container that runs one job at a
+time. Jobs are resumable by construction: each one recomputes what is missing when it
+starts, and the sliced ones requeue the rest. Kinds are `refresh`, `musicbrainz`
+(genres), `years` (release years), `popularity`, `analysis` and `reembed` (a changed
+year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
+when the track count moves, so replacements and edits are caught too. The rebuild
+stores a digest of the library content; when a scan changed nothing, the analysis store
+and the rotations are left alone.
+
+The worker image (`ghcr.io/rxavier/spica:<tag>-worker`) carries the analyzer. The picker
+image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by default;
+the state lives in `state/analysis.db` and `state/models/`.
+
+A station nobody listens to is cheap: after 90 seconds without a listener the encoders
+close and the picker's synthetic clock advances the station by track duration without
+decoding anything, recording picks and plays as usual; a listener joining mid-track
+gets the current track cue-in'ed to its position. Set `always_pick: false` on a station
+to pick only while a listener is present; it still moves through its rotation off air.
+Idle, the Go picker uses roughly 20 MB and a fraction of one core with two stations
+(the Python 0.27 baseline was about 190 MB on a populated library; see
+[`docs/performance.md`](../docs/performance.md) for the measured gate). One analysis
+process adds the ranker/tagger weights (~8 MB) plus the extractor's own short-lived
+process.
+
+## Library and genres
+
+Genres live in `track_genres` (canonical, with source) and `track_raw_genres` (as the
+library spells it). The console merges and renames labels; a removed label is a veto a
+rebuild will not put back. Genres are the station rule; file tags, MusicBrainz artist
+genres and release-group genres fill the gaps, then the artist's own labels are copied
+onto the last untagged tracks. File-tag inheritance runs at rebuild time (album and
+artist majority); the genre job copies the artist's existing provider labels. Both use
+the same frequency-and-share rule. What none of those can answer stays unknown.
+
+The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
+index, which is a disposable projection. Every track keeps two names: `artist`, the
+credit on the recording, and `album_artist`, the identity everything groups by — the
+station rules, the guards, counts and genres.
+
+Popularity comes from ListenBrainz and is kept in the index. The ranker does not read it
+as a model input; stations use it as a relative band (see
+[`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md)).
+
+## State and backups
+
+```text
+config/                     stations.json, icecast.xml, spica.liq, logos/
+state/
+  index.db                  the library index, genres, popularity, cover art
+  analysis.db               the 443 scalars, the 133 vector means and the 256-d embeddings
+  analysis.db.bak           one copy taken before a large prune
+  models/                   the extractor, the ranker and the tagger weights
+  pools/<station>.m3u       the fallback rotation
+  queue/<station>.txt       the one track waiting for the mixer
+  now/<station>.txt         what the mixer has on air
+  history/<station>.jsonl   plays; .picks.jsonl is what the picker chose and why
+  art/, logs/
+```
+
+Both ledgers are append-only but bounded. The play log keeps its newest 10,000 airings
+(about a month at a typical pace) and is cut back once it passes 3.5 MB, so it holds up
+to roughly 20k airings; the pick log keeps its newest 2,500 picks (about a week) and is
+cut back once it passes 25 MB, so it holds up to roughly 6,000 picks. The picker only
+needs the last few dozen picks, so the tails are the whole working set.
+
+`config/` and `state/` are bind mounts, so a backup is a `tar` of those two directories.
+The index is disposable; the feature store is hours of CPU, so a backup should include
+`state/analysis.db` (or accept a re-analysis) and `config/`. Deleting `analysis.db` is
+safe: the analyzer treats it as missing and the stations fall back to random until the
+backfill catches up. A prune is conservative: it runs only when at least nine in ten
+stored ids are still in the playable index, it skips a refresh that lost albums, and a
+batch delete first leaves one rolling `analysis.db.bak` beside the store. If you remove
+more than a tenth of the library on purpose, that guard keeps the old rows; delete
+`analysis.db` to force a clean re-analysis (or lower `PruneKeep` in
+`internal/features/features.go`).
+
+## Ports and stopping
+
+`docker compose down` stops everything and keeps your data. Stations go off air when the
+containers stop; nothing is written to your music library, ever.

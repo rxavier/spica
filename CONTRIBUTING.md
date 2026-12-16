@@ -36,21 +36,20 @@ README moves in the same PR.
 ## Tests
 
 ```sh
-uv sync --group dev
-uv run pytest
+gofmt -l cmd internal    # must print nothing
+go vet ./...
+go test -race ./...
 ```
 
-The project targets Python 3.14 (`.python-version`); `uv` picks it up. numpy is the
-only extra any test needs.
+The project targets Go 1.26+ (the module is built with Go 1.27 in CI). Tests are
+hermetic: no model, no network, no Navidrome and no station.
 
-Hermetic on purpose: no model, no network, no Navidrome and no station. The shared
-fixtures point `config.STATE_DIR` at a temporary directory, so no test can touch a real
-`state/` — the directory that is on air. A fixture that moves the state must move
-`genres.alias_path()` and the other import-time paths with it. What is covered is the
-part that has to be right: the candidate set and its guards, the fallback, top-k and
-argmax, the feature store and its versions, the analyzer's flatten/dedupe/embed path,
-and the numpy forward pass against the published ONNX graph. The latter two skip
-unless `SPICA_RANKER_DIR` points at the real artefacts.
+Hermetic on purpose: no model, no network, no Navidrome and no station. Tests use
+temporary state/config directories, so no test can touch a real `state/` — the
+directory that is on air. What is covered is the part that has to be right: the
+candidate set and its guards, the fallback, top-k and argmax, the feature store and
+its versions, the analyzer's flatten/dedupe/embed path, and numeric parity for the
+ranker/tagger forward pass.
 
 A test that cannot fail is not worth its runtime: break the behaviour deliberately and
 watch the test go red before trusting it.
@@ -70,21 +69,26 @@ templates.
    and what it deliberately does not do.
 5. Comments explain *why*, not *what*, and never narrate a previous implementation. If
    a comment does not help a stranger predict behaviour, delete it.
-6. Product words in code have one plain name each. The mapping lives in
-   [`docs/glossary.md`](docs/glossary.md); user-facing copy may keep the radio voice.
+6. Product words in code have one plain name each; user-facing copy may keep the radio
+   voice.
 
 ## Running it locally
 
 ```sh
-uv sync
+go build -o spica ./cmd/spica
+go build -o spica-worker ./cmd/spica-worker
 SPICA_CONFIG=./config SPICA_STATE=./state \
   ICECAST_SOURCE_PASSWORD=dev NAVIDROME_URL=http://localhost:4533 \
-  uv run python -m spica.app
+  ./spica serve
 ```
 
-`python -m spica.bootstrap` writes the three config files a fresh install needs if
-they are missing. The containers are described in `deploy/README.md`; the full
-picture of how a pick happens is in `README.md`.
+`./spica bootstrap` writes the three config files a fresh install needs if they are
+missing, and `./spica-worker` runs background jobs. The CLI also exposes `spica models
+status|sync|rollback`, `spica liqgen`, `spica audit` and `spica simulate`; the worker
+binary exposes `reflatten` and `compare-extractor`. Package responsibilities mirror the
+plan in [`docs/go-port-plan.md`](docs/go-port-plan.md): `cmd/spica` is MIT and must not
+import `internal/analyzer`; `cmd/spica-worker` carries the AGPL analyzer path. The containers are described in
+`deploy/README.md`; the full picture of how a pick happens is in `README.md`.
 
 ## Releasing
 
@@ -99,6 +103,7 @@ git push origin v<version>
 `.github/workflows/release.yml` builds `linux/amd64` and `linux/arm64` and pushes
 `ghcr.io/rxavier/spica` with the version, the minor tag, and `latest`.
 
-The version lives in `pyproject.toml` and `uv.lock`, and it is bumped in the pull request
-that changes behaviour — not in a release pull request afterwards. A published tag is
-immutable: anything that misses it is a patch release, never a moved tag.
+The release version and image tags live in the git tags and `deploy/compose.yaml`, and
+the version is bumped in the pull request that changes behaviour — not in a release
+pull request afterwards. A published tag is immutable: anything that misses it is a
+patch release, never a moved tag.

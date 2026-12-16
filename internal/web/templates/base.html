@@ -1,0 +1,78 @@
+{{define "base.html"}}
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#e3d7bf">
+  <title>Spica | {{block "title" .}}Radio{{end}}</title>
+  {{block "favicon" .}}<link rel="icon" href="/static/favicon-48.png" type="image/png">{{end}}
+  <link rel="apple-touch-icon" href="/static/logo-128.png">
+  <link rel="preload" href="/static/oswald-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/player.js" defer></script>
+  {{block "head" .}}{{end}}
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brandmark" href="/" aria-label="Spica">
+        <img src="/static/logo-128.png" alt="">
+      </a>
+      <div class="wordmark"><h1>Spica</h1></div>
+    </div>
+  </header>
+
+  {{/* player.js holds a reference to this node; any body-level swap would replace it
+       under the player and desync the page from what is actually playing. */}}
+  <audio id="stream" preload="none" playsinline hx-preserve></audio>
+
+  <main class="shell {{block "main_class" .}}{{end}}">
+
+    {{block "nav" .}}
+    {{$here := .here}}
+    {{$admin_area := and (hasPrefix $here "/admin") (not (hasSuffix $here "/login"))}}
+    {{if $admin_area}}
+      <nav class="sitenav" hx-boost:inherited="true" hx-target:inherited="main.shell"
+           hx-select:inherited="main.shell" hx-swap:inherited="outerHTML transition:true show:none"
+           hx-push-url:inherited="true">
+        <a href="/admin/stations"{{if hasPrefix $here "/admin/stations"}} class="on" aria-current="page"{{end}}>stations</a>
+        <a href="/admin/queue"{{if hasPrefix $here "/admin/queue"}} class="on" aria-current="page"{{end}}>queue</a>
+        <a href="/admin/library"{{if hasPrefix $here "/admin/library"}} class="on" aria-current="page"{{end}}>library</a>
+        <a href="/admin/genres"{{if hasPrefix $here "/admin/genres"}} class="on" aria-current="page"{{end}}>genres</a>
+        {{/* Signing out is a normal POST: a boosted swap would leave the console's
+             nav around the login form. */}}
+        <form method="post" action="/admin/logout" hx-boost="false"><button class="link" type="submit">Sign out</button></form>
+      </nav>
+    {{end}}
+    {{end}}
+
+    {{block "body" .}}{{end}}
+  </main>
+
+  <script>
+    // If the custom player never initialises (a stale script, a browser saying no),
+    // fall back to the element every browser ships with.
+    window.addEventListener("load", () => {
+      setTimeout(() => {
+        const bar = document.querySelector("[data-player]");
+        if (!bar || bar.dataset.ready === "1") return;
+        const id = bar.dataset.station;
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.style.width = "100%";
+        audio.style.margin = "1rem 0";
+        bar.replaceWith(audio);
+        // The relay opens the mount if it is closed, so this is the same URL the
+        // real player uses. A bare /<station>.mp3 answers 404 on this port: those
+        // URLs belong to Icecast, which is a different port and only serves a mount
+        // while somebody already has it open.
+        audio.src = "/listen/" + id;
+      }, 3000);
+    });
+  </script>
+</body>
+</html>
+{{end}}
+{{define "base"}}{{template "base.html" .}}{{end}}
