@@ -127,6 +127,36 @@ func EnsureFeatureSchema(conn *sql.DB) error {
 				return err
 			}
 		}
+		// A store from before the vector block has no vectors column; add it empty
+		// so old rows stay readable until re-analysis replaces them.
+		hasVectors := false
+		rows, err := tx.Query("PRAGMA table_info(track_features)")
+		if err != nil {
+			return err
+		}
+		for rows.Next() {
+			var cid, notnull int
+			var name, ctype sql.NullString
+			var dflt any
+			var pk int
+			if err := rows.Scan(&cid, &name, &ctype, &notnull, &dflt, &pk); err != nil {
+				rows.Close()
+				return err
+			}
+			if name.String == "vectors" {
+				hasVectors = true
+			}
+		}
+		if err := rows.Err(); err != nil {
+			rows.Close()
+			return err
+		}
+		rows.Close()
+		if !hasVectors {
+			if _, err := tx.Exec("ALTER TABLE track_features ADD COLUMN vectors BLOB NOT NULL DEFAULT x''"); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }

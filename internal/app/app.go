@@ -16,6 +16,7 @@ import (
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/bootstrap"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/models"
@@ -324,6 +325,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	_ = features.EnsureExistingStore()
 	if _, err := state.Library(); err != nil {
 		return err
 	}

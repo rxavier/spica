@@ -308,6 +308,7 @@ func Main() int {
 	if stale, err := store.RequeueRunningJobs(conn); err == nil && stale > 0 {
 		fmt.Printf("%d interrupted job(s) queued again\n", stale)
 	}
+	_ = features.EnsureExistingStore()
 	QueueModelWork(conn)
 	fmt.Printf("worker ready — polling for jobs every %ds\n", PollSeconds)
 	lastStale := int64(0)

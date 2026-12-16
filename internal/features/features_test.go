@@ -150,6 +150,42 @@ func TestTodoCoverageAndPrune(t *testing.T) {
 	}
 }
 
+func TestLegacyAnalysisSchemaIsMigrated(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "analysis.db")
+	raw, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = raw.Exec(`CREATE TABLE track_features (
+		track_id TEXT PRIMARY KEY, audio_md5 TEXT NOT NULL DEFAULT '',
+		extractor TEXT NOT NULL DEFAULT '', version TEXT NOT NULL,
+		lowlevel BLOB NOT NULL, replay_gain REAL,
+		year INTEGER NOT NULL DEFAULT 0, analyzed_at INTEGER NOT NULL DEFAULT 0);
+		INSERT INTO track_features (track_id, version, lowlevel)
+		VALUES ('old', 'ab-music-1.0/lowlevel/1', x'00000000');`)
+	raw.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := Connect(path, false, false)
+	if err != nil || conn == nil {
+		t.Fatalf("connect legacy: %v %v", conn, err)
+	}
+	defer conn.Close()
+	// Migration added the vectors column and old empty-vector rows are skipped by
+	// tag/embedding work lists instead of failing with SQL logic errors.
+	if _, err := conn.Exec(`INSERT INTO feature_dims (kind, name, ordinal) VALUES ('low','l',0), ('vectors','v',0)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := PendingTags(conn, "v1"); err != nil {
+		t.Fatalf("pending tags on legacy store: %v", err)
+	}
+	if n, err := CountEmbeddingTodo(conn, "model", ""); err != nil || n != 0 {
+		t.Fatalf("legacy rows are not current-version embeddings: n=%d err=%v", n, err)
+	}
+}
+
 func ptr(v float64) *float64 { return &v }
 
 var _ = config.Analysis

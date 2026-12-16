@@ -98,7 +98,7 @@ func OpenStore(path string, create, readonly bool, timeout float64, ensure func(
 	if err != nil {
 		return nil, err
 	}
-	if create && ensure != nil {
+	if !readonly && ensure != nil {
 		if existed := info != nil; !existed || !isReady(path) {
 			if err := ensure(conn); err != nil {
 				conn.Close()

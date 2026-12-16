@@ -71,6 +71,19 @@ func (e *Embeddings) Row(idx int) []float32 {
 
 func StorePath() string { return filepath.Join(config.StateDir, "analysis.db") }
 
+// EnsureExistingStore migrates an analysis.db that is already on disk, so later
+// read-only opens see the current schema. It never creates a store.
+func EnsureExistingStore() error {
+	if _, err := os.Stat(StorePath()); err != nil {
+		return nil
+	}
+	conn, err := Connect("", false, false)
+	if err != nil || conn == nil {
+		return err
+	}
+	return conn.Close()
+}
+
 // Connect opens the optional feature store: nil when absent and create is false.
 func Connect(path string, create, readonly bool) (*sql.DB, error) {
 	if path == "" {

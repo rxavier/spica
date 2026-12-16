@@ -144,7 +144,7 @@ func PendingTagRows(conn *sql.DB, version string) ([]PendingTagRow, error) {
 	rows, err := conn.Query(
 		"SELECT f.track_id, f.lowlevel, f.vectors FROM track_features f"+
 			" LEFT JOIN track_tags t ON t.track_id = f.track_id AND t.version = ?"+
-			" WHERE t.track_id IS NULL", version)
+			" WHERE t.track_id IS NULL AND length(f.vectors) > 0", version)
 	if err != nil {
 		return nil, err
 	}
@@ -168,6 +168,6 @@ func PendingTagCount(conn *sql.DB, version string) (int, error) {
 	err := conn.QueryRow(
 		"SELECT count(*) FROM track_features f"+
 			" LEFT JOIN track_tags t ON t.track_id = f.track_id AND t.version = ?"+
-			" WHERE t.track_id IS NULL", version).Scan(&count)
+			" WHERE t.track_id IS NULL AND length(f.vectors) > 0", version).Scan(&count)
 	return count, err
 }
