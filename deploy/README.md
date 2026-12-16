@@ -140,11 +140,11 @@ The startup log warns while either block is missing. The station `tagline`, `tag
 `language`, `country` and `logo` fields are optional and need no migration.
 
 **Upgrading an existing install to the synthetic off-air clock:** `config/spica.liq` is
-generated once and kept. An old script still has its `output.dummy` clock, which would
-run beside the picker's new off-air clock. Regenerate the script (save/apply a station in
-the console, or `POST /liq`) and restart the mixer container after updating the picker
-image. The picker logs a warning at startup while `spica.liq` still contains
-`output.dummy`.
+generated once and kept. An old script still has its `clock_*` `output.dummy` sink, which
+would run beside the picker's new off-air clock. Regenerate the script (save/apply a
+station in the console, or `POST /liq`) and restart the mixer container after updating
+the picker image. The picker logs a warning at startup while `spica.liq` still contains
+that old `clock_` sink.
 
 ## Model updates
 
