@@ -133,27 +133,34 @@ def render(stations: list[config.Station], password: str) -> str:
             # the station is stamped from the source rather than from Icecast: a
             # closed mount has no title. Same "artist - title" shape Icecast would
             # have shown, because that is what plays.note() already parses.
-            # A live handoff carries a one-shot marker with the track it is
-            # replaying at a listener's position; that second announce is the only
-            # one swallowed, so a genuine repeated track still starts a new play.
+            # While a synthetic handoff stages its source, the marker exists and
+            # suppresses every stamp (including the old paused track), so a
+            # legitimate repeated track still starts a new play when no handoff is
+            # in progress.
+            f"last_{st.id} = ref(\"\")",
             f"def stamp_{st.id}(m) =",
             '  a = m["artist"]',
             '  t = m["title"]',
             '  if a != "" and t != "" then',
             '    line = a ^ " - " ^ t',
+            f'    last_{st.id} := line',
             f'    marker = "{st.handoff_file}"',
-            "    if file.exists(marker) then",
-            "      mark = string.trim(file.contents(marker))",
-            "      file.remove(marker)",
-            "      if mark != line then",
-            f'        file.write("{st.now_file}", data=line ^ "\\n", append=true)',
-            "      end",
-            "    else",
+            "    if not file.exists(marker) then",
             f'      file.write("{st.now_file}", data=line ^ "\\n", append=true)',
             "    end",
             "  end",
             "end",
             f"s_{st.id}.on_metadata(synchronous=true, stamp_{st.id})",
+            # The handoff asks which line the source has actually reached, so it
+            # can prove the cue-in request is current before the encoder opens.
+            f"def live_line_{st.id}(_) =",
+            f"  last_{st.id}()",
+            "end",
+            f'server.register(description="current stamped line", "live_line_{st.id}", live_line_{st.id})',
+            # Normally stopped. During a synthetic->live handoff it briefly drives
+            # the source so the skip/switch happens before Icecast connects; no
+            # audio from the old paused track can reach the encoder.
+            f'output.dummy(id="stage_{st.id}", start=false, fallible=true, s_{st.id})',
         ]
         out += outputs_for(st, password)
     return "\n".join(out)

@@ -54,6 +54,17 @@ def test_write_now_hands_back_unread_live_lines(tmp_path, monkeypatch):
     assert mixer.now_tail(station) == "Synthetic - Next"
 
 
+def test_skip_targets_the_staging_clock(monkeypatch):
+    calls = []
+    monkeypatch.setattr(
+        mixer, "command",
+        lambda line, timeout=3.0: calls.append(line) or "Done",
+    )
+    station = type("S", (), {"id": "test", "stream_set": ("mp3",)})()
+    assert mixer.skip(station) is True
+    assert calls == ["stage_test.skip"]
+
+
 def test_wait_new_request_matches_the_pushed_uri(monkeypatch):
     meta = {
         1: 'status="ready"\ninitial_uri="http://old"',
