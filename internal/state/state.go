@@ -1,0 +1,263 @@
+// Package state holds the process-wide handles shared by the API, UI and pick loop.
+package state
+
+import (
+	"database/sql"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/names"
+	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/store"
+)
+
+type trackIndex struct {
+	byBoth     map[[2]string]model.Track
+	byTitle    map[string]model.Track
+	byID       map[string]model.Track
+	loose      map[[2]string]model.Track
+	looseTitle map[string]model.Track
+	byArtist   map[string][]model.Track
+}
+
+type state struct {
+	conn     *sql.DB
+	stations []*config.Station
+	tracks   *trackIndex
+	library  *picker.Library
+}
+
+var (
+	mu  sync.Mutex
+	cur state
+)
+
+func DBPath() string { return filepath.Join(config.StateDir, "index.db") }
+
+// Reset drops every cached handle (used between temporary state dirs in tests).
+func Reset() {
+	mu.Lock()
+	defer mu.Unlock()
+	cur = state{}
+}
+
+func Conn() (*sql.DB, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if cur.conn == nil {
+		conn, err := navidrome.Connect(DBPath())
+		if err != nil {
+			return nil, err
+		}
+		cur.conn = conn
+	}
+	return cur.conn, nil
+}
+
+func Stations() ([]*config.Station, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if cur.stations == nil {
+		stations, err := config.LoadStations("")
+		if err != nil {
+			return nil, err
+		}
+		cur.stations = stations
+	}
+	return cur.stations, nil
+}
+
+func ReloadStations() ([]*config.Station, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	stations, err := config.LoadStations("")
+	if err != nil {
+		return nil, err
+	}
+	cur.stations = stations
+	return stations, nil
+}
+
+func tracks() (*trackIndex, error) {
+	mu.Lock()
+	defer mu.Unlock()
+	if cur.tracks == nil {
+		conn, err := navidrome.Connect(DBPath())
+		if err != nil {
+			return nil, err
+		}
+		cur.conn = conn
+		idx, err := store.AllForIndex(conn)
+		if err != nil {
+			return nil, err
+		}
+		ti := &trackIndex{
+			byBoth: map[[2]string]model.Track{}, byTitle: map[string]model.Track{},
+			byID: map[string]model.Track{}, loose: map[[2]string]model.Track{},
+			looseTitle: map[string]model.Track{}, byArtist: map[string][]model.Track{},
+		}
+		for _, r := range idx {
+			t := model.Track{ID: r.ID, Title: r.Title, Artist: r.Artist, AlbumID: r.AlbumID}
+			k := [2]string{names.Norm(r.Artist), names.Norm(r.Title)}
+			if _, ok := ti.byBoth[k]; !ok {
+				ti.byBoth[k] = t
+			}
+			if _, ok := ti.byTitle[names.Norm(r.Title)]; !ok {
+				ti.byTitle[names.Norm(r.Title)] = t
+			}
+			lk := [2]string{names.NormLoose(r.Artist), names.NormLoose(r.Title)}
+			if _, ok := ti.loose[lk]; !ok {
+				ti.loose[lk] = t
+			}
+			if _, ok := ti.looseTitle[names.NormLoose(r.Title)]; !ok {
+				ti.looseTitle[names.NormLoose(r.Title)] = t
+			}
+			ti.byArtist[names.Norm(r.Artist)] = append(ti.byArtist[names.Norm(r.Artist)], t)
+			ti.byID[r.ID] = t
+		}
+		cur.tracks = ti
+	}
+	return cur.tracks, nil
+}
+
+func ForgetTracks() {
+	mu.Lock()
+	cur.tracks = nil
+	mu.Unlock()
+}
+
+// FindTrack looks up a track named by Icecast in the in-memory title index.
+func FindTrack(artist, title string) (*model.Track, error) {
+	ti, err := tracks()
+	if err != nil {
+		return nil, err
+	}
+	if title == "" {
+		return nil, nil
+	}
+	var hit model.Track
+	var ok bool
+	if t, exists := ti.byBoth[[2]string{names.Norm(artist), names.Norm(title)}]; exists {
+		hit, ok = t, true
+	} else if t, exists := ti.byTitle[names.Norm(title)]; exists {
+		hit, ok = t, true
+	} else if t, exists := ti.loose[[2]string{names.NormLoose(artist), names.NormLoose(title)}]; exists {
+		hit, ok = t, true
+	} else if t, exists := ti.looseTitle[names.NormLoose(title)]; exists {
+		hit, ok = t, true
+	}
+	if ok {
+		// Resolve the full row from the index so callers get album/year fields too.
+		conn, err := Conn()
+		if err == nil {
+			if full, err := store.TrackByID(conn, hit.ID); err == nil && full != nil {
+				return full, nil
+			}
+		}
+		return &hit, nil
+	}
+	for _, row := range ti.byArtist[names.Norm(artist)] {
+		if names.WildcardMatch(title, row.Title) {
+			conn, err := Conn()
+			if err == nil {
+				if full, err := store.TrackByID(conn, row.ID); err == nil && full != nil {
+					return full, nil
+				}
+			}
+			return &row, nil
+		}
+	}
+	return nil, nil
+}
+
+func CoverFor(albumID string) string {
+	if albumID == "" {
+		return albumID
+	}
+	conn, err := Conn()
+	if err != nil {
+		return albumID
+	}
+	cover, err := store.AlbumCover(conn, albumID)
+	if err != nil || cover == nil {
+		return albumID
+	}
+	return *cover
+}
+
+func CoverTag(albumID string) string {
+	cover := CoverFor(albumID)
+	if idx := strings.LastIndex(cover, "_"); idx >= 0 {
+		tag := cover[idx+1:]
+		if len(tag) > 10 {
+			tag = tag[:10]
+		}
+		return tag
+	}
+	return "0"
+}
+
+func CoverTags(albumIDs []string) map[string]string {
+	ids := make([]string, 0, len(albumIDs))
+	seen := map[string]bool{}
+	for _, id := range albumIDs {
+		if id != "" && !seen[id] {
+			seen[id] = true
+			ids = append(ids, id)
+		}
+	}
+	covers := map[string]string{}
+	if conn, err := Conn(); err == nil {
+		if rows, err := store.AlbumCovers(conn, ids); err == nil {
+			for _, row := range rows {
+				covers[row.AlbumID] = row.CoverID
+			}
+		}
+	}
+	out := map[string]string{}
+	for id := range seen {
+		cover := covers[id]
+		if cover == "" {
+			cover = id
+		}
+		tag := "0"
+		if idx := strings.LastIndex(cover, "_"); idx >= 0 {
+			tag = cover[idx+1:]
+			if len(tag) > 10 {
+				tag = tag[:10]
+			}
+		}
+		out[id] = tag
+	}
+	return out
+}
+
+func AlbumFor(trackID string) string {
+	ti, err := tracks()
+	if err != nil {
+		return ""
+	}
+	row, ok := ti.byID[trackID]
+	if !ok {
+		return ""
+	}
+	return row.AlbumID
+}
+
+// Library returns the shared picker library for the current index connection.
+func Library() (*picker.Library, error) {
+	conn, err := Conn()
+	if err != nil {
+		return nil, err
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if cur.library == nil || cur.library.Conn != conn {
+		cur.library = picker.NewLibrary(conn)
+	}
+	return cur.library, nil
+}
