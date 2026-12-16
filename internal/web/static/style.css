@@ -47,8 +47,8 @@
   --brass-line:  rgba(136, 93, 50, .35);
   /* type */
   --display: "Oswald", "Arial Narrow", system-ui, sans-serif;
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --sans: var(--display);
+  --mono: var(--display);
   /* shape */
   --r-plate: 14px;
   --r-key: 7px;
@@ -60,6 +60,7 @@
 * { box-sizing: border-box; }
 html { height: 100%; }
 [hidden] { display: none !important; }
+code, kbd, samp { font: inherit; }
 
 body {
   margin: 0;
