@@ -522,7 +522,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	selectedAlbums := selectedList(params, "album")
 	selectedTracks := selectedList(params, "track")
 	status := strings.ToLower(strings.TrimSpace(params.Get("status")))
-	if status != "included" && status != "excluded" {
+	if status != "included" && status != "excluded" && status != "partial" {
+		status = "all"
+	}
+	if view == "track" && status == "partial" {
 		status = "all"
 	}
 	sortKey := strings.ToLower(strings.TrimSpace(params.Get("sort")))
@@ -1027,11 +1030,19 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		entityRows = make([]*libEntityRow, 0, len(groups))
 		for _, group := range groups {
 			row := group.row
-			if status == "included" && row.Included == 0 {
-				continue
-			}
-			if status == "excluded" && row.Included == row.Total {
-				continue
+			switch status {
+			case "included":
+				if row.Included != row.Total {
+					continue
+				}
+			case "excluded":
+				if row.Included != 0 {
+					continue
+				}
+			case "partial":
+				if row.Included == 0 || row.Included == row.Total {
+					continue
+				}
 			}
 			entityRows = append(entityRows, row)
 		}

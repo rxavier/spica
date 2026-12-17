@@ -1112,15 +1112,24 @@ func TestStationLibraryEntityStatusUsesEffectiveOutcome(t *testing.T) {
 	}
 	cookie := e.login(t)
 	inc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=included", "", "", cookie).Body.String()
-	if !strings.Contains(inc, "Mixed") || !strings.Contains(inc, "RockOnly") || strings.Contains(inc, "PopOnly") {
-		t.Fatalf("status=included should use effective track outcome: %s", inc)
+	if !strings.Contains(inc, "RockOnly") || strings.Contains(inc, "Mixed") || strings.Contains(inc, "PopOnly") {
+		t.Fatalf("status=included should show fully included rows: %s", inc)
 	}
-	if !strings.Contains(inc, "1 included") || !strings.Contains(inc, "1 excluded") {
-		t.Fatalf("mixed artist counts missing: %s", inc)
+	part := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=partial", "", "", cookie).Body.String()
+	if !strings.Contains(part, "Mixed") || strings.Contains(part, "RockOnly") || strings.Contains(part, "PopOnly") {
+		t.Fatalf("status=partial should show mixed rows: %s", part)
+	}
+	if !strings.Contains(part, "1 included") || !strings.Contains(part, "1 excluded") ||
+		!strings.Contains(part, "Partial") {
+		t.Fatalf("mixed artist counts or partial tab missing: %s", part)
 	}
 	exc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=excluded", "", "", cookie).Body.String()
-	if !strings.Contains(exc, "Mixed") || !strings.Contains(exc, "PopOnly") || strings.Contains(exc, "RockOnly") {
-		t.Fatalf("status=excluded should use effective track outcome: %s", exc)
+	if !strings.Contains(exc, "PopOnly") || strings.Contains(exc, "Mixed") || strings.Contains(exc, "RockOnly") {
+		t.Fatalf("status=excluded should show fully excluded rows: %s", exc)
+	}
+	trackView := e.do(http.MethodGet, "/admin/stations/example/library?view=track&status=partial", "", "", cookie).Body.String()
+	if strings.Contains(trackView, ">Partial<") || !strings.Contains(trackView, "MixedRock") {
+		t.Fatalf("track view should ignore partial status: %s", trackView)
 	}
 }
 
