@@ -20,6 +20,34 @@ func genresPageRedirect(w http.ResponseWriter, message string) {
 	redirectTo(w, "/admin/genres?"+q.Encode(), http.StatusSeeOther)
 }
 
+func adminGenresContext(conn *sql.DB, msg string) map[string]any {
+	untagged, _ := store.UntaggedCount(conn)
+	counts := genreCounts(conn)
+	operator := genres.OperatorAliases()
+	total, _ := store.LibrarySize(conn, false)
+	return map[string]any{
+		"msg":           msg,
+		"untagged":      untagged,
+		"counts":        counts,
+		"operator":      operator,
+		"builtin_count": len(genres.Builtin),
+		"total_tracks":  total,
+	}
+}
+
+func isHTMXRequest(r *http.Request) bool {
+	return strings.EqualFold(strings.TrimSpace(r.Header.Get("HX-Request")), "true")
+}
+
+func renderGenresUpdate(w http.ResponseWriter, r *http.Request, conn *sql.DB, msg string) {
+	ctx := adminGenresContext(conn, msg)
+	if isHTMXRequest(r) {
+		renderFragment(w, r, "_genre_admin.html", ctx)
+		return
+	}
+	genresPageRedirect(w, msg)
+}
+
 func handleAdminGenres(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
@@ -32,18 +60,7 @@ func handleAdminGenres(w http.ResponseWriter, r *http.Request) {
 	if msg == "" && merged != "" && into != "" {
 		msg = fmt.Sprintf("Merged %s label(s) into %s; the station rotations were rebuilt.", merged, into)
 	}
-	untagged, _ := store.UntaggedCount(conn)
-	counts := genreCounts(conn)
-	operator := genres.OperatorAliases()
-	total, _ := store.LibrarySize(conn, false)
-	renderPage(w, r, http.StatusOK, "admin_genres.html", map[string]any{
-		"msg":           msg,
-		"untagged":      untagged,
-		"counts":        counts,
-		"operator":      operator,
-		"builtin_count": len(genres.Builtin),
-		"total_tracks":  total,
-	})
+	renderPage(w, r, http.StatusOK, "admin_genres.html", adminGenresContext(conn, msg))
 }
 
 func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
@@ -55,11 +72,9 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 	parseURLForm(r)
 	labels := postValues(r, "labels")
 	into := postValue(r, "into")
-	relabel := postValue(r, "relabel")
 	covered := 0
 	if len(labels) > 0 && strings.TrimSpace(into) != "" {
-		var err error
-		covered, err = genres.MergeE(conn, labels, into, relabel != "")
+		covered, err = genres.MergeE(conn, labels, into)
 		if err != nil {
 			http.Error(w, "could not update genres: "+err.Error(), http.StatusInternalServerError)
 			return
@@ -70,24 +85,20 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	msg := ""
 	if len(labels) == 0 {
-		genresPageRedirect(w, "Nothing was selected, so nothing changed.")
-		return
+		msg = "Nothing was selected, so nothing changed."
+	} else if covered == 0 {
+		msg = fmt.Sprintf("Everything selected was already called %s.", genres.Pretty(into))
+	} else {
+		plural, verb := "", "answers"
+		if covered > 1 {
+			plural, verb = "s", "answer"
+		}
+		msg = fmt.Sprintf("%d label%s now %s %s; the station rotations were rebuilt.",
+			covered, plural, verb, genres.Pretty(into))
 	}
-	if covered == 0 {
-		genresPageRedirect(w, fmt.Sprintf("Everything selected was already called %s.", genres.Pretty(into)))
-		return
-	}
-	verb := "now answers"
-	if relabel != "" {
-		verb = "relabelled and folded into"
-	}
-	plural := ""
-	if covered > 1 {
-		plural = "s"
-	}
-	genresPageRedirect(w, fmt.Sprintf("%d label%s %s %s; the station rotations were rebuilt.",
-		covered, plural, verb, genres.Pretty(into)))
+	renderGenresUpdate(w, r, conn, msg)
 }
 
 func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
@@ -99,11 +110,11 @@ func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
 	parseURLForm(r)
 	source := postValue(r, "source")
 	target := postValue(r, "target")
-	if _, err := genres.MergeE(conn, []string{source}, target, false); err != nil {
+	if _, err := genres.MergeE(conn, []string{source}, target); err != nil {
 		http.Error(w, "could not update genres: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	genresPageRedirect(w, fmt.Sprintf("Mapped %s to %s.", source, genres.Pretty(target)))
+	renderGenresUpdate(w, r, conn, fmt.Sprintf("Mapped %s to %s.", source, genres.Pretty(target)))
 }
 
 func handleAdminGenresDelete(w http.ResponseWriter, r *http.Request) {
@@ -124,7 +135,7 @@ func handleAdminGenresDelete(w http.ResponseWriter, r *http.Request) {
 	if !removed {
 		note = " (there was no such rule)"
 	}
-	genresPageRedirect(w, fmt.Sprintf("Removed the rule for %s.%s", source, note))
+	renderGenresUpdate(w, r, conn, fmt.Sprintf("Removed the rule for %s.%s", source, note))
 }
 
 func genreTracksContext(conn *sql.DB, labels []string) map[string]any {

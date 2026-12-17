@@ -716,19 +716,18 @@ func RemoveAlias(source string) bool {
 }
 
 // Merge folds any number of labels (raw tags or canonical names) into one
-// name. The rule is what makes this stick: station matching canonicalises both
-// sides, so a "Nu Disco" track answers a station that ticks "Electronic"
-// without the stored label being rewritten. Rows are rewritten only when
-// relabel is true.
+// canonical name by recording operator alias rules. Stored labels are not
+// rewritten: station selection, rule matching, the genre penalty and display
+// all follow the canonical rollup, and a rebuild reuses the same rule.
 //
 // Returns how many stored labels the rule now covers.
-func Merge(db *sql.DB, labels []string, into string, relabel bool) int {
-	n, _ := MergeE(db, labels, into, relabel)
+func Merge(db *sql.DB, labels []string, into string) int {
+	n, _ := MergeE(db, labels, into)
 	return n
 }
 
 // MergeE is Merge with an error result for caller transactions/handlers.
-func MergeE(db *sql.DB, labels []string, into string, relabel bool) (int, error) {
+func MergeE(db *sql.DB, labels []string, into string) (int, error) {
 	target := Pretty(strings.TrimSpace(into))
 	if target == "" {
 		return 0, nil
@@ -757,11 +756,6 @@ func MergeE(db *sql.DB, labels []string, into string, relabel bool) (int, error)
 		for _, row := range counts {
 			if keys[Fold(row.Label)] {
 				covered++
-			}
-		}
-		if relabel {
-			if err := store.Relabel(db, target, canon); err != nil {
-				return covered, err
 			}
 		}
 	}

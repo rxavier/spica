@@ -436,6 +436,9 @@ func TestAdminGenresAndReload(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "explore-labels") || strings.Contains(rec.Body.String(), "<h2>Explore</h2>") {
 		t.Fatal("genres tab still renders the Explore section")
 	}
+	if strings.Contains(rec.Body.String(), `name="relabel"`) {
+		t.Fatal("genres tab still renders the relabel checkbox")
+	}
 
 	merge := url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()
 	rec = e.do(http.MethodPost, "/admin/genres/merge", merge, "application/x-www-form-urlencoded", cookie)
@@ -453,15 +456,6 @@ func TestAdminGenresAndReload(t *testing.T) {
 	var hasIndie int
 	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genres WHERE track_id='t1' AND label='Indie'").Scan(&hasIndie); err != nil || hasIndie != 1 {
 		t.Fatalf("merge should keep fine label: %d err=%v", hasIndie, err)
-	}
-
-	relabel := url.Values{"labels": {"Indie"}, "into": {"Rock"}, "relabel": {"1"}}.Encode()
-	rec = e.do(http.MethodPost, "/admin/genres/merge", relabel, "application/x-www-form-urlencoded", cookie)
-	if rec.Code != 303 {
-		t.Fatalf("relabel => %d", rec.Code)
-	}
-	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genres WHERE track_id='t1' AND label='Indie'").Scan(&hasIndie); err != nil || hasIndie != 0 {
-		t.Fatalf("relabel left Indie: %d err=%v", hasIndie, err)
 	}
 
 	rec = e.do(http.MethodPost, "/admin/genres/add", url.Values{"source": {"Post Rock"}, "target": {"Rock"}}.Encode(),
@@ -1179,6 +1173,35 @@ func TestStationGenreSelectionFollowsCanonicalMappings(t *testing.T) {
 	if !strings.Contains(body, "DiscoOne") || !strings.Contains(body, "ElectronicTwo") ||
 		strings.Contains(body, "RockThree") || !strings.Contains(body, "genre include: Electronic") {
 		t.Fatalf("saved canonical rule should include aliased tracks: %s", body)
+	}
+	if !strings.Contains(body, `title="Electronic">Electronic</td>`) || strings.Contains(body, "Nu Disco") {
+		t.Fatalf("table genre column should show canonical genre: %s", body)
+	}
+}
+
+func TestAdminGenresMergeSwapsFragment(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	conn := e.conn(t)
+	for _, id := range []string{"t1", "t2", "t3"} {
+		seedTrack(t, conn, id, "Title "+id, "Band", "Record", 2000, 200)
+	}
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES
+		('t1','Indie','tag'),('t2','Indie','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	body := url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()
+	req := httptest.NewRequest(http.MethodPost, "/admin/genres/merge", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	out := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(out, `id="genre-admin"`) ||
+		!strings.Contains(out, "2 labels now answer Rock") ||
+		strings.Contains(out, "<html") || strings.Contains(out, "<!doctype") {
+		t.Fatalf("htmx merge swap => %d %s", rec.Code, out)
 	}
 }
 

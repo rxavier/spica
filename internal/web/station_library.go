@@ -611,7 +611,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 			albumLabels[albumKey] = artist + " — " + album
 		}
 
-		labels := labelsByTrack[t.ID]
+		labels := canonicalGenreLabels(labelsByTrack[t.ID])
+		sort.SliceStable(labels, func(i, j int) bool {
+			return strings.ToLower(labels[i]) < strings.ToLower(labels[j])
+		})
 		genreText := ""
 		if len(labels) > 0 {
 			shown := labels

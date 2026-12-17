@@ -229,7 +229,7 @@ func TestAliasEditingAndMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	covered := Merge(conn, []string{"Indie"}, "rock", false)
+	covered := Merge(conn, []string{"Indie"}, "rock")
 	if covered != 2 { // distinct label rows matching the old canon or new alias
 		t.Fatalf("covered = %d", covered)
 	}
@@ -255,18 +255,15 @@ func TestAliasEditingAndMerge(t *testing.T) {
 		t.Fatal("alias did not resolve as expected")
 	}
 
-	// Relabeling moves rows onto the canonical target.
-	Merge(conn, []string{"Indie"}, "Rock", true)
-	if hasLabel(t, conn, "t1", "Indie") || !hasLabel(t, conn, "t1", "Rock") {
-		t.Fatal("relabel did not move rows")
-	}
-	if hasLabel(t, conn, "t2", "Indie") || !hasLabel(t, conn, "t2", "Rock") {
-		t.Fatal("relabel did not move rows for t2")
+	// Merge only records the alias; stored rows stay as the library spelled them.
+	Merge(conn, []string{"Indie"}, "Rock")
+	if !hasLabel(t, conn, "t1", "Indie") || !hasLabel(t, conn, "t2", "Indie") {
+		t.Fatal("merge rewrote stored labels")
 	}
 
 	// Merging into the same name records no rule.
 	before := OperatorAliases()
-	if got := Merge(conn, []string{"Rock"}, "Rock", false); got != 0 {
+	if got := Merge(conn, []string{"Rock"}, "Rock"); got != 0 {
 		t.Fatalf("same-name merge covered %d", got)
 	}
 	if !reflect.DeepEqual(before, OperatorAliases()) {
