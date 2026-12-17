@@ -493,7 +493,7 @@ func GoLive(st *config.Station, codec string) bool {
 			elapsed = 0
 		}
 	}
-	uri := gain.WithCue(e.URI, float64(elapsed))
+	uri := gain.WithHandoffCue(e.URI, float64(elapsed))
 	_ = atomic.Write(st.HandoffFile(), e.Line+"\n", nil)
 
 	hadQueued := queue.Queued(st) != ""

@@ -12,6 +12,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/gain"
 )
 
 // Encoder returns the Liquidsoap encoder for one codec.
@@ -129,7 +130,15 @@ func Render(stations []*config.Station, password string) string {
 			fmt.Sprintf(`  playlist(id="pool_%s", mode="normal", reload_mode="watch", "%s")`, st.ID, st.PoolFile()),
 			"]))",
 			fmt.Sprintf(`s_%s = amplify(override="liq_amplify", 1., s_%s)`, st.ID, st.ID),
-			fmt.Sprintf("s_%s = mksafe(crossfade(duration=3.0, s_%s))", st.ID, st.ID),
+			fmt.Sprintf("def transition_%s(a, b) =", st.ID),
+			fmt.Sprintf(`  marker = list.assoc.mem("%s", b.metadata)`, gain.HandoffAnnotation),
+			"  if marker then",
+			"    b.source",
+			"  else",
+			"    cross.simple(fade_in=3., fade_out=3., initial_fade_in_metadata=b.metadata, initial_fade_out_metadata=a.metadata, a.source, b.source)",
+			"  end",
+			"end",
+			fmt.Sprintf("s_%s = mksafe(cross(duration=3.0, transition_%s, s_%s))", st.ID, st.ID, st.ID),
 			fmt.Sprintf(`last_%s = ref("")`, st.ID),
 			fmt.Sprintf("def stamp_%s(m) =", st.ID),
 			`  a = m["artist"]`,

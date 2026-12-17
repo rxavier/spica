@@ -69,6 +69,17 @@ func TestAnnotationAndCue(t *testing.T) {
 	if got := WithCue("", 3); got != "" {
 		t.Fatalf("got %q", got)
 	}
+	if got := WithHandoffCue(annotated, 12.34); got !=
+		`annotate:liq_cue_in=12.3,liq_handoff="1",liq_amplify="-2.0 dB":http://navidrome/a` {
+		t.Fatalf("handoff annotated got %q", got)
+	}
+	if got := WithHandoffCue("http://navidrome/a", 0); got !=
+		`annotate:liq_cue_in=0.0,liq_handoff="1":http://navidrome/a` {
+		t.Fatalf("handoff plain got %q", got)
+	}
+	if got := WithHandoffCue("", 3); got != "" {
+		t.Fatalf("handoff empty got %q", got)
+	}
 }
 
 func TestBankersRoundingMatchesPython(t *testing.T) {
