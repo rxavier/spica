@@ -881,6 +881,36 @@ func intOrNone(value string) *int {
 	return &n
 }
 
+// canonicalGenreLabel is the operator-facing name of a genre after aliases and
+// builtin canonicalisation, the same rollup the Genres page displays.
+func canonicalGenreLabel(name string) string {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ""
+	}
+	return genres.Pretty(genres.Canonical(name, true))
+}
+
+// canonicalGenreLabels folds a list to canonical display labels, deduplicated
+// in first-seen order.
+func canonicalGenreLabels(values []string) []string {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(values))
+	for _, value := range values {
+		name := canonicalGenreLabel(value)
+		if name == "" {
+			continue
+		}
+		key := genres.Fold(name)
+		if seen[key] {
+			continue
+		}
+		seen[key] = true
+		out = append(out, name)
+	}
+	return out
+}
+
 // KnownLabels keeps only labels the library actually has, matching canonical
 // rollups the same way the console offers them.
 func KnownLabels(names []string) []string {

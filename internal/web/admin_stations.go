@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -123,13 +124,71 @@ func stationTagRuleViews(st *config.Station) []tagRuleView {
 	return out
 }
 
+// stationRuleOptions returns one option per canonical genre rollup, counting
+// distinct tracks that carry any raw label mapped to it. The station selects
+// the canonical name; track-side matching applies the same mapping.
 func stationRuleOptions(conn *sql.DB) []map[string]any {
-	labelRows, _ := store.LabelCountsByTracks(conn)
-	allLabels := make([]map[string]any, 0, len(labelRows))
-	for _, row := range labelRows {
-		allLabels = append(allLabels, map[string]any{"label": row.Label, "n": row.Count})
+	labels, err := store.AllLabelRows(conn)
+	if err != nil {
+		return []map[string]any{}
 	}
-	return allLabels
+	type group struct {
+		tracks  map[string]bool
+		members map[string]bool
+	}
+	groups := map[string]*group{}
+	for _, row := range labels {
+		name := canonicalGenreLabel(row.Label)
+		if name == "" {
+			continue
+		}
+		key := strings.ToLower(name)
+		g := groups[key]
+		if g == nil {
+			g = &group{tracks: map[string]bool{}, members: map[string]bool{}}
+			groups[key] = g
+		}
+		if row.TrackID != "" {
+			g.tracks[row.TrackID] = true
+		}
+		g.members[strings.TrimSpace(row.Label)] = true
+	}
+	type option struct {
+		name    string
+		count   int
+		members []string
+	}
+	ordered := make([]option, 0, len(groups))
+	for _, g := range groups {
+		members := make([]string, 0, len(g.members))
+		for raw := range g.members {
+			if raw != "" {
+				members = append(members, raw)
+			}
+		}
+		sort.SliceStable(members, func(i, j int) bool {
+			return strings.ToLower(members[i]) < strings.ToLower(members[j])
+		})
+		name := ""
+		if len(members) > 0 {
+			name = canonicalGenreLabel(members[0])
+		}
+		ordered = append(ordered, option{name: name, count: len(g.tracks), members: members})
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		if ordered[i].count != ordered[j].count {
+			return ordered[i].count > ordered[j].count
+		}
+		return strings.ToLower(ordered[i].name) < strings.ToLower(ordered[j].name)
+	})
+	out := make([]map[string]any, 0, len(ordered))
+	for _, entry := range ordered {
+		out = append(out, map[string]any{
+			"label": entry.name, "n": entry.count,
+			"members": strings.Join(entry.members, ", "),
+		})
+	}
+	return out
 }
 
 func stationFormContext(item map[string]any, st *config.Station) map[string]any {
@@ -140,6 +199,10 @@ func stationFormContext(item map[string]any, st *config.Station) map[string]any 
 	copied["tags"] = config.ParseTags(item["tags"])
 	sets := lineupFromItem(item)
 	itemWith := itemWithLineup(copied, sets)
+	// Old configs may still name a raw label that an alias now maps; show the
+	// canonical option checked so saving keeps the rule.
+	itemWith["include_genres"] = canonicalGenreLabels(anyStringSlice(item["include_genres"]))
+	itemWith["exclude_genres"] = canonicalGenreLabels(anyStringSlice(item["exclude_genres"]))
 	conn, _ := state.Conn()
 	allLabels := stationRuleOptions(conn)
 	view := buildLibrary(conn, st.ID, st, sets, url.Values{})

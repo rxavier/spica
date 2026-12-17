@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/tags"
 )
@@ -141,4 +142,34 @@ func TestEnabledOrder(t *testing.T) {
 		t.Fatalf("got %v", got)
 	}
 	_ = no
+}
+
+func TestGenrePenaltyUsesCanonicalAliases(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	genres.ResetCache()
+	t.Cleanup(func() {
+		config.StateDir = oldState
+		genres.ResetCache()
+	})
+	if err := genres.AddAlias("Nu Disco", "Electronic"); err != nil {
+		t.Fatal(err)
+	}
+	byID := map[string]*model.Track{
+		"a": {ID: "a", Genre: "Nu Disco"},
+		"b": {ID: "b", Genre: "Electronic"},
+		"c": {ID: "c", Genre: "Rock"},
+	}
+	counts := ComputeRecentCounts([]string{"a"}, byID, EraBuckets{}, 1)
+	if len(counts.Genre) != 1 {
+		t.Fatalf("recent genre counts = %v", counts.Genre)
+	}
+	rows := []*model.Track{byID["a"], byID["b"], byID["c"]}
+	pen := PenaltyForRows(rows, counts, EraBuckets{}, []string{"genre"}, RepeatWindow)
+	want := AxisPenalty("genre", 1, RepeatWindow)
+	almost(t, pen[0], want, 1e-9)
+	almost(t, pen[1], want, 1e-9)
+	if pen[2] != 0 {
+		t.Fatalf("unrelated genre penalized: %v", pen[2])
+	}
 }

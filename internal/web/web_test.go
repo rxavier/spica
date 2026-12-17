@@ -433,6 +433,9 @@ func TestAdminGenresAndReload(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Indie") || !strings.Contains(rec.Body.String(), "Rock") {
 		t.Fatalf("genres page => %d", rec.Code)
 	}
+	if strings.Contains(rec.Body.String(), "explore-labels") || strings.Contains(rec.Body.String(), "<h2>Explore</h2>") {
+		t.Fatal("genres tab still renders the Explore section")
+	}
 
 	merge := url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()
 	rec = e.do(http.MethodPost, "/admin/genres/merge", merge, "application/x-www-form-urlencoded", cookie)
@@ -1130,6 +1133,52 @@ func TestStationLibraryEntityStatusUsesEffectiveOutcome(t *testing.T) {
 	trackView := e.do(http.MethodGet, "/admin/stations/example/library?view=track&status=partial", "", "", cookie).Body.String()
 	if strings.Contains(trackView, ">Partial<") || !strings.Contains(trackView, "MixedRock") {
 		t.Fatalf("track view should ignore partial status: %s", trackView)
+	}
+}
+
+func TestStationGenreSelectionFollowsCanonicalMappings(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Nu Disco"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "DiscoOne", "Alpha", "First", 2001, 210)
+	seedTrack(t, conn, "t2", "ElectronicTwo", "Beta", "Second", 2002, 210)
+	seedTrack(t, conn, "t3", "RockThree", "Gamma", "Third", 2003, 210)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES
+		('t1','Nu Disco','tag'),('t2','Electronic','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := genres.AddAlias("Nu Disco", "Electronic"); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+
+	page := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
+	if !strings.Contains(page, `value="Electronic"`) || strings.Contains(page, `value="Nu Disco"`) {
+		t.Fatalf("station genre options should be canonical only: %s", page)
+	}
+	if !strings.Contains(page, "raw labels: Electronic, Nu Disco") {
+		t.Fatalf("canonical option should list raw members: %s", page)
+	}
+	// Old saved raw rule canonicalises and catches both labels.
+	if !strings.Contains(page, "genre include: Electronic") {
+		t.Fatalf("old rule should match canonical genre reasons: %s", page)
+	}
+	form := url.Values{
+		"name": {"Example"}, "genres": {"Electronic"}, "stream_codec": {"mp3"},
+	}
+	rec := e.do(http.MethodPost, "/admin/stations/example", form.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") {
+		t.Fatalf("save canonical genre => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" && fmt.Sprint(st["include_genres"]) != "[Electronic]" {
+			t.Fatalf("saved canonical genre=%v", st)
+		}
+	}
+	body := e.do(http.MethodGet, "/admin/stations/example/library?status=included", "", "", cookie).Body.String()
+	if !strings.Contains(body, "DiscoOne") || !strings.Contains(body, "ElectronicTwo") ||
+		strings.Contains(body, "RockThree") || !strings.Contains(body, "genre include: Electronic") {
+		t.Fatalf("saved canonical rule should include aliased tracks: %s", body)
 	}
 }
 

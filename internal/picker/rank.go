@@ -379,7 +379,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	penaltyDetail := map[string]float64{}
 	if counts != nil {
 		if hasAxis(axes, "genre") {
-			genre := row.Genre
+			genre := GenreKey(row)
 			if genre != "" {
 				penaltyDetail["genre"] = round3(AxisPenalty("genre", counts.Genre[genre], stationShape.RepeatWindow))
 			} else {

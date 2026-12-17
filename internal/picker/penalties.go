@@ -5,6 +5,7 @@ import (
 	"sort"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/tags"
@@ -50,6 +51,19 @@ func EffectiveYear(row *model.Track) int {
 		return row.MbzYear
 	}
 	return row.Year
+}
+
+// GenreKey is a track's primary genre folded through the operator's canonical
+// genre mapping, so merged/aliased labels count as one genre for repeat penalties.
+func GenreKey(row *model.Track) string {
+	if row == nil {
+		return ""
+	}
+	name := genres.Canonical(row.Genre, true)
+	if name == "" {
+		return ""
+	}
+	return genres.Fold(name)
 }
 
 // EffectiveArtist is the guard's artist key: album artist, normalised.
@@ -285,8 +299,8 @@ func ComputeRecentCounts(ids []string, byID map[string]*model.Track, buckets Era
 			continue
 		}
 		w := weights[i]
-		if row.Genre != "" {
-			out.Genre[row.Genre] += w
+		if genre := GenreKey(row); genre != "" {
+			out.Genre[genre] += w
 		}
 		if era := buckets.Of(EffectiveYear(row)); era >= 0 {
 			out.Year[era] += w
@@ -322,8 +336,10 @@ func PenaltyForRows(rows []*model.Track, counts RecentCounts, buckets EraBuckets
 		return false
 	}
 	for i, row := range rows {
-		if has("genre") && row.Genre != "" {
-			penalty[i] += AxisPenalty("genre", counts.Genre[row.Genre], window)
+		if has("genre") {
+			if genre := GenreKey(row); genre != "" {
+				penalty[i] += AxisPenalty("genre", counts.Genre[genre], window)
+			}
 		}
 		if has("year") {
 			if era := buckets.Of(EffectiveYear(row)); era >= 0 {

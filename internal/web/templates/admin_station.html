@@ -105,7 +105,7 @@
               <div class="ms-panel">
                 <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
                 {{range .all_labels}}
-                  <label><input type="checkbox" name="genres" value="{{.label}}"
+                  <label{{if .members}} title="raw labels: {{.members}}"{{end}}><input type="checkbox" name="genres" value="{{.label}}"
                                 {{if contains $.item.include_genres .label}}checked{{end}}>
                     {{.label}} <span class="sub">· {{.n}}</span></label>
                 {{end}}
@@ -125,7 +125,7 @@
               <div class="ms-panel">
                 <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
                 {{range .all_labels}}
-                  <label><input type="checkbox" name="exclude_genres" value="{{.label}}"
+                  <label{{if .members}} title="raw labels: {{.members}}"{{end}}><input type="checkbox" name="exclude_genres" value="{{.label}}"
                                 {{if contains $.item.exclude_genres .label}}checked{{end}}>
                     {{.label}} <span class="sub">· {{.n}}</span></label>
                 {{end}}

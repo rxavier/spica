@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/store"
@@ -238,5 +239,39 @@ func TestStationMatchFallbackAndPlayableMatches(t *testing.T) {
 	rows, fallback, err := StationMatchWith(conn, &config.Station{ID: "s", IncludeGenres: []string{"None"}})
 	if err != nil || !fallback || len(rows) != 2 {
 		t.Fatalf("fallback rows=%v fallback=%v err=%v", rows, fallback, err)
+	}
+}
+
+func TestStationGenreRulesUseCanonicalMappings(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	genres.ResetCache()
+	t.Cleanup(func() {
+		config.StateDir = oldState
+		genres.ResetCache()
+	})
+	if err := genres.AddAlias("Nu Disco", "Electronic"); err != nil {
+		t.Fatal(err)
+	}
+	row := func(id, label string) *model.Track {
+		r := track(id, "Alpha", "Alpha")
+		r.Genre = label
+		return r
+	}
+	a, b, c := row("a", "Nu Disco"), row("b", "Electronic"), row("c", "Rock")
+	data := Data{Labels: map[string][]string{
+		"a": {"Nu Disco"}, "b": {"Electronic"}, "c": {"Rock"},
+	}}
+	for _, stationLabel := range []string{"Electronic", "Nu Disco"} {
+		st := &config.Station{ID: "s", IncludeGenres: []string{stationLabel}}
+		for _, r := range []*model.Track{a, b} {
+			d := Evaluate(st, r, data)
+			if !d.Plays || d.Reason != "genre include: Electronic" {
+				t.Fatalf("%s should match %s canonically: %+v", r.ID, stationLabel, d)
+			}
+		}
+		if Evaluate(st, c, data).Plays {
+			t.Fatalf("Rock matched %s", stationLabel)
+		}
 	}
 }

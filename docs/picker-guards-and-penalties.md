@@ -15,7 +15,10 @@ A station's rules are stored in `config/stations.json` and edited in the console
 ### Raw membership: genres, artists, albums and tracks
 
 - `include_genres` / `exclude_genres` — genre labels. Any included genre matches;
-  any excluded genre vetoes.
+  any excluded genre vetoes. Station genre selection and track labels both resolve
+  through the canonical genre rollup (operator aliases then builtin spellings), so
+  one selection catches all mapped raw labels. The station dropdown lists those
+  canonical rollups with distinct track counts.
 - `include_artists` / `exclude_artists` — artist or album-artist names (folded,
   case-insensitive).
 - `include_albums` / `exclude_albums` — albums keyed by Navidrome album id (with a
@@ -249,7 +252,9 @@ Three independent station toggles (`penalize_genre` default off,
 `penalize_year` default on for new stations, `penalize_artist` default on):
 
 - Window: last `repeat_window` picks, using `half_life`.
-- Genre key: stored canonical first genre label of the track (`tracks.genre`).
+- Genre key: the track's primary genre (`tracks.genre`) folded through the canonical
+  genre rollup (operator aliases then builtin spellings), so merged/aliased labels
+  share one repeat count.
 - Year key: equal-population bucket of the station's effective years (up to 10
   buckets over the station's sorted known years; edges are the years at
   round(i*N/10)-1, deduplicated). Unknown years get no bucket and no penalty.

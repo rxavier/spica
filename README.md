@@ -84,14 +84,16 @@ station identity and stream controls are in [Streams and station identity](docs/
 `/` is the listening page: the station, the on-air track, the ledger, and a player for
 each published stream. `/admin` is the console:
 
-- **Stations** — rules, picker controls, stream switches, a live preview of what the
-  rules select, and the artist lists.
+- **Stations** — genre and post-hoc rules, picker controls, stream switches, a live
+  preview of what the rules select, and the library table viewed by track, artist or
+  album.
 - **Library** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
 - **Queue** — what is on air, what's next, and the last picks with their strategy,
   raw and post-penalty scores, per-axis penalty costs, a year-escape flag, candidate
   years and the ranked alternatives.
-- **Genres** — merge, add, assign and veto labels.
+- **Genres** — merge/rename labels and maintain canonical alias rules; station genre
+  selection and the genre repeat penalty both follow the canonical rollup.
 
 Everything the page does is also reachable over HTTP; the routes are listed in
 [HTTP API](docs/api.md).

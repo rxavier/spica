@@ -50,30 +50,6 @@
   </div>
 </form>
 
-<h2>Explore</h2>
-<p class="sub">Pick as many genres as you like. A track appears if it carries any of them,
-  and the last column shows everything it really has.</p>
-<form hx-get="/admin/genres/tracks" hx-target="#explorer" hx-swap="innerHTML"
-      hx-trigger="submit, change from:#explore-labels" class="explore">
-  <div class="field">
-    <div class="ms" data-multiselect id="explore-labels" data-empty="no genres picked">
-      <details>
-        <summary><span class="ms-count"></span></summary>
-        <div class="ms-panel">
-          <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
-          {{range .counts}}
-            <label><input type="checkbox" name="label" value="{{.label}}">
-              {{.label}} <span class="sub">· {{.tracks}}</span></label>
-          {{end}}
-          <button class="link ms-clear" type="button">Clear</button>
-        </div>
-      </details>
-    </div>
-  </div>
-  <button class="primary" type="submit">Show tracks</button>
-</form>
-<div id="explorer"></div>
-
 <h2>Admin rules ({{len .operator}})</h2>
 <p class="sub">What a merge leaves behind. Removing one does not undo a merge already made —
   it only stops the rule applying at the next rebuild.</p>
@@ -141,6 +117,5 @@
   });
 })();
 </script>
-<script src="/static/multiselect.js"></script>
 {{end}}
 {{define "admin_genres.html"}}{{template "base.html" .}}{{end}}

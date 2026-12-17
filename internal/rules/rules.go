@@ -235,10 +235,12 @@ func artistMap(values []string) map[string]string {
 func genreMap(values []string) map[string]string {
 	out := map[string]string{}
 	for _, v := range uniqueTrimmed(values) {
-		key := genres.Fold(genres.Canonical(v, false))
+		canon := genres.Canonical(v, true)
+		key := genres.Fold(canon)
 		if key != "" {
+			display := genres.Pretty(canon)
 			if _, ok := out[key]; !ok {
-				out[key] = v
+				out[key] = display
 			}
 		}
 	}
