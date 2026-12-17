@@ -515,6 +515,23 @@ select {
   background-position: right .7rem center;
   background-size: .68rem;
 }
+input[type=file] {
+  display: block; width: 100%;
+  font: 1rem/1.4 var(--sans); color: var(--soft);
+  background: var(--ivory-2);
+  border: 1px solid rgba(75, 21, 10, .24);
+  border-radius: 8px; padding: .35rem .45rem;
+}
+input[type=file]::file-selector-button {
+  font: 600 .8rem/1 var(--sans); cursor: pointer; border-radius: 6px;
+  border: 1px solid var(--brass-line); background: var(--ivory-2); color: var(--ink);
+  padding: .5rem .8rem; margin-right: .7rem;
+  box-shadow: 0 1px 0 rgba(75, 21, 10, .14), inset 0 1px 0 rgba(255, 252, 244, .8);
+  transition: background-color .12s ease, border-color .12s ease;
+}
+input[type=file]::file-selector-button:hover {
+  background: var(--ivory-3); border-color: var(--brass-deep);
+}
 input::placeholder, textarea::placeholder { color: var(--faint); }
 input:focus, textarea:focus, select:focus {
   outline: none; border-color: var(--brass-deep);
