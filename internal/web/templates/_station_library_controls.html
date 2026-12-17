@@ -1,0 +1,107 @@
+{{define "_station_library_controls.html"}}
+<div class="lib-controls">
+  <div class="lib-topline">
+    <input type="search" class="lib-search" name="q" value="{{.library.Q}}"
+           placeholder="search tracks, albums, artists" autocomplete="off"
+           hx-post="/admin/stations/{{.item.id}}/library?page=1"
+           hx-include="closest form"
+           hx-target="#station-library" hx-swap="innerHTML"
+           hx-trigger="input changed delay:300ms, search">
+    <span class="sub">Filters shape this table only; they never become station rules.</span>
+  </div>
+
+  <div class="lib-dropdowns">
+    <div class="field">
+      <label>artist</label>
+      <div class="ms" data-multiselect data-empty="any artist"
+           hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+           hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+        <details>
+          <summary><span class="ms-count"></span></summary>
+          <div class="ms-panel">
+            <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
+            {{range .library.ArtistOptions}}
+              <label><input type="checkbox" name="artist" value="{{.Value}}"
+                            {{if contains $.library.SelectedArtists .Value}}checked{{end}}>
+                {{.Label}} <span class="sub">· {{.Count}}</span></label>
+            {{end}}
+            <button class="link ms-clear" type="button">Clear</button>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>album</label>
+      <div class="ms" data-multiselect data-empty="any album"
+           hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+           hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+        <details>
+          <summary><span class="ms-count"></span></summary>
+          <div class="ms-panel">
+            <input type="text" class="ms-filter" placeholder="filter albums" autocomplete="off">
+            {{range .library.AlbumOptions}}
+              <label><input type="checkbox" name="album" value="{{.Value}}"
+                            {{if contains $.library.SelectedAlbums .Value}}checked{{end}}>
+                {{.Label}} <span class="sub">· {{.Count}}</span></label>
+            {{end}}
+            <button class="link ms-clear" type="button">Clear</button>
+          </div>
+        </details>
+      </div>
+    </div>
+
+    <div class="field">
+      <label>track</label>
+      <div class="ms" data-multiselect data-empty="any track"
+           hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+           hx-target="#station-library" hx-swap="innerHTML" hx-trigger="change">
+        <details>
+          <summary><span class="ms-count"></span></summary>
+          <div class="ms-panel">
+            <input type="text" class="ms-filter" placeholder="filter tracks" autocomplete="off">
+            {{range .library.TrackOptions}}
+              <label><input type="checkbox" name="track" value="{{.Value}}"
+                            {{if contains $.library.SelectedTracks .Value}}checked{{end}}>
+                {{.Label}}</label>
+            {{end}}
+            <button class="link ms-clear" type="button">Clear</button>
+          </div>
+        </details>
+      </div>
+    </div>
+
+  </div>
+
+  <div class="range-grid">
+    {{range .library.Ranges}}
+    <div class="range-pair{{if not .Enabled}} off{{end}}" data-range
+         data-format="{{.Format}}" data-unit="{{.Unit}}">
+      <div class="range-head">
+        <span class="range-label">{{.Label}}{{if .Unit}} <em>{{.Unit}}</em>{{end}}</span>
+        <span class="range-read">
+          <input type="text" class="range-num" data-range-num="min"
+                 value="{{.LoText}}" aria-label="{{.Label}} minimum">
+          <span>–</span>
+          <input type="text" class="range-num" data-range-num="max"
+                 value="{{.HiText}}" aria-label="{{.Label}} maximum">
+        </span>
+        <button type="button" class="link range-reset" data-range-reset>reset</button>
+      </div>
+      <div class="range-track">
+        <input type="range" name="{{.Key}}_min" min="{{.MinInput}}" max="{{.MaxInput}}"
+               step="{{.StepInput}}" value="{{.LoInput}}"{{if not .Enabled}} disabled{{end}}
+               hx-post="/admin/stations/{{$.item.id}}/library?page=1"
+               hx-include="closest form" hx-target="#station-library"
+               hx-swap="innerHTML" hx-trigger="change">
+        <input type="range" name="{{.Key}}_max" min="{{.MinInput}}" max="{{.MaxInput}}"
+               step="{{.StepInput}}" value="{{.HiInput}}"{{if not .Enabled}} disabled{{end}}
+               hx-post="/admin/stations/{{$.item.id}}/library?page=1"
+               hx-include="closest form" hx-target="#station-library"
+               hx-swap="innerHTML" hx-trigger="change">
+      </div>
+    </div>
+    {{end}}
+  </div>
+</div>
+{{end}}

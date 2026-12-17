@@ -21,11 +21,14 @@ import (
 
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/synthetic"
 )
@@ -219,7 +222,7 @@ func fakeNavidrome(t *testing.T) *httptest.Server {
 }
 
 const twoStations = `{"stations":[
- {"id":"example","name":"Example","include_genres":["Rock"]},
+ {"id":"example","name":"Example"},
  {"id":"library","name":"Everything"}
 ]}`
 
@@ -304,7 +307,7 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	}
 	for _, target := range []string{
 		"/admin/queue?station=example", "/admin/genres", "/admin/stations",
-		"/admin/stations/example", "/admin/stations/example/artists",
+		"/admin/stations/example",
 	} {
 		rec = e.do(http.MethodGet, target, "", "", cookie)
 		if rec.Code != 200 || rec.Body.Len() == 0 {
@@ -314,7 +317,9 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	formPage := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
 	for _, want := range []string{
 		"data-multiselect", `name="tagline"`, `name="tags"`, `name="language"`,
-		`name="country"`, "/example.pls", "All stations (M3U)", "station-artist-results",
+		`name="country"`, "/example.pls", "All stations (M3U)", `id="station-library"`,
+		`name="include_tracks"`, `name="include_artists"`, `name="include_albums"`,
+		`name="artist"`, `name="album"`, `name="track"`,
 	} {
 		if !strings.Contains(formPage, want) {
 			t.Fatalf("station form missing %q", want)
@@ -403,7 +408,7 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 }
 
 func TestAdminGenresAndReload(t *testing.T) {
-	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
 	conn := e.conn(t)
 	for _, row := range []struct {
 		id, title, artist, album string
@@ -428,6 +433,12 @@ func TestAdminGenresAndReload(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Indie") || !strings.Contains(rec.Body.String(), "Rock") {
 		t.Fatalf("genres page => %d", rec.Code)
 	}
+	if strings.Contains(rec.Body.String(), "explore-labels") || strings.Contains(rec.Body.String(), "<h2>Explore</h2>") {
+		t.Fatal("genres tab still renders the Explore section")
+	}
+	if strings.Contains(rec.Body.String(), `name="relabel"`) {
+		t.Fatal("genres tab still renders the relabel checkbox")
+	}
 
 	merge := url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()
 	rec = e.do(http.MethodPost, "/admin/genres/merge", merge, "application/x-www-form-urlencoded", cookie)
@@ -445,15 +456,6 @@ func TestAdminGenresAndReload(t *testing.T) {
 	var hasIndie int
 	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genres WHERE track_id='t1' AND label='Indie'").Scan(&hasIndie); err != nil || hasIndie != 1 {
 		t.Fatalf("merge should keep fine label: %d err=%v", hasIndie, err)
-	}
-
-	relabel := url.Values{"labels": {"Indie"}, "into": {"Rock"}, "relabel": {"1"}}.Encode()
-	rec = e.do(http.MethodPost, "/admin/genres/merge", relabel, "application/x-www-form-urlencoded", cookie)
-	if rec.Code != 303 {
-		t.Fatalf("relabel => %d", rec.Code)
-	}
-	if err := conn.QueryRow("SELECT COUNT(*) FROM track_genres WHERE track_id='t1' AND label='Indie'").Scan(&hasIndie); err != nil || hasIndie != 0 {
-		t.Fatalf("relabel left Indie: %d err=%v", hasIndie, err)
 	}
 
 	rec = e.do(http.MethodPost, "/admin/genres/add", url.Values{"source": {"Post Rock"}, "target": {"Rock"}}.Encode(),
@@ -533,6 +535,11 @@ func TestAdminGenresAndReload(t *testing.T) {
 
 func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Title", "Artist A", "Album", 1995, 200)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag'),('t1','Pop','tag')`); err != nil {
+		t.Fatal(err)
+	}
 	cookie := e.login(t)
 
 	rec := e.do(http.MethodPost, "/admin/new-station",
@@ -563,9 +570,15 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		"name": {"Example"}, "tagline": {"Example radio"}, "tags": {"indie, post-punk"},
 		"language": {"en"}, "country": {"gb"},
 		"always_pick": {"on"}, "penalize_artist": {"on"},
-		"exclude_instrumental": {"on"}, "penalize_transition": {"on"},
+		"penalize_transition": {"on"},
+		"genres":              {"Rock"}, "exclude_genres": {"Pop"},
+		"include_artists": {"Artist A"}, "exclude_artists": {"Artist B"},
+		"year_from": {"1990"}, "year_to": {"1999"},
 		"min_duration": {"90"}, "max_duration": {"600"},
 		"min_popularity": {"10"}, "max_popularity": {"90"},
+		"tag_min_valence": {"0.2"}, "tag_max_valence": {"0.8"},
+		"tag_min_loudness": {"-10"}, "tag_max_loudness": {"-3"},
+		"include_tracks": {`["t1", "t2", "t2"]`}, "exclude_tracks": {`["t2"]`},
 		"stream_codec": {"mp3", "opus"},
 	}
 	rec = e.do(http.MethodPost, "/admin/stations/example", form.Encode(),
@@ -586,13 +599,30 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		t.Fatalf("saved tags=%v", ex["tags"])
 	}
 	if ex["always_pick"] != true || ex["penalize_artist"] != true ||
-		ex["penalize_genre"] != false || ex["exclude_instrumental"] != true ||
-		ex["penalize_transition"] != true {
+		ex["penalize_genre"] != false || ex["penalize_transition"] != true {
 		t.Fatalf("saved flags=%v", ex)
 	}
-	if intOrZero(ex["min_duration"]) != 90 || intOrZero(ex["max_duration"]) != 600 ||
+	if fmt.Sprint(ex["include_tracks"]) != "[t1]" || fmt.Sprint(ex["exclude_tracks"]) != "[t2]" {
+		t.Fatalf("saved lineup=%v", ex)
+	}
+	if fmt.Sprint(ex["include_genres"]) != "[Rock]" || fmt.Sprint(ex["exclude_genres"]) != "[Pop]" ||
+		fmt.Sprint(ex["include_artists"]) != "[Artist A]" || fmt.Sprint(ex["exclude_artists"]) != "[Artist B]" {
+		t.Fatalf("saved rules=%v", ex)
+	}
+	if intOrZero(ex["year_from"]) != 1990 || intOrZero(ex["year_to"]) != 1999 ||
+		intOrZero(ex["min_duration"]) != 90 || intOrZero(ex["max_duration"]) != 600 ||
 		intOrZero(ex["min_popularity"]) != 10 || intOrZero(ex["max_popularity"]) != 90 {
 		t.Fatalf("saved bounds=%v", ex)
+	}
+	ranges, _ := ex["tag_ranges"].(map[string]any)
+	valence, _ := ranges["valence"].(map[string]any)
+	loudness, _ := ranges["loudness"].(map[string]any)
+	if valence == nil || valence["min"] != 0.2 || valence["max"] != 0.8 ||
+		loudness == nil || loudness["min"] != -10.0 || loudness["max"] != -3.0 {
+		t.Fatalf("saved tag_ranges=%v", ex["tag_ranges"])
+	}
+	if _, ok := ex["saved_at"]; ok {
+		t.Fatalf("saved_at should not be written: %v", ex)
 	}
 	if fmt.Sprint(ex["streams"]) != "[mp3 opus]" {
 		t.Fatalf("saved streams=%v", ex["streams"])
@@ -722,28 +752,456 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	}
 }
 
-func TestStationArtistList(t *testing.T) {
+func TestStationLibraryFiltersAndActions(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	conn := e.conn(t)
-	for i := 1; i <= 35; i++ {
-		seedTrack(t, conn, fmt.Sprintf("t%03d", i), fmt.Sprintf("Track %d", i),
-			fmt.Sprintf("Artist %03d", i), fmt.Sprintf("Artist %03d", i), 2000, 200)
+	seedTrack(t, conn, "t1", "AlphaSong", "Alpha", "First", 2001, 210)
+	seedTrack(t, conn, "t2", "BetaSong", "Beta", "Second", 2002, 220)
+	seedTrack(t, conn, "t3", "AlphaOther", "Alpha", "First", 2003, 230)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag'),('t2','Pop','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+
+	// Facets are scoped by the other active filters: selecting an artist narrows
+	// album/track/genre options, while the artist list still lets another artist
+	// be added (its own filter is ignored).
+	view := buildLibrary(conn, "example", &config.Station{ID: "example", Name: "Example"},
+		lineupSets{}, url.Values{"artist": {"alpha"}})
+	albumVals := []string{}
+	for _, o := range view.AlbumOptions {
+		albumVals = append(albumVals, o.Value)
+	}
+	if !contains(albumVals, "alb-t1") || !contains(albumVals, "alb-t3") || contains(albumVals, "alb-t2") {
+		t.Fatalf("album facets for artist=alpha: %v", albumVals)
+	}
+	trackVals := []string{}
+	for _, o := range view.TrackOptions {
+		trackVals = append(trackVals, o.Value)
+	}
+	if !contains(trackVals, "t1") || !contains(trackVals, "t3") || contains(trackVals, "t2") {
+		t.Fatalf("track facets for artist=alpha: %v", trackVals)
+	}
+	if len(view.FacetJSON) == 0 || !strings.Contains(view.FacetJSON, `"t1":1`) {
+		t.Fatalf("facet JSON = %q", view.FacetJSON)
 	}
 	cookie := e.login(t)
-	rec := e.do(http.MethodGet, "/admin/stations/example/artists?q=artist%20035", "", "", cookie)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Artist 035") || strings.Contains(rec.Body.String(), "Artist 034") {
-		t.Fatalf("artist search => %d %s", rec.Code, rec.Body.String())
+
+	form := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
+	if form.Code != 200 {
+		t.Fatalf("station form => %d", form.Code)
 	}
-	rec = e.do(http.MethodGet, "/admin/stations/example/artists?page=2", "", "", cookie)
-	page := rec.Body.String()
-	if rec.Code != 200 || !strings.Contains(page, "page 2 of 2") ||
-		!strings.Contains(page, "Artist 031") || strings.Contains(page, "Artist 001") {
-		t.Fatalf("artist page 2 => %d %s", rec.Code, page)
+	page := form.Body.String()
+	for _, want := range []string{
+		"AlphaSong", "BetaSong", "Include all 3", "whole library",
+		`name="include_tracks"`, `hx-post="/admin/stations/example/library`,
+		`id="confirm-dialog"`, `id="library-facets"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("library page missing %q", want)
+		}
 	}
-	form := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
-	if !strings.Contains(form, `data-exclude-artist="Artist 001"`) ||
-		!strings.Contains(form, `data-exclude-artist="Artist 002"`) {
-		t.Fatal("station form artist list missing seeded artists")
+
+	// Dropdown filters narrow the table.
+	for query, pair := range map[string][2]string{
+		"artist=alpha": {"AlphaSong", "BetaSong"},
+		"album=alb-t2": {"BetaSong", "AlphaSong"},
+		"track=t3":     {"AlphaOther", "AlphaSong"},
+		"q=beta":       {"BetaSong", "AlphaSong"},
+	} {
+		want, deny := pair[0], pair[1]
+		rec := e.do(http.MethodGet, "/admin/stations/example/library?"+query, "", "", cookie)
+		body := rec.Body.String()
+		if rec.Code != 200 || !strings.Contains(body, want) || strings.Contains(body, deny) {
+			t.Fatalf("filter %s want %s deny %s => %d %s", query, want, deny, rec.Code, body)
+		}
+	}
+	// Empty include list means whole library; status=included still shows all.
+	// status=excluded should show nothing.
+	rec := e.do(http.MethodGet, "/admin/stations/example/library?status=excluded", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "No rows match") {
+		t.Fatalf("status excluded => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Row include edits the draft and returns the OOB hidden state.
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=include&key=t1",
+		url.Values{"include_tracks": {`[]`}, "exclude_tracks": {`[]`}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("row include => %d %s", rec.Code, rec.Body.String())
+	}
+	body := rec.Body.String()
+	if !strings.Contains(body, `hx-swap-oob="true"`) || !strings.Contains(body, "1 track included") ||
+		!strings.Contains(body, `value="&#34;t1&#34;"`) && !strings.Contains(body, `value="[&#34;t1&#34;]"`) {
+		t.Fatalf("row include body = %s", body)
+	}
+	if !strings.Contains(body, "track include override") || strings.Contains(body, "not playing") {
+		t.Fatalf("row include should show an explicit override reason: %s", body)
+	}
+
+	// Bulk exclude applies to every matching row, not just the visible page.
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=exclude_all&artist=alpha",
+		url.Values{"include_tracks": {`[]`}, "exclude_tracks": {`[]`}, "artist": {"alpha"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("bulk exclude => %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "2 tracks excluded") {
+		t.Fatalf("bulk exclude body=%s", rec.Body.String())
+	}
+
+	// Clear overrides removes only track overrides, not station rules.
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=clear_all&page=1",
+		url.Values{"include_tracks": {`["t1"]`}, "exclude_tracks": {`["t2"]`}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "no overrides or entity rules") {
+		t.Fatalf("clear overrides => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Rules that resolve to nothing are refused by Save.
+	bad := url.Values{"name": {"Example"}, "include_artists": {"Nobody"},
+		"include_tracks": {`[]`}, "exclude_tracks": {`[]`}, "stream_codec": {"mp3"}}
+	rec = e.do(http.MethodPost, "/admin/stations/example", bad.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Nothing would play") {
+		t.Fatalf("invalid rules save => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" && fmt.Sprint(st["include_artists"]) == "[Nobody]" {
+			t.Fatal("invalid rules were written")
+		}
+	}
+	good := url.Values{"name": {"Example"}, "genres": {"Rock"},
+		"include_tracks": {`["t1","t2"]`}, "exclude_tracks": {`["t2"]`}, "stream_codec": {"mp3"}}
+	rec = e.do(http.MethodPost, "/admin/stations/example", good.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") ||
+		!strings.Contains(rec.Body.String(), `hx-swap-oob="outerHTML"`) ||
+		!strings.Contains(rec.Body.String(), `<div class="track">2 tracks</div>`) {
+		t.Fatalf("valid rules save => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" &&
+			(fmt.Sprint(st["include_tracks"]) != "[t1]" || fmt.Sprint(st["exclude_tracks"]) != "[t2]" ||
+				fmt.Sprint(st["include_genres"]) != "[Rock]") {
+			t.Fatalf("saved station=%v", st)
+		}
+	}
+}
+
+func TestStationLibraryRulesAndOverrides(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"],"exclude_artists":["Alpha"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "AlphaSong", "Alpha", "First", 2001, 210)
+	seedTrack(t, conn, "t2", "BetaPop", "Beta", "Second", 2002, 220)
+	seedTrack(t, conn, "t3", "BetaRock", "Beta", "Third", 2003, 230)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag'),('t2','Pop','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+
+	// Reason column explains the winning rule.
+	page := e.do(http.MethodGet, "/admin/stations/example/library", "", "", cookie).Body.String()
+	if !strings.Contains(page, "artist exclude: Alpha") || !strings.Contains(page, "genre include: Rock") ||
+		!strings.Contains(page, "no include rule matched") {
+		t.Fatalf("rule reasons missing: %s", page)
+	}
+	inc := e.do(http.MethodGet, "/admin/stations/example/library?status=included", "", "", cookie).Body.String()
+	if !strings.Contains(inc, "BetaRock") || strings.Contains(inc, "AlphaSong") || strings.Contains(inc, "BetaPop") {
+		t.Fatalf("status=included => %s", inc)
+	}
+	exc := e.do(http.MethodGet, "/admin/stations/example/library?status=excluded", "", "", cookie).Body.String()
+	if !strings.Contains(exc, "AlphaSong") || !strings.Contains(exc, "BetaPop") || strings.Contains(exc, "BetaRock") {
+		t.Fatalf("status=excluded => %s", exc)
+	}
+
+	// A row include posts the rules from the form and previews draft overrides.
+	form := url.Values{
+		"genres": {"Rock"}, "exclude_artists": {"Alpha"},
+		"include_tracks": {`[]`}, "exclude_tracks": {`[]`},
+	}
+	rec := e.do(http.MethodPost, "/admin/stations/example/library?action=include&key=t1",
+		form.Encode(), "application/x-www-form-urlencoded", cookie)
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "track include override") ||
+		!strings.Contains(body, "1 track included") {
+		t.Fatalf("row include override => %d %s", rec.Code, body)
+	}
+	form.Set("include_tracks", `["t1"]`)
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=exclude&key=t3",
+		form.Encode(), "application/x-www-form-urlencoded", cookie)
+	body = rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "track exclude override") ||
+		!strings.Contains(body, "1 track excluded") {
+		t.Fatalf("row exclude override => %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, "track include override") {
+		t.Fatalf("draft include override lost: %s", body)
+	}
+}
+
+func TestStationLibraryTagRuleReasons(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","tag_ranges":{"valence":{"min":0.5}}}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Bright", "A", "A", 2020, 200)
+	seedTrack(t, conn, "t2", "Dark", "B", "B", 2020, 200)
+	oldTagID := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "fake", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagID })
+	storeConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeConn.Close()
+	version := features.TagVersion("fake")
+	if err := store.InsertTags(storeConn, []store.TagRow{
+		{TrackID: "t1", Version: version, Values: [9]float32{0.9, 0.8, 0.7, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+		{TrackID: "t2", Version: version, Values: [9]float32{0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	body := e.do(http.MethodGet, "/admin/stations/example/library", "", "", cookie).Body.String()
+	if !strings.Contains(body, "Bright") || !strings.Contains(body, "valence 0.10 below 0.50") {
+		t.Fatalf("tag rule reason missing: %s", body)
+	}
+}
+
+func TestStationLibraryArtistAndAlbumViews(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "AlphaOne", "Alpha", "Shared", 2001, 210)
+	seedTrack(t, conn, "t2", "AlphaTwo", "Alpha", "Shared", 2002, 220)
+	seedTrack(t, conn, "t3", "BetaOne", "Beta", "Other", 2003, 230)
+	if _, err := conn.Exec(`UPDATE tracks SET album_id='alb-shared' WHERE id IN ('t1','t2')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag'),('t2','Rock','tag'),('t3','Pop','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+
+	// Genre filter is gone from the table controls.
+	page := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
+	if strings.Contains(page, `name="genre"`) {
+		t.Fatalf("genre table filter should be gone: %s", page)
+	}
+	// Artist view aggregates tracks and has a rule state.
+	artistView := e.do(http.MethodGet, "/admin/stations/example/library?view=artist", "", "", cookie)
+	body := artistView.Body.String()
+	if artistView.Code != 200 || !strings.Contains(body, "Alpha") || !strings.Contains(body, "Beta") ||
+		!strings.Contains(body, "2 included") || !strings.Contains(body, "no rule") {
+		t.Fatalf("artist view => %d %s", artistView.Code, body)
+	}
+
+	base := url.Values{
+		"genres":         {"Rock"},
+		"include_tracks": {`[]`}, "exclude_tracks": {`[]`},
+		"include_artists": {`[]`}, "exclude_artists": {`[]`},
+		"include_albums": {`[]`}, "exclude_albums": {`[]`},
+		"view": {"artist"},
+	}
+	// Including an artist row adds an artist rule for future tracks too.
+	rec := e.do(http.MethodPost, "/admin/stations/example/library?action=artist_include&key=Alpha&view=artist",
+		base.Encode(), "application/x-www-form-urlencoded", cookie)
+	body = rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "1 artist included") ||
+		!strings.Contains(body, "included rule") ||
+		!(strings.Contains(body, `value="[&#34;Alpha&#34;]"`) || strings.Contains(body, `value="[&quot;Alpha&quot;]"`)) {
+		t.Fatalf("artist include => %d %s", rec.Code, body)
+	}
+	// Excluding another artist row drafts an artist exclude rule.
+	base.Set("include_artists", `["Alpha"]`)
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=artist_exclude&key=Beta&view=artist",
+		base.Encode(), "application/x-www-form-urlencoded", cookie)
+	body = rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "1 artist included") ||
+		!strings.Contains(body, "1 artist excluded") || !strings.Contains(body, "excluded rule") {
+		t.Fatalf("artist exclude => %d %s", rec.Code, body)
+	}
+
+	// Bulk artist actions write artist rules for every matching entity row.
+	bulk := url.Values{
+		"genres":         {"Rock"},
+		"include_tracks": {`[]`}, "exclude_tracks": {`[]`},
+		"include_artists": {`[]`}, "exclude_artists": {`[]`},
+		"include_albums": {`[]`}, "exclude_albums": {`[]`},
+		"view": {"artist"},
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=include_all&view=artist&page=1",
+		bulk.Encode(), "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "2 artists included") {
+		t.Fatalf("bulk artist include => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Album view uses album ids and includes every track on the album.
+	albumView := e.do(http.MethodGet, "/admin/stations/example/library?view=album", "", "", cookie)
+	body = albumView.Body.String()
+	if albumView.Code != 200 || !strings.Contains(body, "Shared") ||
+		!strings.Contains(body, "2 included") || !strings.Contains(body, "Other") {
+		t.Fatalf("album view => %d %s", albumView.Code, body)
+	}
+	albumForm := url.Values{
+		"genres":         {"Rock"},
+		"include_tracks": {`[]`}, "exclude_tracks": {`[]`},
+		"include_artists": {`[]`}, "exclude_artists": {`[]`},
+		"include_albums": {`[]`}, "exclude_albums": {`[]`},
+		"view": {"album"},
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=album_include&key=alb-shared&view=album",
+		albumForm.Encode(), "application/x-www-form-urlencoded", cookie)
+	body = rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "1 album included") ||
+		!strings.Contains(body, "included rule") || !strings.Contains(body, `alb-shared`) {
+		t.Fatalf("album include => %d %s", rec.Code, body)
+	}
+
+	// Saving persists artist and album rules.
+	saved := url.Values{
+		"name": {"Example"}, "genres": {"Rock"},
+		"include_tracks": {`[]`}, "exclude_tracks": {`[]`},
+		"include_artists": {`["Alpha"]`}, "exclude_artists": {`[]`},
+		"include_albums": {`["alb-shared"]`}, "exclude_albums": {`[]`},
+		"stream_codec": {"mp3"},
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example", saved.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") {
+		t.Fatalf("save entity rules => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" &&
+			(fmt.Sprint(st["include_artists"]) != "[Alpha]" ||
+				fmt.Sprint(st["include_albums"]) != "[alb-shared]") {
+			t.Fatalf("saved entity rules = %v", st)
+		}
+	}
+}
+
+func TestStationLibraryEntityRuleStatusFilter(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_artists":["Alpha"],"exclude_albums":["alb-beta"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "AlphaOne", "Alpha", "Shared", 2001, 210)
+	seedTrack(t, conn, "t2", "BetaOne", "Beta", "Other", 2002, 210)
+	if _, err := conn.Exec(`UPDATE tracks SET album_id='alb-beta' WHERE id='t2'`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	inc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=included", "", "", cookie).Body.String()
+	if !strings.Contains(inc, "Alpha") || strings.Contains(inc, "Beta") {
+		t.Fatalf("artist status=included => %s", inc)
+	}
+	exc := e.do(http.MethodGet, "/admin/stations/example/library?view=album&status=excluded", "", "", cookie).Body.String()
+	if !strings.Contains(exc, "Other") || strings.Contains(exc, "Shared") {
+		t.Fatalf("album status=excluded => %s", exc)
+	}
+}
+
+func TestStationLibraryEntityStatusUsesEffectiveOutcome(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "MixedRock", "Mixed", "A", 2001, 210)
+	seedTrack(t, conn, "t2", "MixedPop", "Mixed", "B", 2002, 210)
+	seedTrack(t, conn, "t3", "PureRock", "RockOnly", "C", 2003, 210)
+	seedTrack(t, conn, "t4", "PurePop", "PopOnly", "D", 2004, 210)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES
+		('t1','Rock','tag'),('t2','Pop','tag'),('t3','Rock','tag'),('t4','Pop','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	inc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=included", "", "", cookie).Body.String()
+	if !strings.Contains(inc, "RockOnly") || strings.Contains(inc, "Mixed") || strings.Contains(inc, "PopOnly") {
+		t.Fatalf("status=included should show fully included rows: %s", inc)
+	}
+	part := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=partial", "", "", cookie).Body.String()
+	if !strings.Contains(part, "Mixed") || strings.Contains(part, "RockOnly") || strings.Contains(part, "PopOnly") {
+		t.Fatalf("status=partial should show mixed rows: %s", part)
+	}
+	if !strings.Contains(part, "1 included") || !strings.Contains(part, "1 excluded") ||
+		!strings.Contains(part, "Partial") {
+		t.Fatalf("mixed artist counts or partial tab missing: %s", part)
+	}
+	exc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=excluded", "", "", cookie).Body.String()
+	if !strings.Contains(exc, "PopOnly") || strings.Contains(exc, "Mixed") || strings.Contains(exc, "RockOnly") {
+		t.Fatalf("status=excluded should show fully excluded rows: %s", exc)
+	}
+	trackView := e.do(http.MethodGet, "/admin/stations/example/library?view=track&status=partial", "", "", cookie).Body.String()
+	if strings.Contains(trackView, ">Partial<") || !strings.Contains(trackView, "MixedRock") {
+		t.Fatalf("track view should ignore partial status: %s", trackView)
+	}
+}
+
+func TestStationGenreSelectionFollowsCanonicalMappings(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Nu Disco"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "DiscoOne", "Alpha", "First", 2001, 210)
+	seedTrack(t, conn, "t2", "ElectronicTwo", "Beta", "Second", 2002, 210)
+	seedTrack(t, conn, "t3", "RockThree", "Gamma", "Third", 2003, 210)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES
+		('t1','Nu Disco','tag'),('t2','Electronic','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := genres.AddAlias("Nu Disco", "Electronic"); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+
+	page := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
+	if !strings.Contains(page, `value="Electronic"`) || strings.Contains(page, `value="Nu Disco"`) {
+		t.Fatalf("station genre options should be canonical only: %s", page)
+	}
+	if !strings.Contains(page, "raw labels: Electronic, Nu Disco") {
+		t.Fatalf("canonical option should list raw members: %s", page)
+	}
+	// Old saved raw rule canonicalises and catches both labels.
+	if !strings.Contains(page, "genre include: Electronic") {
+		t.Fatalf("old rule should match canonical genre reasons: %s", page)
+	}
+	form := url.Values{
+		"name": {"Example"}, "genres": {"Electronic"}, "stream_codec": {"mp3"},
+	}
+	rec := e.do(http.MethodPost, "/admin/stations/example", form.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Saved") {
+		t.Fatalf("save canonical genre => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "example" && fmt.Sprint(st["include_genres"]) != "[Electronic]" {
+			t.Fatalf("saved canonical genre=%v", st)
+		}
+	}
+	body := e.do(http.MethodGet, "/admin/stations/example/library?status=included", "", "", cookie).Body.String()
+	if !strings.Contains(body, "DiscoOne") || !strings.Contains(body, "ElectronicTwo") ||
+		strings.Contains(body, "RockThree") || !strings.Contains(body, "genre include: Electronic") {
+		t.Fatalf("saved canonical rule should include aliased tracks: %s", body)
+	}
+	if !strings.Contains(body, `title="Electronic">Electronic</td>`) || strings.Contains(body, "Nu Disco") {
+		t.Fatalf("table genre column should show canonical genre: %s", body)
+	}
+}
+
+func TestAdminGenresMergeSwapsFragment(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	conn := e.conn(t)
+	for _, id := range []string{"t1", "t2", "t3"} {
+		seedTrack(t, conn, id, "Title "+id, "Band", "Record", 2000, 200)
+	}
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES
+		('t1','Indie','tag'),('t2','Indie','tag'),('t3','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	body := url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()
+	req := httptest.NewRequest(http.MethodPost, "/admin/genres/merge", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	out := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(out, `id="genre-admin"`) ||
+		!strings.Contains(out, "2 labels now answer Rock") ||
+		strings.Contains(out, "<html") || strings.Contains(out, "<!doctype") {
+		t.Fatalf("htmx merge swap => %d %s", rec.Code, out)
 	}
 }
 
@@ -1226,5 +1684,40 @@ func TestStationAndAdminFormFragments(t *testing.T) {
 	rec = e.do(http.MethodPost, "/enrich", "", "")
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"requested":0`) {
 		t.Fatalf("/enrich => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestStationLibraryTagFilters(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Bright", "A", "A", 2020, 200)
+	seedTrack(t, conn, "t2", "Dark", "B", "B", 2020, 200)
+	oldTagID := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "fake", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagID })
+	storeConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer storeConn.Close()
+	version := features.TagVersion("fake")
+	if err := store.InsertTags(storeConn, []store.TagRow{
+		{TrackID: "t1", Version: version, Values: [9]float32{0.9, 0.8, 0.7, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+		{TrackID: "t2", Version: version, Values: [9]float32{0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/stations/example/library?valence_min=0.5", "", "", cookie)
+	body := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(body, "Bright") || strings.Contains(body, "Dark") {
+		t.Fatalf("valence filter => %d %s", rec.Code, body)
+	}
+	if !strings.Contains(body, "0.90") || !strings.Contains(body, "2 of 2 tracks tagged") {
+		t.Fatalf("tag column/coverage missing: %s", body)
+	}
+	rec = e.do(http.MethodGet, "/admin/stations/example/library", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Dark") || !strings.Contains(rec.Body.String(), "0.10") {
+		t.Fatalf("unfiltered tags => %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -68,11 +68,14 @@ proxy notes and operations live in [`deploy/README.md`](deploy/README.md).
 
 ## Stations
 
-A station is a set of tracks and rules that shape how transitions work around the
-ranker's predictions. Admins choose which genres, artists, years, durations and
-popularity band define the tracks, and tune sampling, repeat and transition penalties,
-the instrumental filter and whether the station keeps programming off air. The full
-rules, guards, penalties and sampling behaviour are in
+A station is defined by wide genre rules and post-hoc year, length, popularity and
+tag ranges that keep catching new tracks. The console's library table can be viewed
+by artist, album or track: including or excluding a row writes a rule at that level —
+track overrides beat album rules, which beat artist rules, which beat genre rules, and
+excludes beat includes within one level. Track overrides are absolute, ignoring rules
+and post-hoc filters; artist, album and genre rules still respect the post-hoc filters.
+Sampling, repeat penalties and the transition penalty are tuned alongside. The full
+rule, guard, penalty and sampling reference is in
 [Picker guards, penalties and raw model rankings](docs/picker-guards-and-penalties.md);
 station identity and stream controls are in [Streams and station identity](docs/streams.md).
 
@@ -81,14 +84,16 @@ station identity and stream controls are in [Streams and station identity](docs/
 `/` is the listening page: the station, the on-air track, the ledger, and a player for
 each published stream. `/admin` is the console:
 
-- **Stations** — rules, picker controls, stream switches, a live preview of what the
-  rules select, and the artist lists.
+- **Stations** — genre and post-hoc rules, picker controls, stream switches, a live
+  preview of what the rules select, and the library table viewed by track, artist or
+  album.
 - **Library** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
 - **Queue** — what is on air, what's next, and the last picks with their strategy,
   raw and post-penalty scores, per-axis penalty costs, a year-escape flag, candidate
   years and the ranked alternatives.
-- **Genres** — merge, add, assign and veto labels.
+- **Genres** — merge/rename labels and maintain canonical alias rules; station genre
+  selection and the genre repeat penalty both follow the canonical rollup.
 
 Everything the page does is also reachable over HTTP; the routes are listed in
 [HTTP API](docs/api.md).

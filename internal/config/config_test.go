@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -37,10 +38,21 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 			"id": "a", "name": "A",
 			"always_pick": nil, "penalize_year": nil,
 			"pick_k": "7", "pick_temperature": "1.25",
-			"max_duration": 0, "min_duration": nil,
-			"streams":   []any{map[string]any{"codec": "opus"}, "mp3", "bogus"},
-			"tags":      []any{" Indie ", nil, "indie", "Post-Punk"},
+			"streams":        []any{map[string]any{"codec": "opus"}, "mp3", "bogus"},
+			"tags":           []any{" Indie ", nil, "indie", "Post-Punk"},
+			"include_genres": []any{"Rock"}, "exclude_genres": []any{"Pop"},
+			"include_artists": []any{"Alpha"}, "exclude_artists": []any{"Beta"},
+			"include_albums": []any{"alb1", "alb2"}, "exclude_albums": []any{"alb2"},
 			"year_from": "1990", "year_to": nil,
+			"max_duration": 0, "min_duration": nil,
+			"min_popularity": "10", "max_popularity": "90",
+			"tag_ranges": map[string]any{
+				"valence":  map[string]any{"min": "0.2", "max": 0.8},
+				"loudness": map[string]any{"min": -3, "max": -10},
+				"bogus":    map[string]any{"min": 0.1},
+			},
+			"include_tracks": []any{" t1 ", "", "t1", "t2", "t3"},
+			"exclude_tracks": []any{"t2", "t2"},
 		},
 	}}
 	data, _ := json.Marshal(raw)
@@ -64,11 +76,45 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	if len(st.Tags) != 2 || st.Tags[0] != "Indie" || st.Tags[1] != "Post-Punk" {
 		t.Fatalf("tags: %v", st.Tags)
 	}
+	if fmt.Sprint(st.IncludeGenres) != "[Rock]" || fmt.Sprint(st.ExcludeGenres) != "[Pop]" ||
+		fmt.Sprint(st.IncludeArtists) != "[Alpha]" || fmt.Sprint(st.ExcludeArtists) != "[Beta]" ||
+		fmt.Sprint(st.IncludeAlbums) != "[alb1]" || fmt.Sprint(st.ExcludeAlbums) != "[alb2]" {
+		t.Fatalf("genre/artist/album rules: genres=%v/%v artists=%v/%v albums=%v/%v",
+			st.IncludeGenres, st.ExcludeGenres, st.IncludeArtists, st.ExcludeArtists,
+			st.IncludeAlbums, st.ExcludeAlbums)
+	}
 	if st.YearFrom == nil || *st.YearFrom != 1990 || st.YearTo != nil {
 		t.Fatalf("year coercion: %v %v", st.YearFrom, st.YearTo)
 	}
-	if st.MaxDuration == nil || *st.MaxDuration != 0 {
-		t.Fatal("zero duration bound should stay zero (treated as unset by rules)")
+	if st.MinDuration != nil || st.MaxDuration == nil || *st.MaxDuration != 0 {
+		t.Fatalf("duration coercion: %v %v", st.MinDuration, st.MaxDuration)
+	}
+	if st.MinPopularity == nil || *st.MinPopularity != 10 || st.MaxPopularity == nil || *st.MaxPopularity != 90 {
+		t.Fatalf("popularity coercion: %v %v", st.MinPopularity, st.MaxPopularity)
+	}
+	if r, ok := st.TagRanges["valence"]; !ok || r.Min == nil || *r.Min != 0.2 || r.Max == nil || *r.Max != 0.8 {
+		t.Fatalf("valence range: %+v", st.TagRanges)
+	}
+	if r, ok := st.TagRanges["loudness"]; !ok || r.Min == nil || *r.Min != -10 || r.Max == nil || *r.Max != -3 {
+		t.Fatalf("loudness range should swap bounds: %+v", st.TagRanges["loudness"])
+	}
+	if _, ok := st.TagRanges["bogus"]; ok {
+		t.Fatalf("unknown tag range kept: %+v", st.TagRanges)
+	}
+	if len(st.IncludeTracks) != 2 || st.IncludeTracks[0] != "t1" || st.IncludeTracks[1] != "t3" {
+		t.Fatalf("include_tracks normalize: %v", st.IncludeTracks)
+	}
+	if len(st.ExcludeTracks) != 1 || st.ExcludeTracks[0] != "t2" {
+		t.Fatalf("exclude_tracks normalize: %v", st.ExcludeTracks)
+	}
+	legacy, err := StationFromMap(map[string]any{
+		"id": "old", "name": "Old", "exclude_instrumental": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r, ok := legacy.TagRanges["instrumentalness"]; !ok || r.Min != nil || r.Max == nil || *r.Max != 0.8 {
+		t.Fatalf("legacy exclude_instrumental should become instrumentalness max 0.8: %+v", legacy.TagRanges)
 	}
 	if got := (&Station{ID: "x"}).Mount(); got != "/x.mp3" {
 		t.Fatalf("empty stream set Mount()=%q", got)

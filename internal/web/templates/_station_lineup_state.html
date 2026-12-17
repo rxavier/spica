@@ -1,0 +1,41 @@
+{{define "_station_lineup_state.html"}}
+<div id="lineup-state"{{if .oob}} hx-swap-oob="true"{{end}}>
+  <input type="hidden" name="include_tracks" value="{{.lineup.IncludeJSON}}">
+  <input type="hidden" name="exclude_tracks" value="{{.lineup.ExcludeJSON}}">
+  <input type="hidden" name="include_artists" value="{{.lineup.IncludeArtistsJSON}}">
+  <input type="hidden" name="exclude_artists" value="{{.lineup.ExcludeArtistsJSON}}">
+  <input type="hidden" name="include_albums" value="{{.lineup.IncludeAlbumsJSON}}">
+  <input type="hidden" name="exclude_albums" value="{{.lineup.ExcludeAlbumsJSON}}">
+  <div class="lineup-summary">
+    {{if not .lineup.HasRules}}
+      <span class="chip on">no overrides or entity rules</span>
+      <span class="sub">Genres and post-hoc filters above define the station. Artist, album and track row actions add rules here.</span>
+    {{else}}
+      {{if .lineup.IncludeArtistsCount}}<span class="chip on">{{.lineup.IncludeArtistsText}}</span>{{end}}
+      {{if .lineup.ExcludeArtistsCount}}<span class="chip">{{.lineup.ExcludeArtistsText}}</span>{{end}}
+      {{if .lineup.IncludeAlbumsCount}}<span class="chip on">{{.lineup.IncludeAlbumsText}}</span>{{end}}
+      {{if .lineup.ExcludeAlbumsCount}}<span class="chip">{{.lineup.ExcludeAlbumsText}}</span>{{end}}
+      {{if .lineup.IncludeCount}}<span class="chip on">{{.lineup.IncludeText}}</span>{{end}}
+      {{if .lineup.ExcludeCount}}<span class="chip">{{.lineup.ExcludeText}}</span>{{end}}
+      <span class="sub">Artist/album rules apply to future tracks; track overrides ignore every rule and filter.</span>
+      <button type="button" class="danger lineup-clear"
+              hx-post="/admin/stations/{{.item.id}}/library?action=clear_all&page=1"
+              hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML"
+              hx-confirm="Clear every artist rule, album rule and track override? Genre and post-hoc rules stay in place."
+              title="Remove every artist, album and track override">Clear overrides</button>
+    {{end}}
+  </div>
+  {{if .library.Stale}}
+  <div class="lineup-stale">
+    <span class="sub">No longer in the library:</span>
+    {{range .library.Stale}}
+      <span class="filter-chip">{{.}}
+        <button type="button" class="link"
+                hx-post="/admin/stations/{{$.item.id}}/library?action=clear&key={{urlencode .}}&page=1"
+                hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">remove</button>
+      </span>
+    {{end}}
+  </div>
+  {{end}}
+</div>
+{{end}}

@@ -144,24 +144,11 @@ func stationKey(st *config.Station) string {
 }
 
 func (l *Library) matcher(station *config.Station) (rules.Matcher, error) {
-	stamp := l.indexStamp()
-	alias := l.currentAliasStamp()
-	key := stationKey(station) + "|" + stamp + "|" + itoa64(alias)
-	l.mu.Lock()
-	m, ok := l.matcherCache[key]
-	l.mu.Unlock()
-	if ok {
-		return m, nil
-	}
+	// Build the predicate from the current labels, popularity and tags. The
+	// station rows are cached for a few seconds by StationRows, so this stays
+	// cheap while still picking up newly analysed tag rows.
 	labels := l.LabelsByTrack()
-	m, err := rules.StationMatcherWith(l.Conn, station, labels)
-	if err != nil {
-		return nil, err
-	}
-	l.mu.Lock()
-	l.matcherCache[key] = m
-	l.mu.Unlock()
-	return m, nil
+	return rules.StationMatcherWith(l.Conn, station, labels)
 }
 
 // StationRows returns the station's eligible rows.

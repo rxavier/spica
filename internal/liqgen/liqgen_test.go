@@ -125,10 +125,6 @@ func TestOutputsGenreAndURL(t *testing.T) {
 		if !strings.Contains(script, `url="https://radio.example/s/example",`) {
 			t.Errorf("missing url line: %s", script)
 		}
-		plain := &config.Station{ID: "example", Name: "Example", Genres: []string{"jazz"}}
-		if strings.Contains(Render([]*config.Station{plain}, "secret"), "genre=") {
-			t.Errorf("rule genres must not be advertised")
-		}
 	})
 }
 

@@ -1,21 +1,15 @@
 // Package popularity computes a track's rank among its artist's own tracks.
 //
-// A station can set a percentile band (min_popularity .. max_popularity). The
-// rank is computed inside the artist, not across the library, so a niche act's
-// best song is not filtered out for being less played than a mainstream one.
-//
-// Some artists are not worth ranking: fewer than five figures, a ceiling below
-// a hundred plays, or half the tracks at zero. Those are left alone — every
-// track of that artist passes the band. The same happens when the band would
-// empty the station.
+// The rank is computed inside the artist, not across the library, so a niche
+// act's best song is not compared with a mainstream one. Some artists are not
+// worth ranking: fewer than five figures, a ceiling below a hundred plays, or
+// half the tracks at zero. Those are left out of the profiles.
 package popularity
 
 import (
 	"database/sql"
 	"sort"
 
-	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -99,50 +93,4 @@ func Profiles(db *sql.DB) (map[string]float64, error) {
 		}
 	}
 	return out, nil
-}
-
-// Limits is a station's percentile band.
-type Limits struct {
-	Low  int
-	High int
-}
-
-// Band returns the station's percentile band, or nil when it is off or a no-op.
-func Band(st *config.Station) *Limits {
-	low := 0
-	if st.MinPopularity != nil {
-		low = *st.MinPopularity
-	}
-	high := 100
-	if st.MaxPopularity != nil {
-		high = *st.MaxPopularity
-	}
-	if low == 0 && high == 100 {
-		return nil
-	}
-	return &Limits{Low: low, High: high}
-}
-
-// FilterRows keeps the rows inside the station's band; ignored artists and
-// unknown tracks pass. A band that would empty the rows is ignored.
-func FilterRows(db *sql.DB, rows []*model.Track, st *config.Station) []*model.Track {
-	limits := Band(st)
-	if limits == nil || len(rows) == 0 {
-		return rows
-	}
-	rank, err := Profiles(db)
-	if err != nil {
-		return rows
-	}
-	kept := make([]*model.Track, 0, len(rows))
-	for _, row := range rows {
-		percentile, ok := rank[row.ID]
-		if !ok || (float64(limits.Low) <= percentile && percentile <= float64(limits.High)) {
-			kept = append(kept, row)
-		}
-	}
-	if len(kept) == 0 {
-		return rows
-	}
-	return kept
 }

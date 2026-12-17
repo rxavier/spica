@@ -7,6 +7,12 @@ var Targets = []string{
 	"acousticness", "speechiness", "liveness", "tempo", "loudness",
 }
 
+// ReliableTargets are the tagger outputs that transfer well enough to filter on.
+var ReliableTargets = []string{
+	"valence", "energy", "danceability", "instrumentalness",
+	"acousticness", "speechiness", "loudness",
+}
+
 // Target maps a target name to its column index.
 var Target = map[string]int{
 	"valence": 0, "energy": 1, "danceability": 2, "instrumentalness": 3,

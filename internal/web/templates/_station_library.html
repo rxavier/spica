@@ -1,0 +1,251 @@
+{{define "_station_library.html"}}
+{{if .oob}}{{template "_station_lineup_state.html" .}}{{end}}
+<input type="hidden" name="sort" value="{{.library.Sort}}">
+<input type="hidden" name="dir" value="{{.library.Dir}}">
+<input type="hidden" name="page" value="{{.library.Page}}">
+<div id="library-facets" data-facets="{{.library.FacetJSON}}" hidden></div>
+
+<div class="lib-viewbar">
+  <div class="seg view-seg" role="group" aria-label="table view">
+    <label class="seg-key">
+      <input type="radio" name="view" value="track" {{if eq .library.View "track"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1&view=track" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>Track</span>
+    </label>
+    <label class="seg-key">
+      <input type="radio" name="view" value="artist" {{if eq .library.View "artist"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1&view=artist" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>Artist</span>
+    </label>
+    <label class="seg-key">
+      <input type="radio" name="view" value="album" {{if eq .library.View "album"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1&view=album" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>Album</span>
+    </label>
+  </div>
+
+  <div class="seg status-seg" role="group" aria-label="included or excluded">
+    <label class="seg-key">
+      <input type="radio" name="status" value="all" {{if eq .library.Status "all"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>All</span>
+    </label>
+    <label class="seg-key" title="{{if eq .library.View "track"}}included tracks{{else}}rows where every track is included{{end}}">
+      <input type="radio" name="status" value="included" {{if eq .library.Status "included"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>Included</span>
+    </label>
+    {{if ne .library.View "track"}}
+    <label class="seg-key" title="rows with both included and excluded tracks">
+      <input type="radio" name="status" value="partial" {{if eq .library.Status "partial"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>Partial</span>
+    </label>
+    {{end}}
+    <label class="seg-key" title="{{if eq .library.View "track"}}excluded tracks{{else}}rows where every track is excluded{{end}}">
+      <input type="radio" name="status" value="excluded" {{if eq .library.Status "excluded"}}checked{{end}}
+             hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
+             hx-target="#station-library" hx-swap="innerHTML">
+      <span>Excluded</span>
+    </label>
+  </div>
+</div>
+
+<div class="lineup-stats">
+  <div class="track">{{.library.DraftStats.Tracks}} tracks</div>
+  <div class="sub">{{.library.DraftStats.Artists}} artists · {{.library.DraftStats.Albums}} albums{{if .library.DraftStats.YearFrom}} · {{.library.DraftStats.YearFrom}}–{{.library.DraftStats.YearTo}}{{end}} under these rules</div>
+</div>
+
+<div class="lib-bar">
+  <div class="lib-count">
+    <strong>{{comma .library.Total}}</strong> {{if eq .library.View "track"}}tracks{{else}}{{.library.View}}s{{end}} in this view
+  </div>
+  <div class="lib-bulk">
+    <button type="button" class="primary small" {{if not .library.Total}}disabled{{end}}
+            hx-post="/admin/stations/{{.item.id}}/library?action=include_all&page=1{{if eq .library.View "artist"}}&view=artist{{else if eq .library.View "album"}}&view=album{{else}}&view=track{{end}}"
+            hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">
+      Include all {{comma .library.Total}}
+    </button>
+    <button type="button" class="small" {{if not .library.Total}}disabled{{end}}
+            hx-post="/admin/stations/{{.item.id}}/library?action=exclude_all&page=1{{if eq .library.View "artist"}}&view=artist{{else if eq .library.View "album"}}&view=album{{else}}&view=track{{end}}"
+            hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">
+      Exclude all {{comma .library.Total}}
+    </button>
+  </div>
+</div>
+
+{{if .library.ActiveFilters}}
+  <div class="active-filters">
+    {{range .library.ActiveFilters}}
+      <button type="button" class="filter-chip" data-clear-filter="{{.Key}}"
+              aria-label="Clear the {{.Label}} filter" title="Clear this filter"><b>{{.Label}}</b> {{.Value}}
+        <span class="x">×</span></button>
+    {{end}}
+  </div>
+{{end}}
+
+{{if not .library.TagsEnabled}}
+  <p class="hint">No tags yet: audio analysis has not produced tag rows for this
+    library. Tag filters stay disabled until it does; see <a href="/admin/library">Library</a>.</p>
+{{else}}
+  <p class="hint">{{.library.Tagged}} of {{.library.TrackTotal}} tracks tagged ({{printf "%.1f" .library.TagPercent}}%). Tag ranges only match tagged rows.</p>
+{{end}}
+
+<div class="scroll-box lineup-scroll">
+{{if eq .library.View "track"}}
+  <table class="detail lineup-table">
+    <thead>
+      <tr>
+        <th><button type="button" class="sorthead{{if eq .library.Sort "title"}} on{{end}}"
+                    hx-post="{{.library.SortPost "title" false}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">title{{.library.SortArrow "title"}}</button></th>
+        <th><button type="button" class="sorthead{{if eq .library.Sort "artist"}} on{{end}}"
+                    hx-post="{{.library.SortPost "artist" false}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">artist{{.library.SortArrow "artist"}}</button></th>
+        <th><button type="button" class="sorthead{{if eq .library.Sort "album"}} on{{end}}"
+                    hx-post="{{.library.SortPost "album" false}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">album{{.library.SortArrow "album"}}</button></th>
+        <th class="num"><button type="button" class="sorthead{{if eq .library.Sort "year"}} on{{end}}"
+                    hx-post="{{.library.SortPost "year" true}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">year{{.library.SortArrow "year"}}</button></th>
+        <th class="num"><button type="button" class="sorthead{{if eq .library.Sort "duration"}} on{{end}}"
+                    hx-post="{{.library.SortPost "duration" true}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">length{{.library.SortArrow "duration"}}</button></th>
+        {{range .library.TagColumns}}
+          <th class="num taghead" title="{{.Label}}{{if .Unit}} ({{.Unit}}){{end}}">
+            <button type="button" class="sorthead{{if eq $.library.Sort .Key}} on{{end}}"
+                    hx-post="{{$.library.SortPost .Key true}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">{{.Label}}{{$.library.SortArrow .Key}}</button>
+          </th>
+        {{end}}
+        <th>genres</th>
+        <th><button type="button" class="sorthead{{if eq .library.Sort "state"}} on{{end}}"
+                    hx-post="{{.library.SortPost "state" false}}" hx-include="closest form"
+                    hx-target="#station-library" hx-swap="innerHTML">state / why{{.library.SortArrow "state"}}</button></th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .library.Rows}}
+        <tr class="{{if not .Plays}}off{{end}}">
+          <td>{{.Title}}</td>
+          <td>{{.Artist}}</td>
+          <td class="sub">{{.Album}}</td>
+          <td class="num sub">{{if .Year}}{{.Year}}{{end}}</td>
+          <td class="num sub">{{.DurationText}}</td>
+          {{range .TagCells}}
+            <td class="num tagcell" title="{{.Title}}">
+              {{if .Has}}<span class="tagbar" style="{{.Style}}"></span>{{.Text}}{{else}}<span class="muted">—</span>{{end}}
+            </td>
+          {{end}}
+          <td class="sub genres" title="{{join " · " .Genres}}">{{.GenreText}}</td>
+          <td class="state-cell">
+            {{if .Plays}}<span class="badge in">included</span>{{else}}<span class="badge out">excluded</span>{{end}}
+            <span class="state-reason">{{.Reason}}</span>
+            {{if .Overridden}}<span class="state-over" title="also matched: {{join "; " .Overridden}}">overrides {{join "; " .Overridden}}</span>{{end}}
+          </td>
+          <td class="acts">
+            <span class="row-acts">
+              {{if eq .Direct "included"}}
+                <button type="button" class="row-act on" title="Remove the explicit include override"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action=clear&key={{urlencode .ID}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">clear</button>
+                <button type="button" class="row-act" title="Exclude this track"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action=exclude&key={{urlencode .ID}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">exclude</button>
+              {{else if eq .Direct "excluded"}}
+                <button type="button" class="row-act" title="Include this track"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action=include&key={{urlencode .ID}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">include</button>
+                <button type="button" class="row-act on" title="Remove the explicit exclusion override"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action=clear&key={{urlencode .ID}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">clear</button>
+              {{else}}
+                <button type="button" class="row-act" title="Include this track"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action=include&key={{urlencode .ID}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">include</button>
+                <button type="button" class="row-act" title="Exclude this track"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action=exclude&key={{urlencode .ID}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">exclude</button>
+              {{end}}
+            </span>
+          </td>
+        </tr>
+      {{else}}
+        <tr><td colspan="20" class="muted">No rows match these filters.</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+{{else}}
+  <table class="detail lineup-table entity-table">
+    <thead>
+      <tr>
+        <th>{{if eq .library.View "artist"}}artist{{else}}album{{end}}</th>
+        <th>{{if eq .library.View "artist"}}artist rule{{else}}album rule{{end}}</th>
+        <th>tracks</th>
+        <th></th>
+      </tr>
+    </thead>
+    <tbody>
+      {{range .library.EntityRows}}
+        <tr>
+          <td>{{.Label}}{{if .Sub}}<div class="sub">{{.Sub}}</div>{{end}}</td>
+          <td>
+            {{if eq .Rule "included"}}<span class="badge in">included rule</span>
+            {{else if eq .Rule "excluded"}}<span class="badge out">excluded rule</span>
+            {{else}}<span class="badge muted">no rule</span>{{end}}
+          </td>
+          <td class="num">{{.Included}} included · {{sub .Total .Included}} excluded <span class="sub">of {{.Total}}</span></td>
+          <td class="acts">
+            <span class="row-acts">
+              {{if eq .Rule "included"}}
+                <button type="button" class="row-act on" title="Remove this rule"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action={{if eq $.library.View "artist"}}artist_clear{{else}}album_clear{{end}}&key={{urlencode .Key}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">clear</button>
+                <button type="button" class="row-act" title="Exclude this {{$.library.View}}"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action={{if eq $.library.View "artist"}}artist_exclude{{else}}album_exclude{{end}}&key={{urlencode .Key}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">exclude</button>
+              {{else if eq .Rule "excluded"}}
+                <button type="button" class="row-act" title="Include this {{$.library.View}}"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action={{if eq $.library.View "artist"}}artist_include{{else}}album_include{{end}}&key={{urlencode .Key}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">include</button>
+                <button type="button" class="row-act on" title="Remove this rule"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action={{if eq $.library.View "artist"}}artist_clear{{else}}album_clear{{end}}&key={{urlencode .Key}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">clear</button>
+              {{else}}
+                <button type="button" class="row-act" title="Include every track by this {{$.library.View}}, now and future"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action={{if eq $.library.View "artist"}}artist_include{{else}}album_include{{end}}&key={{urlencode .Key}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">include</button>
+                <button type="button" class="row-act" title="Exclude every track by this {{$.library.View}}, now and future"
+                        hx-post="/admin/stations/{{$.item.id}}/library?action={{if eq $.library.View "artist"}}artist_exclude{{else}}album_exclude{{end}}&key={{urlencode .Key}}"
+                        hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">exclude</button>
+              {{end}}
+            </span>
+          </td>
+        </tr>
+      {{else}}
+        <tr><td colspan="4" class="muted">No rows match these filters.</td></tr>
+      {{end}}
+    </tbody>
+  </table>
+{{end}}
+</div>
+
+{{if gt .library.Pages 1}}
+  <div class="lib-pager">
+    <button type="button" class="link" {{if le .library.Page 1}}disabled{{end}}
+            hx-post="/admin/stations/{{.item.id}}/library?page={{sub .library.Page 1}}"
+            hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">previous</button>
+    <span class="sub">page {{.library.Page}} of {{.library.Pages}} · {{comma .library.Total}} rows</span>
+    <button type="button" class="link" {{if ge .library.Page .library.Pages}}disabled{{end}}
+            hx-post="/admin/stations/{{.item.id}}/library?page={{add .library.Page 1}}"
+            hx-include="closest form" hx-target="#station-library" hx-swap="innerHTML">next</button>
+  </div>
+{{end}}
+{{end}}

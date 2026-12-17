@@ -405,70 +405,24 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 	return avoid, artists, album
 }
 
-func instrumentalTags(storeConn *sql.DB) map[string][]float32 {
-	out := map[string][]float32{}
-	if storeConn == nil || picker.TaggerModelID == nil {
-		return out
-	}
-	id, err := picker.TaggerModelID(config.TaggerDir)
-	if err != nil || id == "" {
-		return out
-	}
-	version := features.TagVersion(id)
-	rows, err := features.TagsByTrack(storeConn, version)
-	if err != nil {
-		return out
-	}
-	for tid, vals := range rows {
-		slice := make([]float32, 9)
-		copy(slice, vals[:])
-		out[tid] = slice
-	}
-	return out
-}
-
 // WritePools rebuilds every station's fallback rotation.
 func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[string]int {
 	if log == nil {
 		log = func(string) {}
 	}
 	counts := map[string]int{}
-	var featureStore *sql.DB
 	gains := map[string]*float64{}
-	var tagMap map[string][]float32
 	storeConn, err := features.Connect("", false, true)
 	if err == nil && storeConn != nil {
-		featureStore = storeConn
-		defer featureStore.Close()
-		if g, err := store.ReplayGains(featureStore); err == nil {
+		defer storeConn.Close()
+		if g, err := store.ReplayGains(storeConn); err == nil {
 			gains = g
-		}
-		anyInstrumental := false
-		for _, st := range stations {
-			if st.ExcludeInstrumental {
-				anyInstrumental = true
-				break
-			}
-		}
-		if anyInstrumental {
-			tagMap = instrumentalTags(featureStore)
 		}
 	}
 	for _, st := range stations {
 		rows := rules.RowsForStation(conn, st)
 		known := rows
 		stShape := picker.ShapeOf(known)
-		if st.ExcludeInstrumental && len(tagMap) > 0 {
-			kept := make([]*model.Track, 0, len(rows))
-			for _, r := range rows {
-				if !isInstrumental(tagMap[r.ID]) {
-					kept = append(kept, r)
-				}
-			}
-			if len(kept) > 0 {
-				rows = kept
-			}
-		}
 		avoid, recentArtists, lastAlbum := recentContext(conn, st, stShape)
 		if len(avoid) > 0 {
 			kept := make([]*model.Track, 0, len(rows))
@@ -515,11 +469,4 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(pairs)))
 	}
 	return counts
-}
-
-func isInstrumental(vals []float32) bool {
-	if vals == nil {
-		return false
-	}
-	return len(vals) > 3 && vals[3] >= 0.8
 }

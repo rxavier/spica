@@ -9,12 +9,12 @@
 {{if .query.saved}}
   <p class="flash">{{.query.saved}}</p>
 {{end}}
+{{if .query.made}}
+  <p class="flash">Station created. It plays the whole library until you add rules.</p>
+{{end}}
 {{end}}
 
-<div class="notice">
-  <div class="track">{{.preview.tracks}} tracks</div>
-  <div class="sub">{{.preview.artists}} artists · {{.preview.albums}} albums{{if index .preview.years 0}} · {{index .preview.years 0}}–{{index .preview.years 1}}{{end}} under the saved rules</div>
-</div>
+{{template "_station_summary.html" .}}
 
 <section class="panel">
   <h2>Artwork</h2>
@@ -89,10 +89,11 @@
 
   <section class="panel">
     <h2>What plays</h2>
-    <p class="hint">A track plays if it matches <strong>either</strong> a chosen genre
-      <em>or</em> a chosen artist. They do not have to agree: name an artist outside
-      the genres and that artist still plays. Leave both lists empty for the whole
-      library; the “never play” rules always win.</p>
+    <p class="hint">Genre rules are wide rules: a track plays if it matches a chosen
+      genre unless a more specific rule decides otherwise, and new tracks that fit
+      join automatically. Leave both lists empty for the whole library. More specific
+      rules in the table win: genre &lt; artist &lt; album &lt; track, and within one
+      level exclude beats include.</p>
     <div class="grid2">
       <div>
         <h3>Play</h3>
@@ -104,26 +105,9 @@
               <div class="ms-panel">
                 <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
                 {{range .all_labels}}
-                  <label><input type="checkbox" name="genres" value="{{.label}}"
+                  <label{{if .members}} title="raw labels: {{.members}}"{{end}}><input type="checkbox" name="genres" value="{{.label}}"
                                 {{if contains $.item.include_genres .label}}checked{{end}}>
                     {{.label}} <span class="sub">· {{.n}}</span></label>
-                {{end}}
-                <button class="link ms-clear" type="button">Clear</button>
-              </div>
-            </details>
-          </div>
-        </div>
-        <div class="field">
-          <label>plus these artists — they play outside the genres too</label>
-          <div class="ms" data-multiselect data-empty="anyone">
-            <details>
-              <summary><span class="ms-count"></span></summary>
-              <div class="ms-panel">
-                <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
-                {{range .all_artists}}
-                  <label><input type="checkbox" name="include_artists" value="{{.}}"
-                                {{if contains $.item.include_artists .}}checked{{end}}>
-                    {{.}}</label>
                 {{end}}
                 <button class="link ms-clear" type="button">Clear</button>
               </div>
@@ -141,26 +125,9 @@
               <div class="ms-panel">
                 <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
                 {{range .all_labels}}
-                  <label><input type="checkbox" name="exclude_genres" value="{{.label}}"
+                  <label{{if .members}} title="raw labels: {{.members}}"{{end}}><input type="checkbox" name="exclude_genres" value="{{.label}}"
                                 {{if contains $.item.exclude_genres .label}}checked{{end}}>
                     {{.label}} <span class="sub">· {{.n}}</span></label>
-                {{end}}
-                <button class="link ms-clear" type="button">Clear</button>
-              </div>
-            </details>
-          </div>
-        </div>
-        <div class="field">
-          <label>these artists</label>
-          <div class="ms" data-multiselect data-empty="nobody excluded">
-            <details>
-              <summary><span class="ms-count"></span></summary>
-              <div class="ms-panel">
-                <input type="text" class="ms-filter" placeholder="filter artists" autocomplete="off">
-                {{range .all_artists}}
-                  <label><input type="checkbox" name="exclude_artists" value="{{.}}"
-                                {{if contains $.item.exclude_artists .}}checked{{end}}>
-                    {{.}}</label>
                 {{end}}
                 <button class="link ms-clear" type="button">Clear</button>
               </div>
@@ -193,7 +160,7 @@
                value="{{if ne .item.max_duration nil}}{{.item.max_duration}}{{end}}">
       </div>
     </div>
-    <p class="hint">Empty year or duration fields mean no bound. Tracks with an unknown duration are left alone.</p>
+    <p class="hint">Empty year or duration fields mean no bound. Tracks with an unknown year or duration pass.</p>
   </section>
 
   <section class="panel">
@@ -211,8 +178,43 @@
       </div>
     </div>
     <p class="hint">A track's percentile inside its artist's own tracks: 0 is their least played,
-      100 their most. Empty means no bound. Artists with too few figures, a low ceiling or mostly
-      zero plays are left alone.</p>
+      100 their most. Empty means no bound. Tracks with no popularity profile pass; artists
+      with too few figures, a low ceiling or mostly zero plays are left alone.</p>
+  </section>
+
+  <section class="panel">
+    <h2>Tags</h2>
+    <p class="hint">Post-hoc tag ranges from the tagger model. Empty means no bound; tracks
+      that have not been tagged yet pass so a station can air while analysis runs.</p>
+    <div class="tag-rule-grid">
+      {{range .tag_rules}}
+      <div class="field">
+        <label>{{.Label}}{{if .Unit}} <span class="sub">· {{.Unit}}</span>{{end}}</label>
+        <div class="tag-rule-inputs">
+          <input type="number" name="tag_min_{{.Name}}" step="{{.Step}}" value="{{.Min}}"
+                 placeholder="min" aria-label="{{.Label}} minimum">
+          <span>–</span>
+          <input type="number" name="tag_max_{{.Name}}" step="{{.Step}}" value="{{.Max}}"
+                 placeholder="max" aria-label="{{.Label}} maximum">
+        </div>
+      </div>
+      {{end}}
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Library</h2>
+    <p class="hint">View the library as tracks, artists or albums. Including an artist or
+      album row creates a rule for all its existing and future tracks; including a track row
+      is an explicit override that ignores every rule and post-hoc filter. Table filters shape
+      only this view, and draft changes stay in the form until you save.</p>
+
+    {{template "_station_lineup_state.html" .}}
+    {{template "_station_library_controls.html" .}}
+
+    <div id="station-library">
+      {{template "_station_library.html" .}}
+    </div>
   </section>
 
   <section class="panel">
@@ -261,14 +263,11 @@
       <div>
         <h3>Vibe</h3>
         <div class="toggles">
-          <label class="toggle"><input type="checkbox" name="exclude_instrumental" value="on"
-                 {{if .item.exclude_instrumental}}checked{{end}}>
-            <span>no instrumentals</span><em>tag ≥ 0.8</em></label>
           <label class="toggle"><input type="checkbox" name="penalize_transition" value="on"
                  {{if .item.penalize_transition}}checked{{end}}>
             <span>smooth transitions</span><em>five axes</em></label>
         </div>
-        <p class="hint">The instrumental filter is hard; the transition penalty softly lowers candidates far from the last track across energy, valence, acousticness, danceability and BPM.</p>
+        <p class="hint">Lowers candidates far from the last track across energy, valence, acousticness, danceability and BPM.</p>
       </div>
     </div>
   </section>
@@ -317,24 +316,12 @@
 </form>
 
 <form method="post" action="/admin/stations/{{.item.id}}/delete" class="deletebar"
-      onsubmit="return confirm('Delete the station “{{.item.name}}”? Its history stays on disk.')">
+      data-confirm="Delete the station “{{.item.name}}”? Its history stays on disk.">
   <span class="sub">Removing a station stops its stream and restarts the audio engine.</span>
   <button class="danger" type="submit">Delete this station</button>
 </form>
 
-<h2>Artists in this station</h2>
-<div class="station-artists">
-  <input type="search" class="artist-search" name="q" placeholder="search artists in this station"
-         autocomplete="off" hx-get="/admin/stations/{{.item.id}}/artists"
-         hx-trigger="input changed delay:250ms, search"
-         hx-target="#station-artist-results" hx-swap="innerHTML">
-  <div class="artist-results station-artist-results results" id="station-artist-results">
-    {{template "_station_artists.html" .station_artists_page}}
-  </div>
-</div>
-
-<p class="sub">The counts above describe the saved rules, not unsaved edits. The artist
-  list is every artist those rules can play.</p>
+<p class="sub">The counts above describe the saved rules, not unsaved edits.</p>
 
 <script>
 (function () {
@@ -355,7 +342,28 @@
 })();
 </script>
 
+<script>
+(function () {
+  const result = document.getElementById("save-result");
+  if (!result) return;
+  let timer = 0;
+  function arm() {
+    const toast = result.querySelector(".save-toast");
+    if (!toast) return;
+    clearTimeout(timer);
+    timer = setTimeout(() => toast.remove(), 6000);
+  }
+  document.addEventListener("htmx:after:settle", arm);
+  document.addEventListener("htmx:after:swap", arm);
+  result.addEventListener("click", (event) => {
+    const toast = event.target.closest(".save-toast");
+    if (toast) toast.remove();
+  });
+  arm();
+})();
+</script>
+
 <script src="/static/multiselect.js"></script>
-<script src="/static/station-artists.js"></script>
+<script src="/static/station-library.js"></script>
 {{end}}
 {{define "admin_station.html"}}{{template "base.html" .}}{{end}}

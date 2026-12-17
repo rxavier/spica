@@ -1,1 +1,1 @@
-{{define "_saved.html"}}<div class="notice">{{.message}}</div>{{end}}
+{{define "_saved.html"}}<div class="save-toast notice{{if .error}} bad{{end}}" role="status">{{.message}}</div>{{if .preview}}{{template "_station_summary.html" .}}{{end}}{{if .library_ctx}}<div id="station-library" hx-swap-oob="innerHTML">{{template "_station_library.html" .library_ctx}}</div>{{end}}{{end}}
