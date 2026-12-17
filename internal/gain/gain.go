@@ -51,6 +51,24 @@ func Annotate(uri string, replayGain *float64) string {
 	return "annotate:" + Annotation + `="` + format1(*gain) + ` dB":` + uri
 }
 
+// HandoffAnnotation marks a cue-in request as a synthetic off-air handoff so
+// Liquidsoap can skip the crossfade from the parked old track.
+const HandoffAnnotation = "liq_handoff"
+
+func withAnnotations(uri, extra string) string {
+	if uri == "" {
+		return uri
+	}
+	if strings.HasPrefix(uri, "annotate:") {
+		body := uri[len("annotate:"):]
+		if idx := strings.IndexByte(body, ':'); idx >= 0 {
+			meta, rest := body[:idx], body[idx+1:]
+			return "annotate:" + extra + "," + meta + ":" + rest
+		}
+	}
+	return "annotate:" + extra + ":" + uri
+}
+
 // WithCue starts a request seconds into the track using liquidsoap's
 // liq_cue_in annotation, merging into an existing annotate prefix when present.
 func WithCue(uri string, seconds float64) string {
@@ -60,15 +78,20 @@ func WithCue(uri string, seconds float64) string {
 	if seconds < 0 {
 		seconds = 0
 	}
-	cue := "liq_cue_in=" + format1(seconds)
-	if strings.HasPrefix(uri, "annotate:") {
-		body := uri[len("annotate:"):]
-		if idx := strings.IndexByte(body, ':'); idx >= 0 {
-			meta, rest := body[:idx], body[idx+1:]
-			return "annotate:" + cue + "," + meta + ":" + rest
-		}
+	return withAnnotations(uri, "liq_cue_in="+format1(seconds))
+}
+
+// WithHandoffCue is WithCue plus the handoff marker used by the mixer
+// transition to cut straight to the new track instead of crossfading from the
+// track that was parked while the station was off air.
+func WithHandoffCue(uri string, seconds float64) string {
+	if uri == "" {
+		return uri
 	}
-	return "annotate:" + cue + ":" + uri
+	if seconds < 0 {
+		seconds = 0
+	}
+	return withAnnotations(uri, "liq_cue_in="+format1(seconds)+","+HandoffAnnotation+`="1"`)
 }
 
 // round1 mirrors Python's round(value, 1): correctly round the exact binary value

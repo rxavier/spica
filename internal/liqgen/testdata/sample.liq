@@ -27,7 +27,15 @@ s_example = mksafe(fallback(id="src_example", track_sensitive=true, [
   playlist(id="pool_example", mode="normal", reload_mode="watch", "state/pools/example.m3u")
 ]))
 s_example = amplify(override="liq_amplify", 1., s_example)
-s_example = mksafe(crossfade(duration=3.0, s_example))
+def transition_example(a, b) =
+  marker = list.assoc.mem("liq_handoff", b.metadata)
+  if marker then
+    b.source
+  else
+    cross.simple(fade_in=3., fade_out=3., initial_fade_in_metadata=b.metadata, initial_fade_out_metadata=a.metadata, a.source, b.source)
+  end
+end
+s_example = mksafe(cross(duration=3.0, transition_example, s_example))
 last_example = ref("")
 def stamp_example(m) =
   a = m["artist"]
@@ -87,7 +95,15 @@ s_jazz = mksafe(fallback(id="src_jazz", track_sensitive=true, [
   playlist(id="pool_jazz", mode="normal", reload_mode="watch", "state/pools/jazz.m3u")
 ]))
 s_jazz = amplify(override="liq_amplify", 1., s_jazz)
-s_jazz = mksafe(crossfade(duration=3.0, s_jazz))
+def transition_jazz(a, b) =
+  marker = list.assoc.mem("liq_handoff", b.metadata)
+  if marker then
+    b.source
+  else
+    cross.simple(fade_in=3., fade_out=3., initial_fade_in_metadata=b.metadata, initial_fade_out_metadata=a.metadata, a.source, b.source)
+  end
+end
+s_jazz = mksafe(cross(duration=3.0, transition_jazz, s_jazz))
 last_jazz = ref("")
 def stamp_jazz(m) =
   a = m["artist"]

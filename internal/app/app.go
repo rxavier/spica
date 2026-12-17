@@ -311,6 +311,10 @@ func warnStaleScript() {
 	if strings.Contains(string(data), `output.dummy(id="clock_`) {
 		log.Printf("spica.liq still contains its old clock_ output.dummy; regenerate it (save a station or POST /liq) and restart the mixer — the old script will run a second clock beside the synthetic one")
 	}
+	if strings.Contains(string(data), "crossfade(duration=3.0") &&
+		!strings.Contains(string(data), "liq_handoff") {
+		log.Printf("spica.liq still crossfades synthetic handoffs; regenerate it (save a station or POST /liq) and restart the mixer — otherwise a listener hears the old parked track before the handoff cue")
+	}
 }
 
 // Run starts the picker process until ctx is cancelled.

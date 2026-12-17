@@ -15,11 +15,12 @@ Three things shape Spica.
 1. **Always-on rotation.** Every station has its own Icecast mount and its own
    Liquidsoap output, all live simultaneously, so switching is a player-side action and
    a station never goes silent because somebody chose another one.
-2. **Minimal resource usage.** The picker is rules, live guards and a local ranker; a
-   station nobody is listening to costs a decode and a rank pass, not an encode. Idle,
-   the picker sits at roughly 20 MB and a fraction of one core with two stations
-   ([performance](docs/performance.md)); an analysis process adds about 8 MB for the
-   model weights plus the extractor's short-lived process.
+2. **Minimal resource usage.** The picker is rules, live guards and a local ranker.
+   After 90 seconds without a listener the encoders close and the synthetic off-air
+   clock advances the station by track duration without decoding audio; the picker still
+   keeps programming by default. Idle, the picker sits at roughly 20 MB and a fraction
+   of one core with two stations ([performance](docs/performance.md)); an analysis
+   process adds about 8 MB for the model weights plus the extractor's short-lived process.
 3. **Real radio and DJ transitions.** Each track is chosen from the acoustic features
    of what came before it by a small ranker trained from the ground up on real radio
    stations' play sequences.
@@ -29,8 +30,11 @@ Three things shape Spica.
 - **Streams per station.** MP3 at 192 kbit/s, Opus at 128 and FLAC lossless are
   independent switches per station, each its own encoder and mount fed by the same
   source. See [Streams and station identity](docs/streams.md).
-- **Always on air, cheap when unheard.** The clock keeps decoding and, by default, the
-  picker keeps programming; the encoder only runs while a mount is open.
+- **Always on air, cheap when unheard.** After 90 seconds without a listener the
+  encoders close and the picker's synthetic clock advances the station without decoding
+  audio; the picker keeps programming by default. A listener joining mid-track gets the
+  current track cue-in'ed at its position, cutting straight to the new track instead of
+  crossfading the parked old one. Encoders only run while a mount is open.
 - **Trained ranker.** Each track is picked from the acoustic features of the tracks
   before it with a ranker trained from the ground up on real radio stations. The model
   is tiny and runs on any small system with minimal CPU use. See

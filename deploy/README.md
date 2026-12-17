@@ -154,12 +154,14 @@ Icecast container:
 The startup log warns while either block is missing. The station `tagline`, `tags`,
 `language`, `country` and `logo` fields are optional and need no migration.
 
-**Upgrading an existing install to the synthetic off-air clock:** `config/spica.liq` is
-generated once and kept. An old script still has its `clock_*` `output.dummy` sink, which
-would run beside the picker's new off-air clock. Regenerate the script (save/apply a
-station in the console, or `POST /liq`) and restart the mixer container after updating
-the picker image. The picker logs a warning at startup while `spica.liq` still contains
-that old `clock_` sink.
+**Upgrading an existing install to the synthetic off-air clock (or the handoff fix):**
+`config/spica.liq` is generated once and kept. An old script still has its `clock_*`
+`output.dummy` sink, which would run beside the picker's new off-air clock; a script
+generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without the
+`liq_handoff` transition, so a listener joining a synthetic station hears the old parked
+track while it fades out. Regenerate the script (save/apply a station in the console, or
+`POST /liq`) and restart the mixer container after updating the picker image. The picker
+logs a warning at startup while `spica.liq` still has the old clock sink or crossfade.
 
 ## Model updates
 
@@ -292,7 +294,8 @@ the state lives in `state/analysis.db` and `state/models/`.
 A station nobody listens to is cheap: after 90 seconds without a listener the encoders
 close and the picker's synthetic clock advances the station by track duration without
 decoding anything, recording picks and plays as usual; a listener joining mid-track
-gets the current track cue-in'ed to its position. Set `always_pick: false` on a station
+gets the current track cue-in'ed to its position, cutting straight from the parked
+source without crossfading the old track into the new stream. Set `always_pick: false` on a station
 to pick only while a listener is present; it still moves through its rotation off air.
 Idle, the Go picker uses roughly 20 MB and a fraction of one core with two stations
 (the Python 0.27 baseline was about 190 MB on a populated library; see

@@ -128,6 +128,27 @@ func TestOutputsGenreAndURL(t *testing.T) {
 	})
 }
 
+func TestHandoffTransitionCutsOldTrack(t *testing.T) {
+	withConfig(t, func() {
+		config.StateDir, config.ConfigDir = "state", "config"
+		st := &config.Station{ID: "example", Name: "Example"}
+		script := Render([]*config.Station{st}, "secret")
+		for _, want := range []string{
+			"def transition_example(a, b) =",
+			`marker = list.assoc.mem("liq_handoff", b.metadata)`,
+			"  if marker then\n    b.source\n  else\n    cross.simple(fade_in=3., fade_out=3.,",
+			"s_example = mksafe(cross(duration=3.0, transition_example, s_example))",
+		} {
+			if !strings.Contains(script, want) {
+				t.Fatalf("handoff transition missing %q:\n%s", want, script)
+			}
+		}
+		if strings.Contains(script, "crossfade(duration=3.0") {
+			t.Fatal("script still uses unconditional crossfade")
+		}
+	})
+}
+
 func TestWriteHonoursEnvAndReplaces(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "spica.liq")
