@@ -34,13 +34,13 @@
              hx-target="#station-library" hx-swap="innerHTML">
       <span>All</span>
     </label>
-    <label class="seg-key" title="{{if eq .library.View "track"}}included tracks{{else}}rows with an included rule{{end}}">
+    <label class="seg-key" title="{{if eq .library.View "track"}}included tracks{{else}}rows with included tracks{{end}}">
       <input type="radio" name="status" value="included" {{if eq .library.Status "included"}}checked{{end}}
              hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
              hx-target="#station-library" hx-swap="innerHTML">
       <span>Included</span>
     </label>
-    <label class="seg-key" title="{{if eq .library.View "track"}}excluded tracks{{else}}rows with an excluded rule{{end}}">
+    <label class="seg-key" title="{{if eq .library.View "track"}}excluded tracks{{else}}rows with excluded tracks{{end}}">
       <input type="radio" name="status" value="excluded" {{if eq .library.Status "excluded"}}checked{{end}}
              hx-post="/admin/stations/{{.item.id}}/library?page=1" hx-include="closest form"
              hx-target="#station-library" hx-swap="innerHTML">

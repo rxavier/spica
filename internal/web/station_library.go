@@ -1027,10 +1027,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		entityRows = make([]*libEntityRow, 0, len(groups))
 		for _, group := range groups {
 			row := group.row
-			if status == "included" && row.Rule != "included" {
+			if status == "included" && row.Included == 0 {
 				continue
 			}
-			if status == "excluded" && row.Rule != "excluded" {
+			if status == "excluded" && row.Included == row.Total {
 				continue
 			}
 			entityRows = append(entityRows, row)

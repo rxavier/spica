@@ -1099,6 +1099,31 @@ func TestStationLibraryEntityRuleStatusFilter(t *testing.T) {
 	}
 }
 
+func TestStationLibraryEntityStatusUsesEffectiveOutcome(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "MixedRock", "Mixed", "A", 2001, 210)
+	seedTrack(t, conn, "t2", "MixedPop", "Mixed", "B", 2002, 210)
+	seedTrack(t, conn, "t3", "PureRock", "RockOnly", "C", 2003, 210)
+	seedTrack(t, conn, "t4", "PurePop", "PopOnly", "D", 2004, 210)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES
+		('t1','Rock','tag'),('t2','Pop','tag'),('t3','Rock','tag'),('t4','Pop','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	inc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=included", "", "", cookie).Body.String()
+	if !strings.Contains(inc, "Mixed") || !strings.Contains(inc, "RockOnly") || strings.Contains(inc, "PopOnly") {
+		t.Fatalf("status=included should use effective track outcome: %s", inc)
+	}
+	if !strings.Contains(inc, "1 included") || !strings.Contains(inc, "1 excluded") {
+		t.Fatalf("mixed artist counts missing: %s", inc)
+	}
+	exc := e.do(http.MethodGet, "/admin/stations/example/library?view=artist&status=excluded", "", "", cookie).Body.String()
+	if !strings.Contains(exc, "Mixed") || !strings.Contains(exc, "PopOnly") || strings.Contains(exc, "RockOnly") {
+		t.Fatalf("status=excluded should use effective track outcome: %s", exc)
+	}
+}
+
 func TestMediaPlaylistsLogosAndStreamInfo(t *testing.T) {
 	stations := `{"stations":[{
 		"id":"example","name":"Example","tagline":"Example radio",

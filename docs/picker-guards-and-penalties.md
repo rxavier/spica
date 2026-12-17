@@ -81,7 +81,10 @@ Genres stay as wide rules in the station form. The library table can be viewed b
   or `no rule`) and how many matching tracks are included or excluded. Row actions
   add, switch or clear `include_artists` / `exclude_artists` or
   `include_albums` / `exclude_albums`, affecting existing and future tracks.
-  The All / Included / Excluded toggle filters these views by explicit rule state.
+  The All / Included / Excluded toggle filters these views by effective track
+  outcome: Included shows rows with at least one included track, Excluded shows
+  rows with at least one excluded track, and a mixed row appears under both with
+  its counts.
 
 Search, multi-select dropdowns for artist, album and track (OR within one dropdown,
 AND across filters) and ranges for year, length, popularity and the seven reliable
