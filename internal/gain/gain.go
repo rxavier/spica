@@ -55,6 +55,25 @@ func Annotate(uri string, replayGain *float64) string {
 // Liquidsoap can skip the crossfade from the parked old track.
 const HandoffAnnotation = "liq_handoff"
 
+// AutocueDisableAnnotation tells Liquidsoap's autocue resolver to skip a
+// request. Fallback rotation tracks and synthetic handoffs carry it: a station
+// that is off air must not decode audio to analyse a playlist it is not
+// playing, and a listener joining an empty station must not wait for analysis.
+const AutocueDisableAnnotation = "liq_disable_autocue"
+
+func hasAnnotation(uri, key string) bool {
+	if !strings.HasPrefix(uri, "annotate:") {
+		return false
+	}
+	body := uri[len("annotate:"):]
+	idx := strings.IndexByte(body, ':')
+	if idx < 0 {
+		return false
+	}
+	meta := body[:idx]
+	return strings.HasPrefix(meta, key+"=") || strings.Contains(meta, ","+key+"=")
+}
+
 func withAnnotations(uri, extra string) string {
 	if uri == "" {
 		return uri
@@ -81,9 +100,21 @@ func WithCue(uri string, seconds float64) string {
 	return withAnnotations(uri, "liq_cue_in="+format1(seconds))
 }
 
+// WithoutAutocue marks a request so Liquidsoap's autocue resolver leaves it
+// alone. The fallback rotation keeps the fixed crossfade; the picker queue is
+// where cue points and outro-aware crossfades apply.
+func WithoutAutocue(uri string) string {
+	if uri == "" || hasAnnotation(uri, AutocueDisableAnnotation) {
+		return uri
+	}
+	return withAnnotations(uri, AutocueDisableAnnotation+`="1"`)
+}
+
 // WithHandoffCue is WithCue plus the handoff marker used by the mixer
 // transition to cut straight to the new track instead of crossfading from the
-// track that was parked while the station was off air.
+// track that was parked while the station was off air. It also disables
+// autocue explicitly: the handoff has to start immediately at the synthetic
+// position and must not wait for a loudness analysis of the file.
 func WithHandoffCue(uri string, seconds float64) string {
 	if uri == "" {
 		return uri
@@ -91,7 +122,8 @@ func WithHandoffCue(uri string, seconds float64) string {
 	if seconds < 0 {
 		seconds = 0
 	}
-	return withAnnotations(uri, "liq_cue_in="+format1(seconds)+","+HandoffAnnotation+`="1"`)
+	return withAnnotations(uri, "liq_cue_in="+format1(seconds)+","+
+		AutocueDisableAnnotation+`="1",`+HandoffAnnotation+`="1"`)
 }
 
 // round1 mirrors Python's round(value, 1): correctly round the exact binary value

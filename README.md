@@ -35,6 +35,11 @@ Three things shape Spica.
   audio; the picker keeps programming by default. A listener joining mid-track gets the
   current track cue-in'ed at its position, cutting straight to the new track instead of
   crossfading the parked old one. Encoders only run while a mount is open.
+- **Outro-aware crossfades.** Picker-queue tracks are analysed on the mixer by
+  Liquidsoap's autocue: leading and trailing silence is trimmed, and the next track
+  starts where the current one's outro begins. The fallback rotation and synthetic
+  handoffs opt out, so nothing is decoded for an off-air station and a listener joining
+  an empty one starts immediately. See [Streams and station identity](docs/streams.md).
 - **Trained ranker.** Each track is picked from the acoustic features of the tracks
   before it with a ranker trained from the ground up on real radio stations. The model
   is tiny and runs on any small system with minimal CPU use. See

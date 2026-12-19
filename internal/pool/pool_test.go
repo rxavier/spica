@@ -1,10 +1,14 @@
 package pool
 
 import (
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/subsonic"
 )
 
 func TestOrderKeepsAlbumAndArtistSpacing(t *testing.T) {
@@ -37,5 +41,51 @@ func TestOrderKeepsAlbumAndArtistSpacing(t *testing.T) {
 		if got[i].ID != again[i].ID {
 			t.Fatalf("order not deterministic for salt")
 		}
+	}
+}
+
+func TestDisableAutocueMarksExistingPoolOnce(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	defer func() { config.StateDir = oldState }()
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		`annotate:liq_amplify="-2.0 dB":http://n/rest/stream?id=one`,
+		`http://n/rest/stream?id=two`,
+	}
+	if err := os.WriteFile(st.PoolFile(), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	DisableAutocue([]*config.Station{st})
+	data, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(got) != 2 {
+		t.Fatalf("got %d lines: %v", len(got), got)
+	}
+	for i, line := range got {
+		if !strings.Contains(line, `liq_disable_autocue="1"`) {
+			t.Fatalf("line %d not marked: %q", i, line)
+		}
+	}
+	if subsonic.SongID(got[0]) != "one" || subsonic.SongID(got[1]) != "two" {
+		t.Fatalf("ids changed: %v", got)
+	}
+	if !strings.Contains(got[0], `liq_amplify="-2.0 dB"`) {
+		t.Fatalf("gain annotation lost: %q", got[0])
+	}
+	before := string(data)
+	DisableAutocue([]*config.Station{st})
+	after, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != before {
+		t.Fatalf("second pass changed the pool:\n%s", after)
 	}
 }

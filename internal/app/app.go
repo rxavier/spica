@@ -342,6 +342,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	pool.DisableAutocue(stations)
 	pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) })
 	synthetic.Startup(stations, states, confirmed)
 	go loop(ctx)

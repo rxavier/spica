@@ -82,6 +82,33 @@ the source connects. Language and country are read live and cost nothing.
 Changing the set of streams also regenerates `spica.liq` and restarts the mixer: a few
 seconds of silence on every station, not just the edited one.
 
+## Transitions and cue points
+
+Tracks played from the picker queue go through Liquidsoap's `autocue` metadata
+resolver. It reads the track's momentary loudness with FFmpeg's EBU R128 filter and
+sets `liq_cue_in`, `liq_cue_out`, `liq_fade_*` and `liq_cross_*` on the request, so the
+mixer trims leading and trailing silence and starts the next track at the current
+track's outro instead of counting down from the file end. The overlap is capped at
+six seconds by autocue's own default.
+
+- **Spica's gain wins.** `settings.autocue.amplify_behavior := "ignore"` keeps the
+  ReplayGain value from the analysis pass; a track without features still plays
+  untouched.
+- **The fallback rotation opts out.** Rotation tracks carry `liq_disable_autocue="1"`.
+  A playlist resolves its head even when its station is off air, and the synthetic
+  off-air clock rotates the pool without playing audio; without the marker the mixer
+  would decode the pool head for analysis while nobody is listening. The rotation
+  keeps the fixed three-second crossfade.
+- **Synthetic handoffs opt out too.** When a listener joins an empty station, the
+  current synthetic track is queued with `liq_cue_in` at its elapsed position,
+  `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the
+  handoff never waits for loudness analysis. The next picker pick is analysed while
+  the handoff track plays; the already-resolved rotation head covers a join near the
+  end of a track.
+- Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of
+  the two autocue asks for, so an off-air station does not resolve extra rotation
+  tracks. One is enough to analyse the next track while the current one plays.
+
 ## Replay gain
 
 A library is a pile of masters cut at different levels, and a station plays them back

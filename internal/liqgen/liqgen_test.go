@@ -128,6 +128,32 @@ func TestOutputsGenreAndURL(t *testing.T) {
 	})
 }
 
+func TestAutocueHeader(t *testing.T) {
+	withConfig(t, func() {
+		config.StateDir, config.ConfigDir = "state", "config"
+		st := &config.Station{ID: "example", Name: "Example"}
+		script := Render([]*config.Station{st}, "secret")
+		for _, want := range []string{
+			`settings.autocue.amplify_behavior := "ignore"`,
+			"enable_autocue_metadata()",
+			"settings.request.prefetch := 1",
+		} {
+			if !strings.Contains(script, want) {
+				t.Fatalf("autocue header missing %q:\n%s", want, script)
+			}
+		}
+		// The prefetch override must come after enable_autocue_metadata(), which
+		// raises it to 2 when it is still at its default.
+		if strings.Index(script, "enable_autocue_metadata()") > strings.Index(script, "settings.request.prefetch := 1") {
+			t.Fatal("prefetch override must follow enable_autocue_metadata()")
+		}
+		if strings.Index(script, `settings.autocue.amplify_behavior := "ignore"`) >
+			strings.Index(script, "enable_autocue_metadata()") {
+			t.Fatal("amplify behavior must be set before enable_autocue_metadata()")
+		}
+	})
+}
+
 func TestHandoffTransitionCutsOldTrack(t *testing.T) {
 	withConfig(t, func() {
 		config.StateDir, config.ConfigDir = "state", "config"
