@@ -57,6 +57,17 @@ CREATE TABLE IF NOT EXISTS track_tags (
     tagged_at       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS track_tags_version ON track_tags(version);
+CREATE TABLE IF NOT EXISTS track_envelopes (
+    track_id    TEXT PRIMARY KEY,
+    audio_md5   TEXT NOT NULL DEFAULT '',
+    version     TEXT NOT NULL,
+    duration    REAL NOT NULL DEFAULT 0,
+    integrated  REAL NOT NULL DEFAULT -70,
+    step_ms     INTEGER NOT NULL DEFAULT 100,
+    momentary   BLOB NOT NULL,
+    updated_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS track_envelopes_version ON track_envelopes(version);
 `
 
 // FeatureColumns is the track_features projection in schema order.

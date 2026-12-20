@@ -336,6 +336,47 @@ func Todo(indexConn, conn *sql.DB, limit int, version string, skip map[string]st
 	return out, nil
 }
 
+// EnvelopeTodo returns playable tracks with current features but no loudness
+// envelope of the requested version. A negative limit means all matching rows.
+func EnvelopeTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.PlayableRow, error) {
+	if limit == 0 {
+		return []store.PlayableRow{}, nil
+	}
+	analyzed, err := store.FeatureIDs(conn, FeatureVersion)
+	if err != nil {
+		return nil, err
+	}
+	versions, err := store.EnvelopeVersions(conn)
+	if err != nil {
+		return nil, err
+	}
+	skipped, err := store.SkipIDs(conn, FeatureVersion)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := store.PlayableRows(indexConn)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.PlayableRow, 0)
+	for _, row := range rows {
+		if _, ok := analyzed[row.ID]; !ok {
+			continue
+		}
+		if _, ok := skipped[row.ID]; ok {
+			continue
+		}
+		if versions[row.ID] == version {
+			continue
+		}
+		out = append(out, row)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func selectValues(all []float32, dims []string, names []string) ([]float32, error) {
 	where := map[string]int{}
 	for i, name := range dims {

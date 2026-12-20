@@ -11,7 +11,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/gain"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/mixer"
@@ -154,6 +154,7 @@ func currentFromLedger(st *config.Station, lib *picker.Library, at float64) (*mo
 	if duration == 0 {
 		duration = FallbackDurationS
 	}
+	duration = cues.OnAirDuration(st, track.ID, duration)
 	if at >= *startedPtr+float64(duration) {
 		return nil, 0, 0
 	}
@@ -189,6 +190,7 @@ func currentFromNow(st *config.Station, lib *picker.Library, at float64) (*model
 	if duration == 0 {
 		duration = FallbackDurationS
 	}
+	duration = cues.OnAirDuration(st, track.ID, duration)
 	started := float64(info.ModTime().UnixNano()) / 1e9
 	if at >= started+float64(duration) {
 		return nil, 0, 0
@@ -288,6 +290,7 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 	if duration == 0 {
 		duration = FallbackDurationS
 	}
+	duration = cues.OnAirDuration(st, track.ID, duration)
 	e.Mode = "synth"
 	e.TrackID = track.ID
 	e.URI = track.URI
@@ -493,7 +496,7 @@ func GoLive(st *config.Station, codec string) bool {
 			elapsed = 0
 		}
 	}
-	uri := gain.WithHandoffCue(e.URI, float64(elapsed))
+	uri := cues.ForHandoffURI(st, e.TrackID, e.URI, float64(elapsed))
 	_ = atomic.Write(st.HandoffFile(), e.Line+"\n", nil)
 
 	hadQueued := queue.Queued(st) != ""

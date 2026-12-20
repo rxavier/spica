@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/pool"
@@ -116,7 +117,7 @@ func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string))
 		return Aired{OK: false, Why: "pick has no track"}
 	}
 	track := pick.Track
-	uri := track.URI
+	uri := cues.ForQueueURI(st, track.ID, track.URI)
 	line := track.AsLine()
 	displaced := ""
 

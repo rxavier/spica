@@ -12,9 +12,11 @@ import (
 
 	"github.com/rxavier/spica/internal/analyzer"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/models"
+	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/years"
 )
@@ -340,6 +342,23 @@ func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.An
 	if err != nil {
 		return err
 	}
-	_, err = analysis.Analyze(featureStore, analyzer.TrackInfo{ID: task.TrackID, Year: task.Year}, prepared)
-	return err
+	feature, err := analysis.Analyze(featureStore,
+		analyzer.TrackInfo{ID: task.TrackID, Year: task.Year}, prepared)
+	if err != nil {
+		return err
+	}
+	// The loudness envelope is cheap to take from the same downloaded file; a
+	// failure here must never fail the analysis itself.
+	if feature != nil && cues.Available() {
+		row, rerr := store.EnvelopeRowByTrack(featureStore, task.TrackID)
+		if rerr == nil && (row == nil || row.Version != cues.EnvelopeVersion) {
+			if env, eerr := cues.Extract(ctx, prepared); eerr == nil {
+				_ = store.InsertEnvelope(featureStore,
+					cues.ToRow(task.TrackID, feature.MD5, env, time.Now().Unix()))
+			} else if log != nil {
+				log("analysis: envelope " + task.TrackID + ": " + eerr.Error())
+			}
+		}
+	}
+	return nil
 }

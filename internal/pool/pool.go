@@ -16,6 +16,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/mixer"
@@ -325,12 +326,13 @@ func RewindTo(st *config.Station, trackID string, log func(string)) bool {
 	return false
 }
 
-// DisableAutocue ensures every line in the existing fallback rotations carries
-// the autocue opt-out. Pools written by an older build do not have it, and the
-// mixer reloads a rotation while its station is off air; without this the first
-// off-air playlist load would decode audio just to analyse a track nobody is
-// hearing.
-func DisableAutocue(stations []*config.Station) {
+// ApplyCues brings existing fallback rotations up to date with the picker's
+// cue metadata. Pools written by an older build carry neither cue points nor
+// the autocue opt-out; lines that already have picker cues are left alone. A
+// track without an envelope gets the opt-out, because the mixer resolves a
+// playlist head even while the station is off air and must not decode it for
+// analysis.
+func ApplyCues(stations []*config.Station) {
 	for _, st := range stations {
 		lines := readPool(st)
 		if len(lines) == 0 {
@@ -338,7 +340,14 @@ func DisableAutocue(stations []*config.Station) {
 		}
 		changed := false
 		for i, line := range lines {
-			marked := gain.WithoutAutocue(line)
+			if cues.HasCues(line) {
+				continue
+			}
+			id := subsonic.SongID(line)
+			if id == "" {
+				continue
+			}
+			marked := cues.ForPoolURI(st, id, line)
 			if marked != line {
 				lines[i] = marked
 				changed = true
@@ -469,9 +478,10 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		pairs := make([][2]string, 0, len(ordered))
 		seen := map[string]bool{}
 		for _, r := range ordered {
-			// The fallback rotation is resolved even while its station is off air,
-			// so it opts out of the mixer's autocue analysis.
-			uri := gain.WithoutAutocue(gain.Annotate(r.URI, gains[r.ID]))
+			// The fallback rotation carries picker-computed cues; tracks without
+			// an envelope get the autocue opt-out so an off-air station does not
+			// decode its playlist head for analysis.
+			uri := cues.ForPoolURI(st, r.ID, gain.Annotate(r.URI, gains[r.ID]))
 			if seen[r.ID] {
 				continue
 			}

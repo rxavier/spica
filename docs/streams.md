@@ -84,30 +84,50 @@ seconds of silence on every station, not just the edited one.
 
 ## Transitions and cue points
 
-Tracks played from the picker queue go through Liquidsoap's `autocue` metadata
-resolver. It reads the track's momentary loudness with FFmpeg's EBU R128 filter and
-sets `liq_cue_in`, `liq_cue_out`, `liq_fade_*` and `liq_cross_*` on the request, so the
-mixer trims leading and trailing silence and starts the next track at the current
-track's outro instead of counting down from the file end. The overlap is capped at
-six seconds by autocue's own default.
+The worker stores one compact loudness envelope per track during analysis: EBU R128
+momentary loudness at 10 Hz from FFmpeg's `ebur128` filter, held as 16-bit values in
+`analysis.db` (`track_envelopes`). That is a one-time pass; `envelopes` is also a
+background job that backfills tracks analysed before envelopes existed. When a track
+has no envelope, the picker leaves the request alone and Liquidsoap's own `autocue`
+resolver falls back to analysing that request on the mixer.
 
-- **Spica's gain wins.** `settings.autocue.amplify_behavior := "ignore"` keeps the
+For an enveloped track, the picker applies the station's cue policy and annotates each
+request with Liquidsoap's cue metadata (`liq_cue_in`, `liq_cue_out`, `liq_fade_*`,
+`liq_cross_*`). Liquidsoap honours those annotations directly and disables autocue for
+that request, so the mixer no longer decodes audio to find the cue points and changing
+a station's policy takes effect on the next queued track without re-analysing anything.
+The calculation follows Liquidsoap 2.4.6's internal autocue algorithm and defaults, so
+the standard preset produces the same cue points the mixer used to compute itself.
+
+Station controls live in the console's **Transitions** panel and in `stations.json`:
+
+| field | default | what it does |
+|---|---|---|
+| `cue_preset` | `standard` | `off`, `gentle`, `standard` or `aggressive`: thresholds for quiet intros/outros, the outro cross point, the maximum overlap (6 s standard, 8 s aggressive) and whether long sustained endings are protected |
+| `cue_max_intro_trim` | no cap | optional maximum seconds trimmed from the start of a track |
+| `cue_max_outro_trim` | no cap | optional maximum seconds trimmed from the end of a track |
+| `cue_max_overlap` | preset | optional maximum crossfade overlap in seconds |
+
+The caps are for protecting long quiet codas or uniformly quiet material from aggressive
+presets. Because the thresholds are relative to each track's own integrated loudness, a
+quiet master is not trimmed just for being quiet; `gentle` keeps more quiet music, and
+`off` reintroduces the fixed three-second crossfade.
+
+- **Spica's gain still wins.** `settings.autocue.amplify_behavior := "ignore"` keeps the
   ReplayGain value from the analysis pass; a track without features still plays
   untouched.
-- **The fallback rotation opts out.** Rotation tracks carry `liq_disable_autocue="1"`.
-  A playlist resolves its head even when its station is off air, and the synthetic
-  off-air clock rotates the pool without playing audio; without the marker the mixer
-  would decode the pool head for analysis while nobody is listening. The rotation
-  keeps the fixed three-second crossfade.
-- **Synthetic handoffs opt out too.** When a listener joins an empty station, the
-  current synthetic track is queued with `liq_cue_in` at its elapsed position,
-  `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the
-  handoff never waits for loudness analysis. The next picker pick is analysed while
-  the handoff track plays; the already-resolved rotation head covers a join near the
-  end of a track.
+- **Fallback rotation.** Rotation tracks get the same picker-computed cues. A track
+  without an envelope carries `liq_disable_autocue="1"` instead, because a playlist
+  resolves its head even while its station is off air and the mixer must not decode it
+  for analysis while nobody is listening.
+- **Synthetic handoffs.** When a listener joins an empty station, the current synthetic
+  track is queued at its elapsed position with the cue-out and fades preserved,
+  `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
+  never waits for analysis. The synthetic clock also uses the effective cued duration,
+  not the raw catalog duration.
 - Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of
   the two autocue asks for, so an off-air station does not resolve extra rotation
-  tracks. One is enough to analyse the next track while the current one plays.
+  tracks. One is enough to analyse a fallback request while the current track plays.
 
 ## Replay gain
 

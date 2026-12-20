@@ -59,7 +59,7 @@ func TestDisableAutocueMarksExistingPoolOnce(t *testing.T) {
 	if err := os.WriteFile(st.PoolFile(), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	DisableAutocue([]*config.Station{st})
+	ApplyCues([]*config.Station{st})
 	data, err := os.ReadFile(st.PoolFile())
 	if err != nil {
 		t.Fatal(err)
@@ -80,7 +80,7 @@ func TestDisableAutocueMarksExistingPoolOnce(t *testing.T) {
 		t.Fatalf("gain annotation lost: %q", got[0])
 	}
 	before := string(data)
-	DisableAutocue([]*config.Station{st})
+	ApplyCues([]*config.Station{st})
 	after, err := os.ReadFile(st.PoolFile())
 	if err != nil {
 		t.Fatal(err)

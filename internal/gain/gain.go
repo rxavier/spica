@@ -74,6 +74,16 @@ func hasAnnotation(uri, key string) bool {
 	return strings.HasPrefix(meta, key+"=") || strings.Contains(meta, ","+key+"=")
 }
 
+// WithAnnotations merges an annotate: metadata fragment into uri. The fragment
+// is already in Liquidsoap's comma-separated key=value form (no quotes needed
+// for bare floats; quote string values).
+func WithAnnotations(uri, extra string) string {
+	if uri == "" || extra == "" {
+		return uri
+	}
+	return withAnnotations(uri, extra)
+}
+
 func withAnnotations(uri, extra string) string {
 	if uri == "" {
 		return uri

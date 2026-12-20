@@ -11,6 +11,7 @@ import (
 	"github.com/rxavier/spica/internal/analyzer"
 	"github.com/rxavier/spica/internal/bootstrap"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/models"
@@ -33,6 +34,7 @@ var Handlers = map[string]Handler{
 	"musicbrainz": RunMusicbrainz,
 	"years":       RunYears,
 	"analysis":    RunAnalysis,
+	"envelopes":   RunEnvelopes,
 	"reembed":     RunReembed,
 	"retag":       RunRetag,
 }
@@ -256,6 +258,12 @@ func QueueModelWork(conn *sql.DB) {
 		if pending > 0 {
 			fmt.Printf("%d track(s) to tag for %s — queueing\n", pending, version)
 			_, _ = jobs.Create(conn, "retag")
+		}
+	}
+	if cues.Available() {
+		if missing := envelopeCount(conn, fs); missing > 0 {
+			fmt.Printf("%d track(s) without loudness envelopes — queueing\n", missing)
+			_, _ = jobs.Create(conn, "envelopes")
 		}
 	}
 }

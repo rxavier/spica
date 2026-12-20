@@ -19,14 +19,15 @@ var KindLabels = map[string]string{
 	"musicbrainz": "MusicBrainz genres",
 	"years":       "MusicBrainz years",
 	"analysis":    "Audio analysis",
+	"envelopes":   "Cue envelopes",
 	"reembed":     "Re-embed changed years or model",
 	"retag":       "Re-tag with the installed tagger",
 }
 
-var Kinds = []string{"refresh", "popularity", "musicbrainz", "years", "analysis", "reembed", "retag"}
+var Kinds = []string{"refresh", "popularity", "musicbrainz", "years", "analysis", "envelopes", "reembed", "retag"}
 
 var Sliced = map[string]bool{
-	"analysis": true, "years": true, "musicbrainz": true, "reembed": true, "retag": true,
+	"analysis": true, "envelopes": true, "years": true, "musicbrainz": true, "reembed": true, "retag": true,
 }
 
 func validKind(kind string) bool {

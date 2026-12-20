@@ -273,6 +273,43 @@
   </section>
 
   <section class="panel">
+    <h2>Transitions</h2>
+    <p class="hint">Cue points trim quiet intros and outros and start the next track where the current one’s outro begins.
+      Changing these settings applies to the next queued track; it never re-analyses the library.</p>
+    <div class="grid4">
+      <div class="field">
+        <label for="cue_preset">cue preset</label>
+        <select id="cue_preset" name="cue_preset">
+          <option value="standard" {{if eqAny .item.cue_preset nil "" "standard"}}selected{{end}}>standard — current defaults</option>
+          <option value="gentle" {{if eq .item.cue_preset "gentle"}}selected{{end}}>gentle — keep more quiet music</option>
+          <option value="aggressive" {{if eq .item.cue_preset "aggressive"}}selected{{end}}>aggressive — trim more, longer overlap</option>
+          <option value="off" {{if eq .item.cue_preset "off"}}selected{{end}}>off — fixed 3s crossfade</option>
+        </select>
+      </div>
+      <div class="field">
+        <label for="cue_max_intro_trim">max intro trim (s)</label>
+        <input type="number" id="cue_max_intro_trim" name="cue_max_intro_trim" min="0" max="3600" step="1"
+               value="{{if .item.cue_max_intro_trim}}{{.item.cue_max_intro_trim}}{{end}}"
+               placeholder="no cap">
+      </div>
+      <div class="field">
+        <label for="cue_max_outro_trim">max outro trim (s)</label>
+        <input type="number" id="cue_max_outro_trim" name="cue_max_outro_trim" min="0" max="3600" step="1"
+               value="{{if .item.cue_max_outro_trim}}{{.item.cue_max_outro_trim}}{{end}}"
+               placeholder="no cap">
+      </div>
+      <div class="field">
+        <label for="cue_max_overlap">max overlap (s)</label>
+        <input type="number" id="cue_max_overlap" name="cue_max_overlap" min="0" max="60" step="0.5"
+               value="{{if .item.cue_max_overlap}}{{.item.cue_max_overlap}}{{end}}"
+               placeholder="preset">
+      </div>
+    </div>
+    <p class="hint">Leave the caps empty for the preset. Caps protect long quiet codas and very quiet tracks from being
+      trimmed too far; <code>off</code> disables cue trimming for this station.</p>
+  </section>
+
+  <section class="panel">
     <h2>Streams</h2>
     <p class="hint">Each stream is its own encoder and mount, and costs a core-percent
       or so <em>only while somebody is listening to it</em>. The first ticked stream
