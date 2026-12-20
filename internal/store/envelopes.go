@@ -66,6 +66,27 @@ func EnvelopeRowByTrack(conn *sql.DB, trackID string) (*EnvelopeRow, error) {
 	}, nil
 }
 
+// EnvelopeIntegrated returns the EBU R128 integrated loudness (LUFS) for every
+// track whose stored envelope has the requested version.
+func EnvelopeIntegrated(conn *sql.DB, version string) (map[string]float64, error) {
+	rows, err := conn.Query(
+		"SELECT track_id, integrated FROM track_envelopes WHERE version = ?", version)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]float64{}
+	for rows.Next() {
+		var id sql.NullString
+		var integrated sql.NullFloat64
+		if err := rows.Scan(&id, &integrated); err != nil {
+			return nil, err
+		}
+		out[textValue(id)] = integrated.Float64
+	}
+	return out, rows.Err()
+}
+
 // EnvelopeVersions returns every track's stored envelope version, so the
 // backfill can find missing or stale envelopes without reading the blobs.
 func EnvelopeVersions(conn *sql.DB) (map[string]string, error) {

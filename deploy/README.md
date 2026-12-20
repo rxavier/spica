@@ -262,7 +262,7 @@ rack and is edited in the console.
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
 | `SPICA_ANALYSIS_WORKERS` | `min(2, cpu)` | processes per analysis job |
-| `SPICA_LOUDNESS` | `1` | apply the replay gain |
+| `SPICA_LOUDNESS` | `1` | apply the loudness gain |
 | `SPICA_LOUDNESS_TARGET` | `-14` | integrated loudness target |
 | `SPICA_STREAM_RATE` | `44100` | MP3/FLAC encoder rate; the library's own rate avoids resampling |
 | `SPICA_STATE` / `SPICA_CONFIG` | `./state` / `./config` | set by the compose |

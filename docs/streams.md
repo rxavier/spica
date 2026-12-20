@@ -2,7 +2,7 @@
 
 Spica publishes each station as live Icecast streams and describes them to players,
 directories and playlists. This document covers the mounts, listener URLs, audio
-metadata, station identity fields and replay gain. The full route list is in
+metadata, station identity fields, transitions and loudness gain. The full route list is in
 [HTTP API](api.md), and client-specific behaviour is in
 [Internet radio clients](radio-clients.md).
 
@@ -113,9 +113,9 @@ presets. Because the thresholds are relative to each track's own integrated loud
 quiet master is not trimmed just for being quiet; `gentle` keeps more quiet music, and
 `off` reintroduces the fixed three-second crossfade.
 
-- **Spica's gain still wins.** `settings.autocue.amplify_behavior := "ignore"` keeps the
-  ReplayGain value from the analysis pass; a track without features still plays
-  untouched.
+- **Spica's gain still wins.** `settings.autocue.amplify_behavior := "ignore"` keeps
+  the picker's `liq_amplify` annotation; a track without a loudness envelope plays
+  untouched until the backfill reaches it.
 - **Fallback rotation.** Rotation tracks get the same picker-computed cues. A track
   without an envelope carries `liq_disable_autocue="1"` instead, because a playlist
   resolves its head even while its station is off air and the mixer must not decode it
@@ -129,22 +129,26 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
   the two autocue asks for, so an off-air station does not resolve extra rotation
   tracks. One is enough to analyse a fallback request while the current track plays.
 
-## Replay gain
+## Gain
 
 A library is a pile of masters cut at different levels, and a station plays them back
-to back. The extractor reports one replay gain per track; Spica turns it into a static
-gain on the request, as Liquidsoap's `liq_amplify` annotation, before the crossfade.
+to back. The worker's loudness envelope pass already measures each track's EBU R128
+integrated loudness with ffmpeg; Spica turns that value into a static gain on the
+request, as Liquidsoap's `liq_amplify` annotation, before the crossfade. Changing the
+gain target or clamps needs no re-analysis.
 
-- **Target** −14 LUFS. ReplayGain's reference is −18, so a track is lifted 4 dB from its
-  reported gain.
-- **Clamps.** A lift stops at +6 dB and a cut at −12 dB. The extractor reports no peak,
-  so the lift is capped conservatively rather than computed from headroom.
-- **No gain, no change.** A track without features plays untouched.
+- **Target** −14 LUFS: gain is `target − integrated loudness`.
+- **Clamps.** A lift stops at +6 dB and a cut at −12 dB. The envelope pass does not
+  store a peak yet, so the lift is capped conservatively rather than computed from
+  headroom.
+- **No envelope, no gain.** A track whose loudness envelope has not been computed yet
+  plays untouched until the `envelopes` backfill processes it. There is no fallback to
+  the Essentia extractor's legacy ReplayGain value.
 
-`SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` sets the target. The
+`SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` changes the target. The
 +6/−12 dB clamps are fixed safety margins in `internal/config/config.go`. The gain comes
-from the same feature pass as the rest of the analysis; there is no separate loudness
-measurement job.
+from the same ffmpeg envelope pass as the cue points; the Essentia extractor still
+reports its own ReplayGain for its feature rows, but the picker does not use it.
 
 ## Related docs
 

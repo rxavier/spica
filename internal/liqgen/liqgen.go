@@ -99,7 +99,7 @@ func Render(stations []*config.Station, password string) string {
 		"settings.log.level := 3",
 		// Liquidsoap's autocue reads each request's loudness and adds cue-in,
 		// cue-out, fade and cross-point metadata, so silence and other quiet tails
-		// do not air. Spica's ReplayGain stays the only gain correction.
+		// do not air. Spica's liq_amplify annotation stays the only gain correction.
 		`settings.autocue.amplify_behavior := "ignore"`,
 		"enable_autocue_metadata()",
 		// enable_autocue_metadata() raises the default prefetch to 2. One request

@@ -445,12 +445,12 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		log = func(string) {}
 	}
 	counts := map[string]int{}
-	gains := map[string]*float64{}
+	loudness := map[string]float64{}
 	storeConn, err := features.Connect("", false, true)
 	if err == nil && storeConn != nil {
 		defer storeConn.Close()
-		if g, err := store.ReplayGains(storeConn); err == nil {
-			gains = g
+		if vals, err := store.EnvelopeIntegrated(storeConn, cues.EnvelopeVersion); err == nil {
+			loudness = vals
 		}
 	}
 	for _, st := range stations {
@@ -478,10 +478,14 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		pairs := make([][2]string, 0, len(ordered))
 		seen := map[string]bool{}
 		for _, r := range ordered {
+			var lufs *float64
+			if v, ok := loudness[r.ID]; ok {
+				lufs = &v
+			}
 			// The fallback rotation carries picker-computed cues; tracks without
 			// an envelope get the autocue opt-out so an off-air station does not
 			// decode its playlist head for analysis.
-			uri := cues.ForPoolURI(st, r.ID, gain.Annotate(r.URI, gains[r.ID]))
+			uri := cues.ForPoolURI(st, r.ID, gain.Annotate(r.URI, lufs))
 			if seen[r.ID] {
 				continue
 			}

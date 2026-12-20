@@ -39,4 +39,11 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	if versions, _ := EnvelopeVersions(conn); versions["t1"] != "v2" {
 		t.Fatalf("replace failed: %v", versions)
 	}
+	integrated, err := EnvelopeIntegrated(conn, "v2")
+	if err != nil || integrated["t1"] != -14.2 {
+		t.Fatalf("integrated = %v, err = %v", integrated, err)
+	}
+	if old, err := EnvelopeIntegrated(conn, "v1"); err != nil || len(old) != 0 {
+		t.Fatalf("old version integrated = %v, err = %v", old, err)
+	}
 }

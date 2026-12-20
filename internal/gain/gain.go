@@ -1,6 +1,7 @@
-// Package gain turns the extractor's ReplayGain reading into one static gain
-// toward the station target and writes it onto a request URI as Liquidsoap's
-// liq_amplify annotation.
+// Package gain turns a track's integrated loudness (LUFS, measured by the
+// worker's ffmpeg EBU R128 envelope pass) into one static gain toward the
+// station target and writes it onto a request URI as Liquidsoap's liq_amplify
+// annotation.
 package gain
 
 import (
@@ -10,28 +11,16 @@ import (
 	"github.com/rxavier/spica/internal/config"
 )
 
-// ReplayGainReferenceLUFS is ReplayGain's -18 LUFS reference.
-const ReplayGainReferenceLUFS = -18.0
-
 // Annotation is the Liquidsoap metadata key the mixer amplifies by.
 const Annotation = "liq_amplify"
 
-// LUFS returns integrated loudness from the extractor's replay gain.
-func LUFS(replayGain *float64) *float64 {
-	if replayGain == nil {
+// DB returns the gain to add for an integrated loudness in LUFS, capped by the
+// configured boost/cut margins.
+func DB(lufs *float64) *float64 {
+	if !config.Loudness || lufs == nil {
 		return nil
 	}
-	v := ReplayGainReferenceLUFS - *replayGain
-	return &v
-}
-
-// DB returns the gain to add, or nil when it is unknown or normalisation is off.
-func DB(replayGain *float64) *float64 {
-	if !config.Loudness || replayGain == nil {
-		return nil
-	}
-	loudness := ReplayGainReferenceLUFS - *replayGain
-	gain := config.LoudnessTargetLUFS - loudness
+	gain := config.LoudnessTargetLUFS - *lufs
 	if gain > config.LoudnessMaxBoostDB {
 		gain = config.LoudnessMaxBoostDB
 	}
@@ -42,9 +31,10 @@ func DB(replayGain *float64) *float64 {
 	return &gain
 }
 
-// Annotate puts the gain on a request URI in Liquidsoap's annotate format.
-func Annotate(uri string, replayGain *float64) string {
-	gain := DB(replayGain)
+// Annotate puts the gain for an integrated loudness on a request URI in
+// Liquidsoap's annotate format.
+func Annotate(uri string, lufs *float64) string {
+	gain := DB(lufs)
 	if uri == "" || gain == nil {
 		return uri
 	}

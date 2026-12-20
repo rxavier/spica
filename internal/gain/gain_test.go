@@ -17,16 +17,13 @@ func setLoudness(t *testing.T, on bool, target, boost, cut float64) {
 	})
 }
 
-func TestLUFSAndTarget(t *testing.T) {
+func TestIntegratedLoudnessAndTarget(t *testing.T) {
 	setLoudness(t, true, -14, 6, 12)
-	if got := LUFS(ptr(-6)); got == nil || *got != -12 {
-		t.Fatalf("lufs: %v", got)
+	if got := DB(ptr(-12)); got == nil || *got != -2 {
+		t.Fatalf("db at -12 LUFS: %v", got)
 	}
-	if got := DB(ptr(-6)); got == nil || *got != -2 {
-		t.Fatalf("db -6: %v", got)
-	}
-	if got := DB(ptr(0)); got == nil || *got != 4 {
-		t.Fatalf("db 0: %v", got)
+	if got := DB(ptr(-4)); got == nil || *got != -10 {
+		t.Fatalf("db at -4 LUFS: %v", got)
 	}
 	if got := DB(nil); got != nil {
 		t.Fatalf("db nil: %v", *got)
@@ -35,20 +32,20 @@ func TestLUFSAndTarget(t *testing.T) {
 
 func TestBoostAndCutClamped(t *testing.T) {
 	setLoudness(t, true, -14, 6, 12)
-	if got := DB(ptr(20)); got == nil || *got != 6 {
+	if got := DB(ptr(-30)); got == nil || *got != 6 {
 		t.Fatalf("boost: %v", got)
 	}
-	if got := DB(ptr(-30)); got == nil || *got != -12 {
+	if got := DB(ptr(5)); got == nil || *got != -12 {
 		t.Fatalf("cut: %v", got)
 	}
 }
 
 func TestOffMeansNoGain(t *testing.T) {
 	setLoudness(t, false, -14, 6, 12)
-	if got := DB(ptr(-6)); got != nil {
+	if got := DB(ptr(-12)); got != nil {
 		t.Fatalf("expected nil, got %v", *got)
 	}
-	if got := Annotate("http://navidrome/a", ptr(-6)); got != "http://navidrome/a" {
+	if got := Annotate("http://navidrome/a", ptr(-12)); got != "http://navidrome/a" {
 		t.Fatalf("got %q", got)
 	}
 }
@@ -56,7 +53,7 @@ func TestOffMeansNoGain(t *testing.T) {
 func TestAnnotationAndCue(t *testing.T) {
 	setLoudness(t, true, -14, 6, 12)
 	annotated := `annotate:liq_amplify="-2.0 dB":http://navidrome/a`
-	if got := Annotate("http://navidrome/a", ptr(-6)); got != annotated {
+	if got := Annotate("http://navidrome/a", ptr(-12)); got != annotated {
 		t.Fatalf("got %q", got)
 	}
 	if got := WithCue(annotated, 12.34); got !=
@@ -100,10 +97,10 @@ func TestAnnotationAndCue(t *testing.T) {
 func TestBankersRoundingMatchesPython(t *testing.T) {
 	setLoudness(t, true, -14, 6, 12)
 	cases := map[float64]float64{
-		// gain = 4 + replayGain with target -14
-		-1.75: 2.2, // round(2.25, 1) ties to even
-		-1.65: 2.4, // round(2.35, 1) -> 2.4 (binary value above tie)
-		-2.75: 1.2, // round(1.25, 1) -> 1.2
+		// gain = target - integratedLoudness, with target -14
+		-16.25: 2.2, // round(2.25, 1) ties to even
+		-16.35: 2.4, // round(2.35, 1) -> 2.4 (binary value above tie)
+		-15.25: 1.2, // round(1.25, 1) -> 1.2
 	}
 	for input, want := range cases {
 		got := DB(ptr(input))

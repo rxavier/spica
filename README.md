@@ -54,9 +54,10 @@ Three things shape Spica.
   Essentia extractor, rebuilt and patched to run as fast as possible. See
   [The bundled Essentia extractor](docs/extractor.md) and
   [Trained models and training data](docs/models.md).
-- **Replay gain.** The extractor's replay gain becomes a static gain per track
-  targeting −14 LUFS, with the lift clamped at +6 dB and the cut at −12 dB.
-  `SPICA_LOUDNESS=0` turns it off and `SPICA_LOUDNESS_TARGET` changes the target.
+- **Loudness gain.** The ffmpeg loudness envelope gives each track an EBU R128
+  integrated loudness, which becomes a static gain targeting −14 LUFS, with the lift
+  clamped at +6 dB and the cut at −12 dB. `SPICA_LOUDNESS=0` turns it off and
+  `SPICA_LOUDNESS_TARGET` changes the target.
 
 ## Quick start
 
