@@ -19,6 +19,7 @@ import (
 type envelopeFixture struct {
 	Duration   float64 `json:"duration"`
 	Integrated float64 `json:"integrated"`
+	TruePeak   float64 `json:"true_peak"`
 	StepMS     int     `json:"step_ms"`
 	Momentary  string  `json:"momentary_b64"`
 }
@@ -38,8 +39,8 @@ func loadFixture(t *testing.T, name string) *Envelope {
 		t.Fatal(err)
 	}
 	return &Envelope{
-		Duration: f.Duration, Integrated: f.Integrated, StepMS: f.StepMS,
-		Momentary: DecodeMomentary(blob),
+		Duration: f.Duration, Integrated: f.Integrated, TruePeak: f.TruePeak,
+		StepMS: f.StepMS, Momentary: DecodeMomentary(blob),
 	}
 }
 
@@ -165,6 +166,9 @@ func TestParseFFmpegMetadata(t *testing.T) {
 		"frame:2 pts:8820 pts_time:0.2",
 		"lavfi.r128.M=-10.250",
 		"lavfi.r128.I=-18.500",
+		"lavfi.r128.true_peaks_ch0=0.400",
+		"lavfi.r128.true_peaks_ch1=0.500",
+		"lavfi.r128.true_peak=0.500",
 	}, "\n")
 	env, err := ParseFFmpeg([]byte(meta), "  Duration: 00:01:02.25, start: 0.0, bitrate: 100 kb/s")
 	if err != nil {
@@ -178,6 +182,10 @@ func TestParseFFmpegMetadata(t *testing.T) {
 	}
 	if !near(env.Duration, 62.25, 0.001) {
 		t.Fatalf("duration = %v", env.Duration)
+	}
+	// Linear true peak 0.5 -> about -6.02 dBTP.
+	if !near(env.TruePeak, -6.0206, 0.001) {
+		t.Fatalf("true peak = %v", env.TruePeak)
 	}
 }
 

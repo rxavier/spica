@@ -107,10 +107,9 @@ func analysisWorkers() int {
 
 // Gain.
 var (
-	Loudness           = envTruthy("SPICA_LOUDNESS", "1", true)
-	LoudnessTargetLUFS = envFloat("SPICA_LOUDNESS_TARGET", -14)
-	LoudnessMaxBoostDB = 6.0
-	LoudnessMaxCutDB   = 12.0
+	Loudness              = envTruthy("SPICA_LOUDNESS", "1", true)
+	LoudnessTargetLUFS    = envFloat("SPICA_LOUDNESS_TARGET", -14)
+	LoudnessPeakCeilingDB = envFloat("SPICA_LOUDNESS_CEILING", -1.0)
 )
 
 // Web UI and loop timings.

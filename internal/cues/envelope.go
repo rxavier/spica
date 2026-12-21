@@ -23,13 +23,14 @@ import (
 
 // EnvelopeVersion changes when the stored envelope representation or the
 // extraction settings change; stale rows are backfilled by the worker.
-const EnvelopeVersion = "ebur128-ffmpeg-1"
+const EnvelopeVersion = "ebur128-ffmpeg-2"
 
 // Envelope is a track's loudness curve. Momentary holds one momentary loudness
 // value (LUFS) per StepMS, in time order.
 type Envelope struct {
 	Duration   float64
 	Integrated float64
+	TruePeak   float64
 	StepMS     int
 	Momentary  []float32
 }
@@ -85,6 +86,7 @@ func FromRow(row *store.EnvelopeRow) *Envelope {
 	return &Envelope{
 		Duration:   row.Duration,
 		Integrated: row.Integrated,
+		TruePeak:   row.TruePeak,
 		StepMS:     step,
 		Momentary:  DecodeMomentary(row.Momentary),
 	}
@@ -102,6 +104,7 @@ func ToRow(trackID, md5 string, env *Envelope, updatedAt int64) store.EnvelopeRo
 		Version:    EnvelopeVersion,
 		Duration:   env.Duration,
 		Integrated: env.Integrated,
+		TruePeak:   env.TruePeak,
 		StepMS:     step,
 		Momentary:  EncodeMomentary(env.Momentary),
 		UpdatedAt:  updatedAt,
@@ -131,7 +134,7 @@ func Extract(ctx context.Context, path string) (*Envelope, error) {
 		"-hide_banner", "-nostats", "-nostdin",
 		"-i", path,
 		"-vn", "-map", "0:a:0",
-		"-af", "ebur128=metadata=1:peak=none,ametadata=mode=print:file=-",
+		"-af", "ebur128=metadata=1:peak=true,ametadata=mode=print:file=-",
 		"-f", "null", "-")
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
@@ -154,6 +157,8 @@ func ParseFFmpeg(metadata []byte, stderr string) (*Envelope, error) {
 	scanner := bufio.NewScanner(bytes.NewReader(metadata))
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	integratedSet := false
+	maxPeak := 0.0
+	peakSeen := false
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		switch {
@@ -170,6 +175,15 @@ func ParseFFmpeg(metadata []byte, stderr string) (*Envelope, error) {
 				env.Integrated = v
 				integratedSet = true
 			}
+		case strings.HasPrefix(line, "lavfi.r128.true_peak=") ||
+			strings.HasPrefix(line, "lavfi.r128.true_peaks_ch"):
+			raw := line[strings.IndexByte(line, '=')+1:]
+			if v, err := strconv.ParseFloat(raw, 64); err == nil && !math.IsNaN(v) {
+				if v > maxPeak {
+					maxPeak = v
+				}
+				peakSeen = true
+			}
 		}
 	}
 	if err := scanner.Err(); err != nil {
@@ -180,6 +194,15 @@ func ParseFFmpeg(metadata []byte, stderr string) (*Envelope, error) {
 	}
 	if !integratedSet {
 		env.Integrated = -70
+	}
+	switch {
+	case !peakSeen:
+		// No true-peak metadata: play it safe and do not allow a boost.
+		env.TruePeak = 0
+	case maxPeak <= 0:
+		env.TruePeak = -120
+	default:
+		env.TruePeak = 20 * math.Log10(maxPeak)
 	}
 	if m := durationRe.FindStringSubmatch(stderr); m != nil {
 		h, _ := strconv.Atoi(m[1])

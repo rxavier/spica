@@ -264,6 +264,7 @@ rack and is edited in the console.
 | `SPICA_ANALYSIS_WORKERS` | `min(2, cpu)` | processes per analysis job |
 | `SPICA_LOUDNESS` | `1` | apply the loudness gain |
 | `SPICA_LOUDNESS_TARGET` | `-14` | integrated loudness target |
+| `SPICA_LOUDNESS_CEILING` | `-1` | true-peak ceiling in dBTP for positive gain |
 | `SPICA_STREAM_RATE` | `44100` | MP3/FLAC encoder rate; the library's own rate avoids resampling |
 | `SPICA_STATE` / `SPICA_CONFIG` | `./state` / `./config` | set by the compose |
 | `SPICA_LISTEN` | `:8030` | internal bind-address override (default matches the container) |

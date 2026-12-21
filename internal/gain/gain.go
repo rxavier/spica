@@ -1,7 +1,7 @@
-// Package gain turns a track's integrated loudness (LUFS, measured by the
-// worker's ffmpeg EBU R128 envelope pass) into one static gain toward the
-// station target and writes it onto a request URI as Liquidsoap's liq_amplify
-// annotation.
+// Package gain turns a track's loudness measurement (EBU R128 integrated
+// loudness and true peak from the worker's ffmpeg loudness scan) into one
+// static gain toward the station target and writes it onto a request URI as
+// Liquidsoap's liq_amplify annotation.
 package gain
 
 import (
@@ -11,30 +11,36 @@ import (
 	"github.com/rxavier/spica/internal/config"
 )
 
+// Measurement is a track's measured loudness: integrated LUFS and true peak
+// in dBTP.
+type Measurement struct {
+	IntegratedLUFS float64
+	TruePeakDBTP   float64
+}
+
 // Annotation is the Liquidsoap metadata key the mixer amplifies by.
 const Annotation = "liq_amplify"
 
-// DB returns the gain to add for an integrated loudness in LUFS, capped by the
-// configured boost/cut margins.
-func DB(lufs *float64) *float64 {
-	if !config.Loudness || lufs == nil {
+// DB returns the gain to add for a measurement. A positive gain is capped by
+// the true-peak headroom below config.LoudnessPeakCeilingDB; cuts are not
+// clamped and the target loudness decides them.
+func DB(m *Measurement) *float64 {
+	if !config.Loudness || m == nil {
 		return nil
 	}
-	gain := config.LoudnessTargetLUFS - *lufs
-	if gain > config.LoudnessMaxBoostDB {
-		gain = config.LoudnessMaxBoostDB
-	}
-	if gain < -config.LoudnessMaxCutDB {
-		gain = -config.LoudnessMaxCutDB
+	gain := config.LoudnessTargetLUFS - m.IntegratedLUFS
+	headroom := config.LoudnessPeakCeilingDB - m.TruePeakDBTP
+	if gain > headroom {
+		gain = headroom
 	}
 	gain = round1(gain)
 	return &gain
 }
 
-// Annotate puts the gain for an integrated loudness on a request URI in
+// Annotate puts the gain for a loudness measurement on a request URI in
 // Liquidsoap's annotate format.
-func Annotate(uri string, lufs *float64) string {
-	gain := DB(lufs)
+func Annotate(uri string, m *Measurement) string {
+	gain := DB(m)
 	if uri == "" || gain == nil {
 		return uri
 	}

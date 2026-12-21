@@ -6,23 +6,25 @@ import (
 	"github.com/rxavier/spica/internal/config"
 )
 
-func ptr(v float64) *float64 { return &v }
+func m(integrated, peak float64) *Measurement {
+	return &Measurement{IntegratedLUFS: integrated, TruePeakDBTP: peak}
+}
 
-func setLoudness(t *testing.T, on bool, target, boost, cut float64) {
+func setLoudness(t *testing.T, on bool, target, ceiling float64) {
 	t.Helper()
-	oldOn, oldTarget, oldBoost, oldCut := config.Loudness, config.LoudnessTargetLUFS, config.LoudnessMaxBoostDB, config.LoudnessMaxCutDB
-	config.Loudness, config.LoudnessTargetLUFS, config.LoudnessMaxBoostDB, config.LoudnessMaxCutDB = on, target, boost, cut
+	oldOn, oldTarget, oldCeiling := config.Loudness, config.LoudnessTargetLUFS, config.LoudnessPeakCeilingDB
+	config.Loudness, config.LoudnessTargetLUFS, config.LoudnessPeakCeilingDB = on, target, ceiling
 	t.Cleanup(func() {
-		config.Loudness, config.LoudnessTargetLUFS, config.LoudnessMaxBoostDB, config.LoudnessMaxCutDB = oldOn, oldTarget, oldBoost, oldCut
+		config.Loudness, config.LoudnessTargetLUFS, config.LoudnessPeakCeilingDB = oldOn, oldTarget, oldCeiling
 	})
 }
 
 func TestIntegratedLoudnessAndTarget(t *testing.T) {
-	setLoudness(t, true, -14, 6, 12)
-	if got := DB(ptr(-12)); got == nil || *got != -2 {
+	setLoudness(t, true, -14, -1)
+	if got := DB(m(-12, 0)); got == nil || *got != -2 {
 		t.Fatalf("db at -12 LUFS: %v", got)
 	}
-	if got := DB(ptr(-4)); got == nil || *got != -10 {
+	if got := DB(m(-4, 0)); got == nil || *got != -10 {
 		t.Fatalf("db at -4 LUFS: %v", got)
 	}
 	if got := DB(nil); got != nil {
@@ -30,30 +32,40 @@ func TestIntegratedLoudnessAndTarget(t *testing.T) {
 	}
 }
 
-func TestBoostAndCutClamped(t *testing.T) {
-	setLoudness(t, true, -14, 6, 12)
-	if got := DB(ptr(-30)); got == nil || *got != 6 {
-		t.Fatalf("boost: %v", got)
+func TestTruePeakHeadroom(t *testing.T) {
+	setLoudness(t, true, -14, -1)
+	// Quiet track wants +16 dB, but a -6 dBTP peak leaves only +5 dB headroom.
+	if got := DB(m(-30, -6)); got == nil || *got != 5 {
+		t.Fatalf("headroom cap: %v", got)
 	}
-	if got := DB(ptr(5)); got == nil || *got != -12 {
+	// A track already above the ceiling cannot be boosted at all.
+	if got := DB(m(-30, 2)); got == nil || *got != -3 {
+		t.Fatalf("over-ceiling cap: %v", got)
+	}
+	// Quiet track with plenty of headroom can take the full target lift.
+	if got := DB(m(-20, -20)); got == nil || *got != 6 {
+		t.Fatalf("unclamped lift: %v", got)
+	}
+	// Cuts are not clamped to 12 dB.
+	if got := DB(m(5, 8)); got == nil || *got != -19 {
 		t.Fatalf("cut: %v", got)
 	}
 }
 
 func TestOffMeansNoGain(t *testing.T) {
-	setLoudness(t, false, -14, 6, 12)
-	if got := DB(ptr(-12)); got != nil {
+	setLoudness(t, false, -14, -1)
+	if got := DB(m(-12, 0)); got != nil {
 		t.Fatalf("expected nil, got %v", *got)
 	}
-	if got := Annotate("http://navidrome/a", ptr(-12)); got != "http://navidrome/a" {
+	if got := Annotate("http://navidrome/a", m(-12, 0)); got != "http://navidrome/a" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestAnnotationAndCue(t *testing.T) {
-	setLoudness(t, true, -14, 6, 12)
+	setLoudness(t, true, -14, -1)
 	annotated := `annotate:liq_amplify="-2.0 dB":http://navidrome/a`
-	if got := Annotate("http://navidrome/a", ptr(-12)); got != annotated {
+	if got := Annotate("http://navidrome/a", m(-12, 0)); got != annotated {
 		t.Fatalf("got %q", got)
 	}
 	if got := WithCue(annotated, 12.34); got !=
@@ -95,7 +107,7 @@ func TestAnnotationAndCue(t *testing.T) {
 }
 
 func TestBankersRoundingMatchesPython(t *testing.T) {
-	setLoudness(t, true, -14, 6, 12)
+	setLoudness(t, true, -14, -1)
 	cases := map[float64]float64{
 		// gain = target - integratedLoudness, with target -14
 		-16.25: 2.2, // round(2.25, 1) ties to even
@@ -103,7 +115,7 @@ func TestBankersRoundingMatchesPython(t *testing.T) {
 		-15.25: 1.2, // round(1.25, 1) -> 1.2
 	}
 	for input, want := range cases {
-		got := DB(ptr(input))
+		got := DB(m(input, -20))
 		if got == nil || *got != want {
 			t.Fatalf("DB(%v)=%v want %v", input, got, want)
 		}

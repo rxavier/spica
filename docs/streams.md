@@ -132,23 +132,22 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
 ## Gain
 
 A library is a pile of masters cut at different levels, and a station plays them back
-to back. The worker's loudness envelope pass already measures each track's EBU R128
-integrated loudness with ffmpeg; Spica turns that value into a static gain on the
-request, as Liquidsoap's `liq_amplify` annotation, before the crossfade. Changing the
-gain target or clamps needs no re-analysis.
+to back. The worker's loudness scan already measures each track's EBU R128 integrated loudness
+and true peak with ffmpeg; Spica turns those into a static gain on the request, as
+Liquidsoap's `liq_amplify` annotation, before the crossfade. Changing the gain target or
+peak ceiling needs no re-analysis.
 
 - **Target** −14 LUFS: gain is `target − integrated loudness`.
-- **Clamps.** A lift stops at +6 dB and a cut at −12 dB. The envelope pass does not
-  store a peak yet, so the lift is capped conservatively rather than computed from
-  headroom.
+- **True-peak headroom.** Positive gain stops at `ceiling − true peak`; the default
+  ceiling is −1 dBTP. Cuts are not clamped — the target decides them.
 - **No envelope, no gain.** A track whose loudness envelope has not been computed yet
   plays untouched until the `loudness` scan processes it. There is no fallback to
   the Essentia extractor's legacy ReplayGain value.
 
-`SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` changes the target. The
-+6/−12 dB clamps are fixed safety margins in `internal/config/config.go`. The gain comes
-from the same ffmpeg envelope pass as the cue points; the Essentia extractor still
-reports its own ReplayGain for its feature rows, but the picker does not use it.
+`SPICA_LOUDNESS=0` turns the gain off, `SPICA_LOUDNESS_TARGET` changes the target and
+`SPICA_LOUDNESS_CEILING` changes the true-peak ceiling. The gain comes from the same
+ffmpeg scan as the cue points; the Essentia extractor still reports its own ReplayGain
+for its feature rows, but the picker does not use it.
 
 ## Related docs
 

@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS track_envelopes (
     version     TEXT NOT NULL,
     duration    REAL NOT NULL DEFAULT 0,
     integrated  REAL NOT NULL DEFAULT -70,
+    true_peak   REAL NOT NULL DEFAULT 0,
     step_ms     INTEGER NOT NULL DEFAULT 100,
     momentary   BLOB NOT NULL,
     updated_at  INTEGER NOT NULL DEFAULT 0

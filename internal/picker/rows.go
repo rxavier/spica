@@ -6,10 +6,10 @@ import (
 )
 
 // Full turns an index row into the Track the mixer is handed, with static gain
-// from the track's integrated loudness (LUFS).
-func Full(row *model.Track, lufs *float64) *model.Track {
+// from the track's loudness measurement.
+func Full(row *model.Track, m *gain.Measurement) *model.Track {
 	out := *row
-	out.URI = gain.Annotate(row.URI, lufs)
+	out.URI = gain.Annotate(row.URI, m)
 	if out.AlbumArtist == "" {
 		out.AlbumArtist = out.Artist
 	}

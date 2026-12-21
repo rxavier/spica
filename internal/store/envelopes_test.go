@@ -9,7 +9,7 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	conn := openAnalysis(t)
 	row := EnvelopeRow{
 		TrackID: "t1", AudioMD5: "abc", Version: "v1",
-		Duration: 123.4, Integrated: -14.2, StepMS: 100,
+		Duration: 123.4, Integrated: -14.2, TruePeak: -1.3, StepMS: 100,
 		Momentary: []byte{1, 2, 3, 4}, UpdatedAt: 99,
 	}
 	if err := InsertEnvelope(conn, row); err != nil {
@@ -20,7 +20,7 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 		t.Fatalf("row = %v, err = %v", got, err)
 	}
 	if got.TrackID != "t1" || got.AudioMD5 != "abc" || got.Version != "v1" ||
-		got.Duration != 123.4 || got.Integrated != -14.2 || got.StepMS != 100 ||
+		got.Duration != 123.4 || got.Integrated != -14.2 || got.TruePeak != -1.3 || got.StepMS != 100 ||
 		!bytes.Equal(got.Momentary, row.Momentary) || got.UpdatedAt != 99 {
 		t.Fatalf("roundtrip = %+v", got)
 	}
@@ -39,11 +39,11 @@ func TestEnvelopeRoundTrip(t *testing.T) {
 	if versions, _ := EnvelopeVersions(conn); versions["t1"] != "v2" {
 		t.Fatalf("replace failed: %v", versions)
 	}
-	integrated, err := EnvelopeIntegrated(conn, "v2")
-	if err != nil || integrated["t1"] != -14.2 {
-		t.Fatalf("integrated = %v, err = %v", integrated, err)
+	measured, err := EnvelopeMeasurements(conn, "v2")
+	if err != nil || measured["t1"].Integrated != -14.2 || measured["t1"].TruePeak != -1.3 {
+		t.Fatalf("measurements = %v, err = %v", measured, err)
 	}
-	if old, err := EnvelopeIntegrated(conn, "v1"); err != nil || len(old) != 0 {
-		t.Fatalf("old version integrated = %v, err = %v", old, err)
+	if old, err := EnvelopeMeasurements(conn, "v1"); err != nil || len(old) != 0 {
+		t.Fatalf("old version measurements = %v, err = %v", old, err)
 	}
 }
