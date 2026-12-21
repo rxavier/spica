@@ -67,17 +67,28 @@ func cacheControl(next http.Handler) http.Handler {
 	})
 }
 
-func admin(handler http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+// requireAdmin gates the admin subtree: API calls get a JSON 401, pages
+// redirect to login on GET and get a 401 on writes.
+func requireAdmin(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if auth.IsAdmin(r) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if strings.HasPrefix(r.URL.Path, "/admin/api/") {
+			fastAPIError(w, http.StatusUnauthorized, "admin login required")
+			return
+		}
 		if !auth.RequireAdminPage(w, r) {
 			return
 		}
-		handler(w, r)
-	}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Handler returns the complete web surface in one mux, with the cache-control
-// middleware applied.
+// middleware applied. Public routes are registered on the root mux; everything
+// under /admin/ goes through one auth gate.
 func Handler() http.Handler {
 	mux := http.NewServeMux()
 
@@ -105,52 +116,55 @@ func Handler() http.Handler {
 	mux.HandleFunc("GET /art/{album_id}", handleArt)
 	mux.HandleFunc("GET /{file}", handleMediaFile)
 
-	// Compatibility API.
+	// Read-only compatibility API and liveness.
 	mux.HandleFunc("GET /api/nowplaying", handleNowPlayingAll)
 	mux.HandleFunc("GET /api/nowplaying/{station_id}", handleNowPlayingStation)
+	mux.HandleFunc("GET /health", handleHealth)
 
-	// Login/logout are public.
+	// Login/logout are the only public admin paths.
 	mux.HandleFunc("GET /admin/login", handleLoginForm)
 	mux.HandleFunc("POST /admin/login", handleLogin)
 	mux.HandleFunc("POST /admin/logout", handleLogout)
 
-	// Admin console (protected).
-	mux.HandleFunc("GET /admin", admin(handleAdminHome))
-	mux.HandleFunc("GET /admin/jobs", admin(handleAdminJobsGet))
-	mux.HandleFunc("POST /admin/jobs", admin(handleAdminJobsCreate))
-	mux.HandleFunc("GET /admin/library", admin(handleAdminLibrary))
-	mux.HandleFunc("POST /admin/rebuild", admin(handleAdminRebuild))
-	mux.HandleFunc("POST /admin/reload", admin(handleAdminReload))
-	mux.HandleFunc("GET /admin/queue", admin(handleAdminQueue))
-	mux.HandleFunc("GET /admin/stations", admin(handleAdminStations))
-	mux.HandleFunc("POST /admin/new-station", admin(handleAdminStationCreate))
-	mux.HandleFunc("GET /admin/stations/{station_id}/library", admin(handleAdminStationLibraryGet))
-	mux.HandleFunc("POST /admin/stations/{station_id}/library", admin(handleAdminStationLibraryAction))
-	mux.HandleFunc("POST /admin/stations/{station_id}/library/options", admin(handleAdminStationLibraryOptions))
-	mux.HandleFunc("GET /admin/stations/{station_id}", admin(handleAdminStationForm))
-	mux.HandleFunc("POST /admin/stations/{station_id}", admin(handleAdminStationSave))
-	mux.HandleFunc("POST /admin/stations/{station_id}/logo", admin(handleAdminStationLogo))
-	mux.HandleFunc("POST /admin/stations/{station_id}/delete", admin(handleAdminStationDelete))
-	mux.HandleFunc("GET /admin/genres", admin(handleAdminGenres))
-	mux.HandleFunc("POST /admin/genres/merge", admin(handleAdminGenresMerge))
-	mux.HandleFunc("POST /admin/genres/add", admin(handleAdminGenresAdd))
-	mux.HandleFunc("POST /admin/genres/delete", admin(handleAdminGenresDelete))
-	mux.HandleFunc("POST /admin/genres/unassign", admin(handleAdminGenresUnassign))
-	mux.HandleFunc("GET /admin/genres/tracks", admin(handleAdminGenresTracks))
-	mux.HandleFunc("POST /admin/genres/assign", admin(handleAdminGenresAssign))
+	// Operator console and process API: one fail-closed subtree.
+	adminMux := http.NewServeMux()
+	adminMux.HandleFunc("GET /admin/jobs", handleAdminJobsGet)
+	adminMux.HandleFunc("POST /admin/jobs", handleAdminJobsCreate)
+	adminMux.HandleFunc("GET /admin/library", handleAdminLibrary)
+	adminMux.HandleFunc("POST /admin/rebuild", handleAdminRebuild)
+	adminMux.HandleFunc("POST /admin/reload", handleAdminReload)
+	adminMux.HandleFunc("GET /admin/queue", handleAdminQueue)
+	adminMux.HandleFunc("GET /admin/stations", handleAdminStations)
+	adminMux.HandleFunc("POST /admin/new-station", handleAdminStationCreate)
+	adminMux.HandleFunc("GET /admin/stations/{station_id}/library", handleAdminStationLibraryGet)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}/library", handleAdminStationLibraryAction)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}/library/options", handleAdminStationLibraryOptions)
+	adminMux.HandleFunc("GET /admin/stations/{station_id}", handleAdminStationForm)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}", handleAdminStationSave)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}/logo", handleAdminStationLogo)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}/delete", handleAdminStationDelete)
+	adminMux.HandleFunc("GET /admin/genres", handleAdminGenres)
+	adminMux.HandleFunc("POST /admin/genres/merge", handleAdminGenresMerge)
+	adminMux.HandleFunc("POST /admin/genres/add", handleAdminGenresAdd)
+	adminMux.HandleFunc("POST /admin/genres/delete", handleAdminGenresDelete)
+	adminMux.HandleFunc("POST /admin/genres/unassign", handleAdminGenresUnassign)
+	adminMux.HandleFunc("GET /admin/genres/tracks", handleAdminGenresTracks)
+	adminMux.HandleFunc("POST /admin/genres/assign", handleAdminGenresAssign)
 
-	// Process API routes from app.py.
-	mux.HandleFunc("GET /health", handleHealth)
-	mux.HandleFunc("GET /status", handleStatus)
-	mux.HandleFunc("POST /pick/{station_id}", handleForcePick)
-	mux.HandleFunc("POST /rebuild", handleRebuild)
-	mux.HandleFunc("POST /liq", handleLiq)
-	mux.HandleFunc("POST /enrich", handleEnrich)
-	mux.HandleFunc("GET /genres", handleGenresAPI)
-	mux.HandleFunc("GET /aliases", handleAliases)
-	mux.HandleFunc("GET /coverage", handleCoverage)
-	mux.HandleFunc("POST /jobs", handleJobsCreate)
-	mux.HandleFunc("GET /jobs", handleJobsList)
+	// JSON operator API.
+	adminMux.HandleFunc("GET /admin/api/status", handleStatus)
+	adminMux.HandleFunc("POST /admin/api/pick/{station_id}", handleForcePick)
+	adminMux.HandleFunc("POST /admin/api/rebuild", handleRebuild)
+	adminMux.HandleFunc("POST /admin/api/liq", handleLiq)
+	adminMux.HandleFunc("POST /admin/api/enrich", handleEnrich)
+	adminMux.HandleFunc("GET /admin/api/genres", handleGenresAPI)
+	adminMux.HandleFunc("GET /admin/api/aliases", handleAliases)
+	adminMux.HandleFunc("GET /admin/api/coverage", handleCoverage)
+	adminMux.HandleFunc("POST /admin/api/jobs", handleJobsCreate)
+	adminMux.HandleFunc("GET /admin/api/jobs", handleJobsList)
+
+	mux.Handle("GET /admin", requireAdmin(http.HandlerFunc(handleAdminHome)))
+	mux.Handle("/admin/", requireAdmin(adminMux))
 
 	// Embedded static assets.
 	staticRoot, err := fs.Sub(staticFS, "static")

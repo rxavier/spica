@@ -46,7 +46,7 @@ interleave with a backfill. Cost, throughput and the extractor commands are in
 **Coverage.** A track with features but no embedding is not scored; a track with no
 features is not scored. If fewer than half of a station's candidate tracks have an
 embedding, the station draws uniformly from its guarded candidates. The library page
-shows both percentages and has the **Analyze** button; `POST /jobs` with
+shows both percentages and has the **Analyze** button; `POST /admin/api/jobs` with
 `{"kind": "analysis"}` does the same (see [HTTP API](api.md)).
 
 ## Models
