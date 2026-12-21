@@ -62,7 +62,7 @@ output.icecast(%ffmpeg(format="mp3", %audio(codec="libmp3lame", b="192k", ar=441
   id="out_example_mp3", start=false,
   send_icy_metadata=true,
   host="icecast", port=8000, password="secret", mount="/example.mp3",
-  name=("A \"quoted\" " ^ "#{" ^ "name} \\ x"), description=("A \"quoted\" " ^ "#{" ^ "name} \\ x - MP3 192k"),
+  name=("A \"quoted\" " ^ "#" ^ "{" ^ "name} \\ x"), description=("A \"quoted\" " ^ "#" ^ "{" ^ "name} \\ x - MP3 192k"),
   genre="indie, post-punk",
   public=false,
   s_example)
@@ -71,7 +71,7 @@ output.icecast(%opus(bitrate=128, samplerate=48000, channels=2),
   id="out_example_opus", start=false,
   send_icy_metadata=false,
   host="icecast", port=8000, password="secret", mount="/example.opus",
-  name=("A \"quoted\" " ^ "#{" ^ "name} \\ x"), description=("A \"quoted\" " ^ "#{" ^ "name} \\ x - Opus 128k"),
+  name=("A \"quoted\" " ^ "#" ^ "{" ^ "name} \\ x"), description=("A \"quoted\" " ^ "#" ^ "{" ^ "name} \\ x - Opus 128k"),
   genre="indie, post-punk",
   public=false,
   s_example)

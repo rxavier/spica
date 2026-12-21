@@ -74,16 +74,20 @@ func TestQuotedEscaping(t *testing.T) {
 		`A "quote"`:           `"A \"quote\""`,
 		`C:\music`:            `"C:\\music"`,
 		"line1\nline2":        `"line1\nline2"`,
-		"costs #{1 + 1}":      `("costs " ^ "#{" ^ "1 + 1}")`,
-		"a#{b}#{c}":           `("a" ^ "#{" ^ "b}" ^ "#{" ^ "c}")`,
+		"costs #{1 + 1}":      `("costs " ^ "#" ^ "{" ^ "1 + 1}")`,
+		"a#{b}#{c}":           `("a" ^ "#" ^ "{" ^ "b}" ^ "#" ^ "{" ^ "c}")`,
 		"cr\rremoved":         `"crremoved"`,
-		`"#{x}"`:              `("\"" ^ "#{" ^ "x}\"")`,
-		`C:\` + "#{x}":        `("C:\\" ^ "#{" ^ "x}")`,
-		" quote #{and} \"x\"": `(" quote " ^ "#{" ^ "and} \"x\"")`,
+		`"#{x}"`:              `("\"" ^ "#" ^ "{" ^ "x}\"")`,
+		`C:\` + "#{x}":        `("C:\\" ^ "#" ^ "{" ^ "x}")`,
+		" quote #{and} \"x\"": `(" quote " ^ "#" ^ "{" ^ "and} \"x\"")`,
 	}
 	for input, want := range cases {
-		if got := Quoted(input); got != want {
+		got := Quoted(input)
+		if got != want {
 			t.Errorf("Quoted(%q) = %q, want %q", input, got, want)
+		}
+		if strings.Contains(got, "#{") {
+			t.Errorf("Quoted(%q) still emits an interpolation opener: %q", input, got)
 		}
 	}
 }

@@ -46,7 +46,7 @@ func Quoted(value string) string {
 	if len(parts) == 1 {
 		return `"` + escaped + `"`
 	}
-	return `("` + strings.Join(parts, `" ^ "#{" ^ "`) + `")`
+	return `("` + strings.Join(parts, `" ^ "#" ^ "{" ^ "`) + `")`
 }
 
 // OutputsFor returns the Icecast output lines for a station's streams.
