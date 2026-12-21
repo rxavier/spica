@@ -41,11 +41,6 @@ type Tensor struct {
 // Weights maps tensor names (for example "encoder.proj.0.weight") to tensors.
 type Weights map[string]*Tensor
 
-// NewTensor wraps data as a tensor without copying it.
-func NewTensor(shape []int, data []float32) *Tensor {
-	return &Tensor{Shape: append([]int(nil), shape...), Data: data}
-}
-
 // Numel is the total number of scalar elements.
 func (t *Tensor) Numel() int {
 	if t == nil {

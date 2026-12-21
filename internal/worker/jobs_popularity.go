@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/enrich"
-	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -27,7 +26,7 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		return nil, err
 	}
 	total := len(todo)
-	_ = jobs.Progress(conn, jobID, 0, total)
+	reportProgress(conn, jobID, 0, total, log)
 	if total == 0 {
 		return map[string]any{"tracks": 0, "note": "every track with an id has a popularity figure"}, nil
 	}
@@ -45,7 +44,10 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		for j, r := range batch {
 			mbids[j] = r.MbzRecording
 		}
-		found := enrich.LBPopularity(mbids)
+		found, err := enrich.LBPopularityContext(ctx, mbids)
+		if err != nil {
+			return nil, err
+		}
 		if err := ctx.Err(); err != nil {
 			return nil, err
 		}
@@ -69,7 +71,7 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		if done > total {
 			done = total
 		}
-		_ = jobs.Progress(conn, jobID, done, total)
+		reportProgress(conn, jobID, done, total, log)
 		log("popularity: " + strconv.Itoa(done) + "/" + strconv.Itoa(total) + " (" + strconv.Itoa(stored) + " stored)")
 	}
 	if err := ctx.Err(); err != nil {

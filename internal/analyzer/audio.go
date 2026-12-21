@@ -250,25 +250,6 @@ func Flatten(doc map[string]any) ([]string, []float32, error) {
 			}
 			seenPath[name] = path
 			scalars[name] = v
-		case int:
-			name := descriptorName(path)
-			if prev, ok := seenPath[name]; ok && prev != path {
-				collision = &ExtractorError{fmt.Sprintf("extractor descriptor names collide: %s and %s -> %s", prev, path, name)}
-				return
-			}
-			seenPath[name] = path
-			scalars[name] = float64(v)
-		case int64:
-			name := descriptorName(path)
-			seenPath[name] = path
-			scalars[name] = float64(v)
-		case json.Number:
-			f, err := v.Float64()
-			if err == nil {
-				name := descriptorName(path)
-				seenPath[name] = path
-				scalars[name] = f
-			}
 		}
 	}
 	walk(doc, "")
@@ -320,19 +301,8 @@ func FlattenVectors(doc map[string]any) ([]string, []float32, error) {
 			return nil, nil, &ExtractorError{fmt.Sprintf("expected lowlevel.%s.mean with %d values, got %s", g.group, g.length, got)}
 		}
 		for i, raw := range arr {
-			var f float64
-			switch x := raw.(type) {
-			case float64:
-				f = x
-			case int:
-				f = float64(x)
-			case json.Number:
-				v, err := x.Float64()
-				if err != nil {
-					return nil, nil, &ExtractorError{fmt.Sprintf("lowlevel.%s.mean[%d] is not numeric", g.group, i)}
-				}
-				f = v
-			default:
+			f, ok := raw.(float64)
+			if !ok {
 				return nil, nil, &ExtractorError{fmt.Sprintf("lowlevel.%s.mean[%d] is not numeric", g.group, i)}
 			}
 			names = append(names, fmt.Sprintf("%s_%02d", g.group, i))
@@ -354,12 +324,8 @@ func AudioMD5(doc map[string]any) string {
 func ReplayGain(doc map[string]any) *float64 {
 	meta, _ := doc["metadata"].(map[string]any)
 	props, _ := meta["audio_properties"].(map[string]any)
-	switch v := props["replay_gain"].(type) {
-	case float64:
+	if v, ok := props["replay_gain"].(float64); ok {
 		return &v
-	case int:
-		f := float64(v)
-		return &f
 	}
 	return nil
 }

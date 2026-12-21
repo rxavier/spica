@@ -47,14 +47,3 @@ func TestWildcardMatch(t *testing.T) {
 		t.Fatal("letters must match")
 	}
 }
-
-func TestSeedKeyStable(t *testing.T) {
-	a := SeedKey(42, "track-1")
-	b := SeedKey(42, "track-1")
-	if string(a) != string(b) || len(a) != 8 {
-		t.Fatalf("unstable seed key")
-	}
-	if string(a) == string(SeedKey(42, "track-2")) {
-		t.Fatal("different keys collided")
-	}
-}

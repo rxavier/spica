@@ -417,3 +417,25 @@ func TestDownloadAndTranscoded(t *testing.T) {
 		t.Fatalf("transcoded query = %v", seenQuery)
 	}
 }
+
+func TestSaltCreateDoesNotOverwriteExisting(t *testing.T) {
+	setupConfig(t, "http://example")
+	path := filepath.Join(config.StateDir, ".subsonic-salt")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	created, err := createSaltFile(path, "loser")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created {
+		t.Fatal("createSaltFile reported creating over an existing path")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 0 {
+		t.Fatalf("loser overwrote existing file: %q", raw)
+	}
+}

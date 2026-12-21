@@ -169,6 +169,17 @@ func mapBool(m map[string]any, key string) bool {
 	return false
 }
 
+// reportProgress updates job progress and logs a write failure without
+// aborting the job.
+func reportProgress(conn *sql.DB, jobID int64, done, total int, log func(string)) {
+	if err := jobs.Progress(conn, jobID, done, total); err != nil {
+		if log == nil {
+			log = func(string) {}
+		}
+		log("progress: " + err.Error())
+	}
+}
+
 // StaleReason explains why the index should be rebuilt, or "" when current.
 func StaleReason(conn *sql.DB) (string, error) {
 	status, err := subsonic.ScanStatus(context.Background())
@@ -221,11 +232,7 @@ func retryDue(conn *sql.DB, kind string, after int64) bool {
 
 // syncModels fetches the pinned ranker and tagger revisions.
 func syncModels(log func(string)) error {
-	if _, err := models.FetchRanker(config.RankerDir, log); err != nil {
-		return err
-	}
-	_, err := models.FetchTagger(config.TaggerDir, log)
-	return err
+	return models.SyncPinned(log)
 }
 
 // queueModelBacklog scans the feature store and queues jobs for the work the
@@ -424,15 +431,21 @@ func QueueFollowups(conn *sql.DB, seen map[string]int) bool {
 		seen[f.kind] = missing
 		if dueNow {
 			fmt.Printf("%d %s — queueing\n", missing, f.label)
-			_, _ = jobs.Create(conn, f.kind)
-			queued = true
+			if _, err := jobs.Create(conn, f.kind); err != nil {
+				fmt.Printf("could not queue %s: %v\n", f.kind, err)
+			} else {
+				queued = true
+			}
 			break
 		}
 	}
 	if analysisDue(conn) {
 		fmt.Println("audio analysis backlog — queueing")
-		_, _ = jobs.Create(conn, "analysis")
-		queued = true
+		if _, err := jobs.Create(conn, "analysis"); err != nil {
+			fmt.Printf("could not queue analysis: %v\n", err)
+		} else {
+			queued = true
+		}
 	}
 	return queued
 }
@@ -489,7 +502,9 @@ func MainContext(ctx context.Context) int {
 			}
 			if why != "" {
 				fmt.Printf("index stale (%s) — queueing refresh\n", why)
-				_, _ = jobs.Create(conn, "refresh")
+				if _, err := jobs.Create(conn, "refresh"); err != nil {
+					fmt.Printf("could not queue refresh: %v\n", err)
+				}
 			}
 		}
 		job, err := jobs.Claim(conn)
@@ -522,8 +537,12 @@ func MainContext(ctx context.Context) int {
 		var result map[string]any
 		handler := Handlers[kind]
 		if handler == nil {
-			_ = jobs.Fail(conn, jobID, "no handler for job kind "+kind)
-			fmt.Printf("job %d %s: FAILED no handler\n", jobID, kind)
+			msg := "no handler for job kind " + kind
+			if failErr := jobs.Fail(conn, jobID, msg); failErr != nil {
+				fmt.Printf("job %d %s: FAILED %s (could not record failure: %v)\n", jobID, kind, msg, failErr)
+			} else {
+				fmt.Printf("job %d %s: FAILED no handler\n", jobID, kind)
+			}
 			continue
 		}
 		err = func() (runErr error) {
@@ -536,16 +555,22 @@ func MainContext(ctx context.Context) int {
 			return runErr
 		}()
 		if err != nil {
-			_ = jobs.Fail(conn, jobID, err.Error())
-			fmt.Printf("job %d %s: FAILED %v\n", jobID, kind, err)
+			if failErr := jobs.Fail(conn, jobID, err.Error()); failErr != nil {
+				fmt.Printf("job %d %s: FAILED %v (could not record failure: %v)\n", jobID, kind, err, failErr)
+			} else {
+				fmt.Printf("job %d %s: FAILED %v\n", jobID, kind, err)
+			}
+		} else if finishErr := jobs.Finish(conn, jobID, result); finishErr != nil {
+			fmt.Printf("job %d %s: could not record completion: %v\n", jobID, kind, finishErr)
 		} else {
-			_ = jobs.Finish(conn, jobID, result)
 			fmt.Printf("job %d %s: done %v\n", jobID, kind, result)
 		}
 		if jobs.Sliced[kind] && result != nil {
 			if rem, ok := result["remaining"].(int); ok && rem > 0 {
 				QueueFollowups(conn, seen)
-				_, _ = jobs.Create(conn, kind)
+				if _, err := jobs.Create(conn, kind); err != nil {
+					fmt.Printf("job %d %s: could not requeue: %v\n", jobID, kind, err)
+				}
 			}
 		}
 		lastIdle = 0

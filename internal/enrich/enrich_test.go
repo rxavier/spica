@@ -156,6 +156,111 @@ func TestHTTPJSONRetriesNetworkAndDecodeErrors(t *testing.T) {
 	}
 }
 
+func TestHTTPJSONContextCancelsRequest(t *testing.T) {
+	isolate(t)
+	started := make(chan struct{})
+	var once sync.Once
+	HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		once.Do(func() { close(started) })
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, err := HTTPJSONContext(ctx, "https://provider/x", RequestOptions{Attempts: 3, Timeout: time.Minute})
+		errc <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("request never started")
+	}
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("HTTPJSONContext did not return after cancellation")
+	}
+}
+
+func TestHTTPJSONContextCancelsRetryWait(t *testing.T) {
+	isolate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	calls := 0
+	HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls++
+		cancel()
+		return &http.Response{
+			StatusCode: http.StatusServiceUnavailable,
+			Body:       io.NopCloser(strings.NewReader("")),
+			Header:     http.Header{},
+		}, nil
+	})}
+	start := time.Now()
+	_, err := HTTPJSONContext(ctx, "https://provider/x", RequestOptions{Attempts: 3})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if calls != 1 {
+		t.Fatalf("calls = %d, want 1", calls)
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("retry wait was not cancelled promptly: %v", elapsed)
+	}
+}
+
+func TestHTTPJSONContextPreCancelledSkipsRequest(t *testing.T) {
+	isolate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	called := false
+	HTTPClient = &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		called = true
+		return nil, errors.New("unexpected request")
+	})}
+	if _, err := HTTPJSONContext(ctx, "https://provider/x", RequestOptions{Attempts: 3}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if called {
+		t.Fatal("pre-cancelled context issued a request")
+	}
+}
+
+func TestProviderContextCancellation(t *testing.T) {
+	isolate(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	MBGet = func(string) (any, error) {
+		t.Fatal("unexpected MB Get call")
+		return nil, nil
+	}
+	if info, err := MBArtistGenresContext(ctx, "Band", nil, "artist-1"); info != nil || !errors.Is(err, context.Canceled) {
+		t.Fatalf("MBArtistGenresContext = %#v, %v; want context.Canceled", info, err)
+	}
+	if _, err := LBPopularityContext(ctx, []string{"a"}); !errors.Is(err, context.Canceled) {
+		t.Fatalf("LBPopularityContext err = %v, want context.Canceled", err)
+	}
+}
+
+func TestMBReleaseArtistEError(t *testing.T) {
+	fakeMB(t, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	id, name, err := MBReleaseArtistE("rel-bad")
+	if err == nil || id != "" || name != "" {
+		t.Fatalf("MBReleaseArtistE = %q, %q, %v; want error", id, name, err)
+	}
+	if id, name := MBReleaseArtist("rel-bad"); id != "" || name != "" {
+		t.Fatalf("MBReleaseArtist = %q, %q; want empty", id, name)
+	}
+}
+
 func TestMBReleaseArtist(t *testing.T) {
 	var sawUA, sawPath, sawQuery string
 	fakeMB(t, func(w http.ResponseWriter, r *http.Request) {
@@ -493,7 +598,7 @@ func TestReleaseTitlesDoesNotRetryAtopMBGet(t *testing.T) {
 		calls++
 		return nil, errors.New("down")
 	}
-	if got := releaseTitles("artist-id"); len(got) != 0 {
+	if got := releaseTitles(context.Background(), "artist-id"); len(got) != 0 {
 		t.Fatalf("releaseTitles = %v", got)
 	}
 	if calls != 1 {
@@ -540,7 +645,10 @@ func TestLBPopularity(t *testing.T) {
 			{"recording_mbid":"b","total_listen_count":"7","total_user_count":null}
 		]`))
 	})
-	got := LBPopularity([]string{"a", "b"})
+	got, err := LBPopularity([]string{"a", "b"})
+	if err != nil {
+		t.Fatalf("LBPopularity: %v", err)
+	}
 	if sawCT != "application/json" {
 		t.Fatalf("content-type = %q", sawCT)
 	}
@@ -555,18 +663,18 @@ func TestLBPopularity(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got = %#v", got)
 	}
-	if got := LBPopularity(nil); len(got) != 0 {
-		t.Fatalf("empty = %#v", got)
+	if got, err := LBPopularity(nil); err != nil || len(got) != 0 {
+		t.Fatalf("empty = %#v, %v", got, err)
 	}
 
-	// A failed request yields an empty map rather than an error.
+	// A failed request reports the provider error instead of an empty success.
 	fail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
 	}))
 	defer fail.Close()
 	ListenBrainzPopularityURL = fail.URL
-	if got := LBPopularity([]string{"a"}); len(got) != 0 {
-		t.Fatalf("failure = %#v", got)
+	if got, err := LBPopularity([]string{"a"}); err == nil || len(got) != 0 {
+		t.Fatalf("failure = %#v, %v", got, err)
 	}
 }
 

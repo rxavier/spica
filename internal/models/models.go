@@ -200,51 +200,44 @@ func (m *Manager) Current(kind string) string {
 	return filepath.Join(m.ModelsDir, kind)
 }
 
-// Current is the live model path for one kind under the default manager.
-func Current(kind string) string { return DefaultManager().Current(kind) }
-
 func isRegularFile(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.Mode().IsRegular()
 }
 
 func parseManifest(data []byte, path string) (Manifest, error) {
-	var raw any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, modelErrorf("%s: %v", path, err)
-	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return nil, modelErrorf("%s: expected an object of model pins", path)
 	}
 	var rawObj map[string]json.RawMessage
 	if err := json.Unmarshal(data, &rawObj); err != nil {
 		return nil, modelErrorf("%s: %v", path, err)
 	}
-	out := make(Manifest, len(obj))
-	for kind := range obj {
+	if rawObj == nil {
+		return nil, modelErrorf("%s: expected an object of model pins", path)
+	}
+	out := make(Manifest, len(rawObj))
+	for kind, rawEntry := range rawObj {
 		var entry map[string]json.RawMessage
-		if err := json.Unmarshal(rawObj[kind], &entry); err != nil {
+		if err := json.Unmarshal(rawEntry, &entry); err != nil || entry == nil {
 			return nil, modelErrorf("%s: %s must be an object", path, kind)
-		}
-		if entry == nil {
-			return nil, modelErrorf("%s: %s must be an object", path, kind)
-		}
-		if revision, exists := entry["revision"]; exists && string(revision) != "null" {
-			var rev string
-			if err := json.Unmarshal(revision, &rev); err != nil {
-				return nil, modelErrorf("%s: %s.revision must be a string", path, kind)
-			}
 		}
 		pin := Pin{Extra: map[string]json.RawMessage{}}
 		for key, rawValue := range entry {
 			switch key {
 			case "repo":
-				_ = json.Unmarshal(rawValue, &pin.Repo)
+				if err := json.Unmarshal(rawValue, &pin.Repo); err != nil {
+					return nil, modelErrorf("%s: %s.repo must be a string: %v", path, kind, err)
+				}
 			case "revision":
-				_ = json.Unmarshal(rawValue, &pin.Revision)
+				if err := json.Unmarshal(rawValue, &pin.Revision); err != nil {
+					return nil, modelErrorf("%s: %s.revision must be a string: %v", path, kind, err)
+				}
 			case "sha256":
-				_ = json.Unmarshal(rawValue, &pin.SHA256)
+				if err := json.Unmarshal(rawValue, &pin.SHA256); err != nil {
+					return nil, modelErrorf("%s: %s.sha256 must be a string: %v", path, kind, err)
+				}
 			default:
 				pin.Extra[key] = rawValue
 			}
@@ -493,14 +486,6 @@ var (
 // same mtime and size as its previous contents, so only trust the metadata cache
 // once the file has been stable long enough to rule out a same-tick rewrite.
 const verifiedSettle = 2 * time.Second
-
-func weightsStamp(info os.FileInfo) string {
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		return fmt.Sprintf("%d:%d:%d:%d:%d",
-			info.ModTime().UnixNano(), info.Size(), st.Ino, st.Ctim.Sec, st.Ctim.Nsec)
-	}
-	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
-}
 
 func rememberVerified(path, sha string) {
 	info, err := os.Stat(path)
@@ -982,6 +967,15 @@ func (m *Manager) previous(kind string) (*historyEntry, error) {
 		}
 	}
 	return nil, nil
+}
+
+// SyncPinned fetches the pinned ranker and tagger revisions.
+func SyncPinned(log func(string)) error {
+	if _, err := FetchRanker(config.RankerDir, log); err != nil {
+		return err
+	}
+	_, err := FetchTagger(config.TaggerDir, log)
+	return err
 }
 
 // Rollback pins the previous revision of kind and syncs it.

@@ -1,8 +1,11 @@
 package analyzer
 
 import (
+	"compress/gzip"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
@@ -134,4 +137,50 @@ func itoa(n int) string {
 		n /= 10
 	}
 	return string(b)
+}
+
+func TestDumpRawWritesGzipAndCleansUpFailure(t *testing.T) {
+	oldExtract := config.ExtractDir
+	config.ExtractDir = t.TempDir()
+	defer func() { config.ExtractDir = oldExtract }()
+
+	md5Hex := "abcdef0123456789"
+	if err := dumpRaw(md5Hex, map[string]any{"ok": true}); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(config.ExtractDir, md5Hex[:2], md5Hex+".json.gz")
+	f, err := os.Open(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if err := json.NewDecoder(gz).Decode(&got); err != nil {
+		t.Fatal(err)
+	}
+	if got["ok"] != true {
+		t.Fatalf("gzip payload = %#v", got)
+	}
+	if err := gz.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// A marshal failure must surface and leave no temp file behind.
+	bad := "1234567890abcdef"
+	if err := dumpRaw(bad, map[string]any{"bad": make(chan int)}); err == nil {
+		t.Fatal("unexpected success for an unencodable document")
+	}
+	entries, err := os.ReadDir(filepath.Join(config.ExtractDir, bad[:2]))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.Contains(entry.Name(), ".tmp-") {
+			t.Fatalf("temp dump left behind: %s", entry.Name())
+		}
+	}
 }
