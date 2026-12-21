@@ -109,10 +109,16 @@ doneTasks:
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	remaining, _ := features.LoudnessTodo(conn, featureStore, -1, cues.LoudnessVersion)
+	remaining, todoErr := features.LoudnessTodo(conn, featureStore, -1, cues.LoudnessVersion)
+	if todoErr != nil {
+		return nil, todoErr
+	}
 	if len(remaining) == 0 {
-		if stations, err := config.LoadStations(""); err == nil {
-			pool.WritePools(conn, stations, log)
+		stations, stationErr := config.LoadStations("")
+		if stationErr != nil {
+			log("loudness: could not load stations: " + stationErr.Error())
+		} else if _, err := pool.WritePools(conn, stations, log); err != nil {
+			return nil, err
 		}
 	}
 	if done == 0 && failed > 0 && len(remaining) == 0 {

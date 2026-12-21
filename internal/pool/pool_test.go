@@ -80,7 +80,9 @@ func TestApplyCuesRebuildsStalePoolAnnotations(t *testing.T) {
 	if err := os.WriteFile(st.PoolFile(), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	ApplyCues([]*config.Station{st})
+	if err := ApplyCues([]*config.Station{st}, nil); err != nil {
+		t.Fatal(err)
+	}
 	data, err := os.ReadFile(st.PoolFile())
 	if err != nil {
 		t.Fatal(err)
@@ -107,18 +109,63 @@ func TestApplyCuesRebuildsStalePoolAnnotations(t *testing.T) {
 		t.Fatalf("unscanned line = %q", got[1])
 	}
 	before := string(data)
-	ApplyCues([]*config.Station{st})
+	if err := ApplyCues([]*config.Station{st}, nil); err != nil {
+		t.Fatal(err)
+	}
 	after, _ := os.ReadFile(st.PoolFile())
 	if string(after) != before {
 		t.Fatalf("second pass changed the pool:\n%s", after)
 	}
 	// A policy change made outside the admin save path takes effect on restart.
 	st.CuePreset = cues.PresetOff
-	ApplyCues([]*config.Station{st})
+	if err := ApplyCues([]*config.Station{st}, nil); err != nil {
+		t.Fatal(err)
+	}
 	after, _ = os.ReadFile(st.PoolFile())
 	got = strings.Split(strings.TrimSpace(string(after)), "\n")
 	if cues.HasCues(got[0]) || !strings.Contains(got[0], `liq_disable_autocue="1"`) ||
 		!strings.Contains(got[0], `liq_amplify="-2.0 dB"`) {
 		t.Fatalf("off-policy line = %q", got[0])
+	}
+}
+
+func TestPoolWriteErrorsAreReturned(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	defer func() { config.StateDir = oldState }()
+
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.PoolFile(), []byte(
+		"http://n/rest/stream?id=one\nhttp://n/rest/stream?id=two\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory at the atomic temp path makes the write fail.
+	if err := os.MkdirAll(filepath.Join(st.PoolFile()+".tmp", "block"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, err := rotateAfter(st, "one"); err == nil || rotated {
+		t.Fatalf("rotateAfter = %v, %v; want false, error", rotated, err)
+	}
+	if rotated, err := rotateTo(st, "two"); err == nil || rotated {
+		t.Fatalf("rotateTo = %v, %v; want false, error", rotated, err)
+	}
+	var logs []string
+	logf := func(s string) { logs = append(logs, s) }
+	if err := SkipPast([]*config.Station{st}, "one", logf); err == nil {
+		t.Fatal("SkipPast swallowed the write error")
+	}
+	if RewindTo(st, "two", logf) {
+		t.Fatal("RewindTo reported success after a failed write")
+	}
+	if err := ApplyCues([]*config.Station{st}, logf); err == nil {
+		t.Fatal("ApplyCues swallowed the write error")
+	}
+	for _, line := range logs {
+		if strings.Contains(line, "skipped past") || strings.Contains(line, "back at the head") {
+			t.Fatalf("logged success after failed write: %q", line)
+		}
 	}
 }

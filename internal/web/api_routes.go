@@ -187,8 +187,15 @@ func handleRebuild(w http.ResponseWriter, r *http.Request) {
 	counts := map[string]int{}
 	if safe {
 		pruned, _ = features.PruneLibrary(conn, logf)
-		if stations, err := state.Stations(); err == nil {
-			counts = pool.WritePools(conn, stations, logf)
+		stations, err := state.Stations()
+		if err != nil {
+			fastAPIError(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		counts, err = pool.WritePools(conn, stations, logf)
+		if err != nil {
+			fastAPIError(w, http.StatusInternalServerError, err.Error())
+			return
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
