@@ -162,8 +162,8 @@ resolver supplies the fallback for unscanned tracks), and an old script still ha
 script generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without
 the `liq_handoff` transition, so a listener joining a synthetic station hears the old
 parked track while it fades out. Regenerate the script (save/apply a station in the
-console, or `POST /liq`) and restart the mixer container after updating the picker
-image. The picker logs a warning at startup while `spica.liq` is missing autocue setup
+console, or `POST /admin/api/liq`) and restart the mixer container after updating the
+picker image. The picker logs a warning at startup while `spica.liq` is missing autocue setup
 or still has the old clock sink or crossfade.
 
 ## Model updates

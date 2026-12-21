@@ -523,17 +523,17 @@ func TestAdminGenresAndReload(t *testing.T) {
 	}
 
 	// App-level jobs API over JSON.
-	rec = e.do(http.MethodPost, "/jobs", `{"kind":"refresh"}`, "application/json")
+	rec = e.do(http.MethodPost, "/admin/api/jobs", `{"kind":"refresh"}`, "application/json", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"ok":true`) {
-		t.Fatalf("POST /jobs => %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("POST /admin/api/jobs => %d %s", rec.Code, rec.Body.String())
 	}
-	rec = e.do(http.MethodPost, "/jobs", `{"kind":"nope"}`, "application/json")
+	rec = e.do(http.MethodPost, "/admin/api/jobs", `{"kind":"nope"}`, "application/json", cookie)
 	if rec.Code != 400 {
-		t.Fatalf("bad POST /jobs => %d", rec.Code)
+		t.Fatalf("bad POST /admin/api/jobs => %d", rec.Code)
 	}
-	rec = e.do(http.MethodGet, "/jobs?limit=5", "", "")
+	rec = e.do(http.MethodGet, "/admin/api/jobs?limit=5", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "refresh") {
-		t.Fatalf("GET /jobs => %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("GET /admin/api/jobs => %d %s", rec.Code, rec.Body.String())
 	}
 
 	// Admin rebuild against a fake Navidrome.
@@ -542,6 +542,10 @@ func TestAdminGenresAndReload(t *testing.T) {
 	rec = e.do(http.MethodPost, "/admin/rebuild", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Index: 0 tracks") {
 		t.Fatalf("admin rebuild => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/admin/api/rebuild", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"tracks":0`) {
+		t.Fatalf("admin api rebuild => %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1353,10 +1357,11 @@ func TestStatusAndCompatAPI(t *testing.T) {
 		"request.metadata 28": `status="ready"` + "\n" + `initial_uri="http://n/rest/stream?id=t3"`,
 	})
 	config.LiqTelnet = addr
+	cookie := e.login(t)
 
-	rec := e.do(http.MethodGet, "/status", "", "")
+	rec := e.do(http.MethodGet, "/admin/api/status", "", "", cookie)
 	if rec.Code != 200 {
-		t.Fatalf("/status => %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("/admin/api/status => %d %s", rec.Code, rec.Body.String())
 	}
 	var status map[string]any
 	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
@@ -1453,7 +1458,7 @@ func TestStatusAndCompatAPI(t *testing.T) {
 	if health["ok"] != true || health["stations"].([]any)[0] != "example" {
 		t.Fatalf("health=%v", health)
 	}
-	rec = e.do(http.MethodGet, "/coverage", "", "")
+	rec = e.do(http.MethodGet, "/admin/api/coverage", "", "", cookie)
 	var cov map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &cov)
 	for _, key := range []string{"genres", "years", "popularity"} {
@@ -1461,15 +1466,15 @@ func TestStatusAndCompatAPI(t *testing.T) {
 			t.Fatalf("coverage missing %s: %v", key, cov)
 		}
 	}
-	rec = e.do(http.MethodGet, "/aliases", "", "")
+	rec = e.do(http.MethodGet, "/admin/api/aliases", "", "", cookie)
 	var aliases map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &aliases)
 	if _, ok := aliases["operator"]; !ok {
 		t.Fatalf("aliases=%v", aliases)
 	}
-	rec = e.do(http.MethodGet, "/genres", "", "")
+	rec = e.do(http.MethodGet, "/admin/api/genres", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "untagged_tracks") {
-		t.Fatalf("/genres => %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("/admin/api/genres => %d %s", rec.Code, rec.Body.String())
 	}
 	rec = e.do(http.MethodGet, "/s/example/state", "", "")
 	if rec.Code != 200 {
@@ -1481,9 +1486,79 @@ func TestStatusAndCompatAPI(t *testing.T) {
 	}
 
 	// Forced pick.
-	rec = e.do(http.MethodPost, "/pick/example", "", "")
+	rec = e.do(http.MethodPost, "/admin/api/pick/example", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"station":"example"`) {
 		t.Fatalf("pick => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminSubtreeRequiresSessionAndRootProcessRoutesAreGone(t *testing.T) {
+	e := setupWeb(t, twoStations)
+
+	for _, target := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodGet, "/admin/api/status", ""},
+		{http.MethodPost, "/admin/api/pick/example", ""},
+		{http.MethodPost, "/admin/api/rebuild", ""},
+		{http.MethodPost, "/admin/api/liq", ""},
+		{http.MethodPost, "/admin/api/enrich", ""},
+		{http.MethodGet, "/admin/api/jobs", ""},
+		{http.MethodPost, "/admin/api/jobs", `{"kind":"refresh"}`},
+		{http.MethodGet, "/admin/api/coverage", ""},
+		{http.MethodGet, "/admin/api/genres", ""},
+		{http.MethodGet, "/admin/api/aliases", ""},
+	} {
+		rec := e.do(target.method, target.path, target.body, "application/json")
+		if rec.Code != http.StatusUnauthorized ||
+			!strings.Contains(rec.Body.String(), "admin login required") {
+			t.Fatalf("unauth %s %s => %d %s", target.method, target.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, target := range []string{
+		"/admin/jobs", "/admin/library", "/admin/queue", "/admin/stations",
+		"/admin/stations/example", "/admin/genres", "/admin/genres/tracks",
+	} {
+		rec := e.do(http.MethodGet, target, "", "")
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/admin/login" {
+			t.Fatalf("unauth GET %s => %d %q", target, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if rec := e.do(http.MethodPost, "/admin/rebuild", "", ""); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth POST /admin/rebuild => %d", rec.Code)
+	}
+
+	// Public routes stay open.
+	if rec := e.do(http.MethodGet, "/health", "", ""); rec.Code != 200 {
+		t.Fatalf("/health => %d", rec.Code)
+	}
+	if rec := e.do(http.MethodGet, "/api/nowplaying", "", ""); rec.Code != 200 {
+		t.Fatalf("/api/nowplaying => %d", rec.Code)
+	}
+
+	// The legacy root process API no longer exists.
+	for _, target := range []struct {
+		method string
+		path   string
+	}{
+		{http.MethodGet, "/status"},
+		{http.MethodPost, "/pick/example"},
+		{http.MethodPost, "/rebuild"},
+		{http.MethodPost, "/liq"},
+		{http.MethodPost, "/enrich"},
+		{http.MethodGet, "/genres"},
+		{http.MethodGet, "/aliases"},
+		{http.MethodGet, "/coverage"},
+		{http.MethodPost, "/jobs"},
+		{http.MethodGet, "/jobs"},
+	} {
+		rec := e.do(target.method, target.path, "", "")
+		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
+			t.Fatalf("legacy %s %s => %d %s", target.method, target.path, rec.Code, rec.Body.String())
+		}
 	}
 }
 
@@ -1687,15 +1762,15 @@ func TestStationAndAdminFormFragments(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "refresh") {
 		t.Fatalf("jobs fragment => %d", rec.Code)
 	}
-	// /liq refuses without the source password.
-	rec = e.do(http.MethodPost, "/liq", "", "")
+	// /admin/api/liq refuses without the source password.
+	rec = e.do(http.MethodPost, "/admin/api/liq", "", "", cookie)
 	if rec.Code != 500 || !strings.Contains(rec.Body.String(), "ICECAST_SOURCE_PASSWORD") {
-		t.Fatalf("/liq => %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("/admin/api/liq => %d %s", rec.Code, rec.Body.String())
 	}
-	// /enrich has no missing artists.
-	rec = e.do(http.MethodPost, "/enrich", "", "")
+	// /admin/api/enrich has no missing artists.
+	rec = e.do(http.MethodPost, "/admin/api/enrich", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"requested":0`) {
-		t.Fatalf("/enrich => %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("/admin/api/enrich => %d %s", rec.Code, rec.Body.String())
 	}
 }
 

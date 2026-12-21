@@ -32,7 +32,8 @@ today" column was measured against a live 0.20.0 instance with `curl` and `ffpro
   (AzuraCast players), or read ICY `StreamUrl` (OwnTone; needs Icecast-KH or 2.5).
   Spica already has per-track art; the gap is exposing it to those few consumers.
 - The long tail of self-hosted web players and dashboards expects AzuraCast's
-  `/api/nowplaying/{station}` JSON shape, not `/status`. That is a separate decision.
+  `/api/nowplaying/{station}` JSON shape, not the operator `/admin/api/status`. That is
+  a separate decision.
 
 ## The five metadata channels
 
@@ -104,8 +105,8 @@ Two smaller wire-level issues:
 The M3U (`/stations.m3u`) also has two client-facing bugs:
 
 - It builds absolute URLs from `request.base_url`, so behind Caddy it emits `http://`
-  links on an HTTPS site. `/status` already solves this with `SPICA_PUBLIC_URL`; the
-  playlist should too.
+  links on an HTTPS site. `/admin/api/status` already solves this with `SPICA_PUBLIC_URL`;
+  the playlist should too.
 - It omits `radio="true"`, which is how Kodi's PVR IPTV Simple Client marks a channel
   as radio. It already has `tvg-id`, `tvg-name`, `tvg-logo` and `group-title`, so this
   is one attribute.
@@ -262,7 +263,8 @@ and the status JSON shows the same string, plus `genre: "various"` and
    `/s/<id>`, and set `public=false` unless a directory is deliberately enabled.
 6. **Serve a per-station logo.** `/logo/{id}.png` is a stable URL but returns the Spica
    mark for everyone. Accept an upload, keep the mark as the fallback, and use the same
-   URL in the M3U, the page head (per-station favicon + `og:image`) and `/status`.
+   URL in the M3U, the page head (per-station favicon + `og:image`) and
+   `/admin/api/status`.
 7. **Publish `streaminfo.json`.** `GET /s/{id}/streaminfo.json` with
    `icy-name`, `icy-description`, `icy-genre`, `icy-logo`, `icy-language-codes`,
    `icy-country-code` and `icy-index-metadata` is the documented radio-browser
@@ -275,9 +277,10 @@ and the status JSON shows the same string, plus `genre: "various"` and
 
 ### P2 — rich clients (medium, needs a decision)
 
-9. **Add a now-playing JSON contract.** `/status` already has artist, title, album,
-   art, logo, streams, listeners and presence. Add `elapsed`, `duration`, `started_at`,
-   `history` and `next`; they are all computable from the ledger and the index. Then
+9. **Add a now-playing JSON contract.** `/admin/api/status` already has artist, title,
+   album, art, logo, streams, listeners and presence. Add `elapsed`, `duration`,
+   `started_at`, `history` and `next`; they are all computable from the ledger and the
+   index. Then
    decide whether to also expose an **Azuracast-compatible**
    `/api/nowplaying/{station}` subset. That one shape unlocks a lot of existing web
    players and dashboards (Gladys, StationSite-style probes, AzuraCast-derived
@@ -339,9 +342,9 @@ and the status JSON shows the same string, plus `genre: "various"` and
   `/s/{station}/streaminfo.json` carries the radio-browser fields with indexing off by
   default (`SPICA_INDEXABLE=1` opts in); the station page has a per-station favicon and
   Open Graph tags, with the current cover as `og:image`.
-- `/status` adds identity, `next`, `elapsed`, `duration`, `started_at`, `history` and
-  per-stream URLs. `/api/nowplaying` and `/api/nowplaying/{station}` expose the
-  read-only AzuraCast-shaped subset for players and dashboards.
+- `/admin/api/status` adds identity, `next`, `elapsed`, `duration`, `started_at`,
+  `history` and per-stream URLs. `/api/nowplaying` and `/api/nowplaying/{station}` expose
+  the read-only AzuraCast-shaped subset for players and dashboards.
 
 Deliberately not done: the `/status-json.xsl` shim (no client here needs it), per-station
 `<http-headers>` in `icecast.xml` (it would couple a station edit to an Icecast restart;
