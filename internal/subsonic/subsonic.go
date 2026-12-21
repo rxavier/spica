@@ -35,6 +35,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 )
 
 const (
@@ -336,30 +337,6 @@ func asSlice(v any) []any {
 	return nil
 }
 
-func asString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(x)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case json.Number:
-		return x.String()
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	default:
-		return fmt.Sprint(x)
-	}
-}
-
 func truthy(v any) bool {
 	switch x := v.(type) {
 	case nil:
@@ -432,10 +409,10 @@ func Call(ctx context.Context, method string, params map[string]string) (map[str
 		return nil, fmt.Errorf("%s: %w", method, err)
 	}
 	payload := asObject(body["subsonic-response"])
-	if asString(payload["status"]) != "ok" {
+	if jsonval.PyString(payload["status"]) != "ok" {
 		errObj := asObject(payload["error"])
 		return nil, fmt.Errorf("%s: %s %s", method,
-			asString(errObj["code"]), asString(errObj["message"]))
+			jsonval.PyString(errObj["code"]), jsonval.PyString(errObj["message"]))
 	}
 	return payload, nil
 }
@@ -524,11 +501,11 @@ func SongGenres(song map[string]any) []string {
 			name = item
 		}
 		if truthy(name) {
-			out = append(out, asString(name))
+			out = append(out, jsonval.PyString(name))
 		}
 	}
 	if len(out) == 0 && truthy(song["genre"]) {
-		out = append(out, asString(song["genre"]))
+		out = append(out, jsonval.PyString(song["genre"]))
 	}
 	return out
 }

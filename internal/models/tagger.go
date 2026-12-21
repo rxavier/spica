@@ -7,26 +7,25 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/rxavier/spica/internal/tags"
 )
 
 // The nine audio attributes in the tag table's fixed order.
 const (
-	TargetValence = iota
-	TargetEnergy
-	TargetDanceability
-	TargetInstrumentalness
-	TargetAcousticness
-	TargetSpeechiness
-	TargetLiveness
-	TargetTempo
-	TargetLoudness
+	TargetValence          = tags.TargetValence
+	TargetEnergy           = tags.TargetEnergy
+	TargetDanceability     = tags.TargetDanceability
+	TargetInstrumentalness = tags.TargetInstrumentalness
+	TargetAcousticness     = tags.TargetAcousticness
+	TargetSpeechiness      = tags.TargetSpeechiness
+	TargetLiveness         = tags.TargetLiveness
+	TargetTempo            = tags.TargetTempo
+	TargetLoudness         = tags.TargetLoudness
 )
 
 // Targets is the ordered list of tagger outputs.
-var Targets = []string{
-	"valence", "energy", "danceability", "instrumentalness",
-	"acousticness", "speechiness", "liveness", "tempo", "loudness",
-}
+var Targets = append([]string(nil), tags.Targets...)
 
 // UnitTargets are the attributes clipped to [0, 1].
 var UnitTargets = map[string]bool{
@@ -36,12 +35,13 @@ var UnitTargets = map[string]bool{
 }
 
 // Target maps each output name to its column index.
-var Target = map[string]int{
-	"valence": TargetValence, "energy": TargetEnergy,
-	"danceability": TargetDanceability, "instrumentalness": TargetInstrumentalness,
-	"acousticness": TargetAcousticness, "speechiness": TargetSpeechiness,
-	"liveness": TargetLiveness, "tempo": TargetTempo, "loudness": TargetLoudness,
-}
+var Target = func() map[string]int {
+	out := make(map[string]int, len(tags.Target))
+	for name, index := range tags.Target {
+		out[name] = index
+	}
+	return out
+}()
 
 // TaggerConfig is the published config.json of a tagger artifact.
 type TaggerConfig struct {

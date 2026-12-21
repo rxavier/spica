@@ -17,22 +17,22 @@ func MissingYears(conn *sql.DB) (int, error) {
 	return years.CountUnits(conn)
 }
 
-func yearForUnit(u years.Unit) (string, int, error) {
+func yearForUnit(ctx context.Context, u years.Unit) (string, int, error) {
 	switch u.Kind {
 	case "release":
 		if u.MBID != "" {
-			return enrich.MBReleaseYear(u.MBID)
+			return enrich.MBReleaseYearContext(ctx, u.MBID)
 		}
-		return enrich.MBSearchReleaseYear(u.Artist, u.Album)
+		return enrich.MBSearchReleaseYearContext(ctx, u.Artist, u.Album)
 	case "recording":
 		if u.MBID != "" {
-			year, err := enrich.MBRecordingYear(u.MBID)
+			year, err := enrich.MBRecordingYearContext(ctx, u.MBID)
 			if err != nil {
 				return "", 0, err
 			}
 			return u.MBID, year, nil
 		}
-		return enrich.MBSearchRecordingYear(u.Artist, u.Title)
+		return enrich.MBSearchRecordingYearContext(ctx, u.Artist, u.Title)
 	}
 	return "", 0, nil
 }
@@ -78,7 +78,7 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 		if unit.Kind != "track" {
 			requests++
 		}
-		mbid, year, err := yearForUnit(unit)
+		mbid, year, err := yearForUnit(ctx, unit)
 		if cerr := ctx.Err(); cerr != nil {
 			return nil, cerr
 		}

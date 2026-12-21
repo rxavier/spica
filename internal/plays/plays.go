@@ -5,12 +5,12 @@
 package plays
 
 import (
-	"fmt"
 	"log"
 	"strings"
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/queue"
@@ -168,7 +168,7 @@ func Observe(st *config.Station, rawTitle string) {
 		last := queue.Recent(st, 1)
 		if len(last) > 0 {
 			entry := last[len(last)-1]
-			lastKey = keyFor(anyString(entry["artist"]), anyString(entry["title"]))
+			lastKey = keyFor(jsonval.String(entry["artist"]), jsonval.String(entry["title"]))
 		} else {
 			lastKey = ""
 		}
@@ -181,14 +181,4 @@ func Observe(st *config.Station, rawTitle string) {
 	observed[st.ID] = key
 	observedMu.Unlock()
 	recordResolved(st, raw)
-}
-
-func anyString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
 }

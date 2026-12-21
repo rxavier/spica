@@ -28,15 +28,30 @@ type libTagSpec struct {
 	Step                      float64
 }
 
-var libTagSpecs = []libTagSpec{
-	{"valence", "Valence", "", "float2", 0.01},
-	{"energy", "Energy", "", "float2", 0.01},
-	{"danceability", "Dance", "", "float2", 0.01},
-	{"instrumentalness", "Instr.", "", "float2", 0.01},
-	{"acousticness", "Acoustic", "", "float2", 0.01},
-	{"speechiness", "Speech", "", "float2", 0.01},
-	{"loudness", "Loudness", "dB", "float1", 0.1},
+// libTagMeta holds the presentation fields for the reliable tag targets; the
+// target names and their order come from tags.ReliableTargets.
+var libTagMeta = map[string]libTagSpec{
+	"valence":          {Label: "Valence", Format: "float2", Step: 0.01},
+	"energy":           {Label: "Energy", Format: "float2", Step: 0.01},
+	"danceability":     {Label: "Dance", Format: "float2", Step: 0.01},
+	"instrumentalness": {Label: "Instr.", Format: "float2", Step: 0.01},
+	"acousticness":     {Label: "Acoustic", Format: "float2", Step: 0.01},
+	"speechiness":      {Label: "Speech", Format: "float2", Step: 0.01},
+	"loudness":         {Label: "Loudness", Unit: "dB", Format: "float1", Step: 0.1},
 }
+
+var libTagSpecs = func() []libTagSpec {
+	out := make([]libTagSpec, 0, len(tagpkg.ReliableTargets))
+	for _, name := range tagpkg.ReliableTargets {
+		meta, ok := libTagMeta[name]
+		if !ok {
+			panic("web: missing library tag spec for " + name)
+		}
+		meta.Name = name
+		out = append(out, meta)
+	}
+	return out
+}()
 
 type lineupSets struct {
 	Include, Exclude               []string // track overrides

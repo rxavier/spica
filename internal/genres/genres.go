@@ -20,7 +20,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -28,6 +27,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -195,40 +195,6 @@ func pyTruthy(v any) bool {
 	}
 }
 
-func pyString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	case float64:
-		// Match Python's int-looking float formatting closely enough for JSON
-		// numbers (the alias file only needs string labels).
-		return formatNumber(x)
-	case json.Number:
-		return x.String()
-	default:
-		return ""
-	}
-}
-
-func formatNumber(f float64) string {
-	if f == float64(int64(f)) {
-		return strconv.FormatInt(int64(f), 10)
-	}
-	return jsonNumberString(f)
-}
-
-func jsonNumberString(f float64) string {
-	b, _ := json.Marshal(f)
-	return string(b)
-}
-
 func parseAliasFile(path string) map[string]string {
 	out := map[string]string{}
 	data, err := os.ReadFile(path)
@@ -268,7 +234,7 @@ func parseAliasFile(path string) map[string]string {
 		if !pyTruthy(srcVal) || !pyTruthy(dstVal) {
 			continue
 		}
-		out[Fold(pyString(srcVal))] = strings.TrimSpace(pyString(dstVal))
+		out[Fold(jsonval.PyString(srcVal))] = strings.TrimSpace(jsonval.PyString(dstVal))
 	}
 	return out
 }

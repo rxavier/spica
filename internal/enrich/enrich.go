@@ -29,6 +29,7 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
@@ -332,36 +333,12 @@ func pyTruthy(v any) bool {
 	}
 }
 
-func pyString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	case json.Number:
-		return x.String()
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case int:
-		return strconv.Itoa(x)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	default:
-		return fmt.Sprint(x)
-	}
-}
-
 // strOrEmpty mirrors str(v or ""): falsey values (None, "", 0, false) become "".
 func strOrEmpty(v any) string {
 	if !pyTruthy(v) {
 		return ""
 	}
-	return pyString(v)
+	return jsonval.PyString(v)
 }
 
 func intVal(v any) int {
@@ -455,10 +432,11 @@ func mbReleaseArtistContext(ctx context.Context, mbzAlbumID string) (string, str
 // 0 means MusicBrainz has no release date for it; a non-nil error means the
 // request failed, which must not be cached as a miss.
 func MBRecordingYear(mbzRecordingID string) (int, error) {
-	return mbRecordingYearContext(context.Background(), mbzRecordingID)
+	return MBRecordingYearContext(context.Background(), mbzRecordingID)
 }
 
-func mbRecordingYearContext(ctx context.Context, mbzRecordingID string) (int, error) {
+// MBRecordingYearContext is MBRecordingYear with caller cancellation.
+func MBRecordingYearContext(ctx context.Context, mbzRecordingID string) (int, error) {
 	if mbzRecordingID == "" {
 		return 0, nil
 	}
@@ -536,10 +514,11 @@ func phrase(text string) string {
 // first-release-date is the album's original year. ("", 0, nil) is a working
 // request with no date; a non-nil error is a failed request.
 func MBReleaseYear(releaseMBID string) (string, int, error) {
-	return mbReleaseYearContext(context.Background(), releaseMBID)
+	return MBReleaseYearContext(context.Background(), releaseMBID)
 }
 
-func mbReleaseYearContext(ctx context.Context, releaseMBID string) (string, int, error) {
+// MBReleaseYearContext is MBReleaseYear with caller cancellation.
+func MBReleaseYearContext(ctx context.Context, releaseMBID string) (string, int, error) {
 	if releaseMBID == "" {
 		return "", 0, nil
 	}
@@ -615,10 +594,11 @@ func MBReleaseGenresContext(ctx context.Context, releaseMBID string) ([]GenreVot
 // year. (\"\", 0, nil) means a working search with no confident hit; an error
 // means a failed request.
 func MBSearchReleaseYear(artist, album string) (string, int, error) {
-	return mbSearchReleaseYearContext(context.Background(), artist, album)
+	return MBSearchReleaseYearContext(context.Background(), artist, album)
 }
 
-func mbSearchReleaseYearContext(ctx context.Context, artist, album string) (string, int, error) {
+// MBSearchReleaseYearContext is MBSearchReleaseYear with caller cancellation.
+func MBSearchReleaseYearContext(ctx context.Context, artist, album string) (string, int, error) {
 	if artist == "" || album == "" {
 		return "", 0, nil
 	}
@@ -636,7 +616,7 @@ func mbSearchReleaseYearContext(ctx context.Context, artist, album string) (stri
 	for _, item := range asSlice(asMap(data)["releases"]) {
 		hit := asMap(item)
 		if intVal(hit["score"]) >= NameMatchScore {
-			return mbReleaseYearContext(ctx, strOrEmpty(hit["id"]))
+			return MBReleaseYearContext(ctx, strOrEmpty(hit["id"]))
 		}
 	}
 	return "", 0, nil
@@ -645,10 +625,11 @@ func mbSearchReleaseYearContext(ctx context.Context, artist, album string) (stri
 // MBSearchRecordingYear finds a recording by artist and title, then takes its
 // earliest release year.
 func MBSearchRecordingYear(artist, title string) (string, int, error) {
-	return mbSearchRecordingYearContext(context.Background(), artist, title)
+	return MBSearchRecordingYearContext(context.Background(), artist, title)
 }
 
-func mbSearchRecordingYearContext(ctx context.Context, artist, title string) (string, int, error) {
+// MBSearchRecordingYearContext is MBSearchRecordingYear with caller cancellation.
+func MBSearchRecordingYearContext(ctx context.Context, artist, title string) (string, int, error) {
 	if artist == "" || title == "" {
 		return "", 0, nil
 	}
@@ -667,7 +648,7 @@ func mbSearchRecordingYearContext(ctx context.Context, artist, title string) (st
 		hit := asMap(item)
 		if intVal(hit["score"]) >= NameMatchScore {
 			mbid := strOrEmpty(hit["id"])
-			year, err := mbRecordingYearContext(ctx, mbid)
+			year, err := MBRecordingYearContext(ctx, mbid)
 			if err != nil {
 				return "", 0, err
 			}
@@ -823,7 +804,7 @@ func ArtistOverrides() map[string]string {
 		if !pyTruthy(v) {
 			continue
 		}
-		out[genres.Fold(k)] = strings.TrimSpace(pyString(v))
+		out[genres.Fold(k)] = strings.TrimSpace(jsonval.PyString(v))
 	}
 	overridesMu.Lock()
 	overridesPath = path
@@ -845,7 +826,7 @@ func releaseTitles(ctx context.Context, mbid string) map[string]bool {
 		group := asMap(item)
 		title := group["title"]
 		if pyTruthy(title) {
-			out[genres.Fold(pyString(title))] = true
+			out[genres.Fold(jsonval.PyString(title))] = true
 		}
 	}
 	return out
@@ -949,7 +930,7 @@ func MBArtistGenresContext(ctx context.Context, artist string, albums []string, 
 	for _, item := range asSlice(asMap(data)["genres"]) {
 		g := asMap(item)
 		ranked = append(ranked, GenreVote{
-			Name:  pyString(g["name"]),
+			Name:  jsonval.PyString(g["name"]),
 			Votes: intVal(g["count"]),
 		})
 	}

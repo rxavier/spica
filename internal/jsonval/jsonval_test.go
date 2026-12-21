@@ -16,3 +16,27 @@ func TestTruthyAndString(t *testing.T) {
 		t.Fatal("unexpected String results")
 	}
 }
+
+func TestPyString(t *testing.T) {
+	cases := []struct {
+		v    any
+		want string
+	}{
+		{nil, ""},
+		{"x", "x"},
+		{true, "True"},
+		{false, "False"},
+		{json.Number("12.5"), "12.5"},
+		{float64(3), "3"},
+		{float64(1.5), "1.5"},
+		{float32(0.25), "0.25"},
+		{int(7), "7"},
+		{int64(-8), "-8"},
+		{[]byte("hi"), "hi"},
+	}
+	for _, tc := range cases {
+		if got := PyString(tc.v); got != tc.want {
+			t.Errorf("PyString(%#v) = %q, want %q", tc.v, got, tc.want)
+		}
+	}
+}
