@@ -39,7 +39,10 @@ func handleAdminJobsGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminJobsCreate(w http.ResponseWriter, r *http.Request) {
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	conn, err := state.Conn()
 	if err != nil {
 		renderJobs(w, r, err.Error())

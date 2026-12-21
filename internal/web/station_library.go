@@ -1290,7 +1290,10 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such station", http.StatusNotFound)
 		return
 	}
-	parseAnyForm(r)
+	if err := parseAnyForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	params := requestParams(r)
 	sets := lineupFromRequest(r, item)
 	conn, err := state.Conn()
@@ -1331,7 +1334,10 @@ func handleAdminStationLibraryOptions(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such station", http.StatusNotFound)
 		return
 	}
-	parseAnyForm(r)
+	if err := parseAnyForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	params := requestParams(r)
 	selected := selectedList(params, "track")
 	sets := lineupFromRequest(r, item)
@@ -1371,7 +1377,10 @@ func handleAdminStationLibraryGet(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such station", http.StatusNotFound)
 		return
 	}
-	parseAnyForm(r)
+	if err := parseAnyForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	params := requestParams(r)
 	sets := lineupFromItem(item)
 	conn, err := state.Conn()
