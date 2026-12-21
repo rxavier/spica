@@ -489,7 +489,16 @@ var (
 	verifiedSHA256 = map[string]verifiedWeights{}
 )
 
+// A file modified within the filesystem's timestamp granularity can have the
+// same mtime and size as its previous contents, so only trust the metadata cache
+// once the file has been stable long enough to rule out a same-tick rewrite.
+const verifiedSettle = 2 * time.Second
+
 func weightsStamp(info os.FileInfo) string {
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		return fmt.Sprintf("%d:%d:%d:%d:%d",
+			info.ModTime().UnixNano(), info.Size(), st.Ino, st.Ctim.Sec, st.Ctim.Nsec)
+	}
 	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
 }
 
@@ -515,12 +524,14 @@ func fileMatchesSHA(path, expected string) (bool, error) {
 		return false, err
 	}
 	stamp := weightsStamp(info)
-	verifiedMu.Lock()
-	if cached, ok := verifiedSHA256[path]; ok && cached.sha == expected && cached.stamp == stamp {
+	if time.Since(info.ModTime()) >= verifiedSettle {
+		verifiedMu.Lock()
+		if cached, ok := verifiedSHA256[path]; ok && cached.sha == expected && cached.stamp == stamp {
+			verifiedMu.Unlock()
+			return true, nil
+		}
 		verifiedMu.Unlock()
-		return true, nil
 	}
-	verifiedMu.Unlock()
 	got, err := sha256File(path)
 	if err != nil {
 		return false, err

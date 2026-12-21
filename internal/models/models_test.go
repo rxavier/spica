@@ -176,6 +176,12 @@ func TestSyncCachesVerifiedWeightsUntilChanged(t *testing.T) {
 	if _, err := m.Sync(KindRanker, live, opts); err != nil {
 		t.Fatalf("first Sync: %v", err)
 	}
+	targetWeights := filepath.Join(m.revisionsRoot(), KindRanker, "v1", WeightsFile)
+	// Age the file past the settle window so metadata caching is eligible.
+	old := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(targetWeights, old, old); err != nil {
+		t.Fatal(err)
+	}
 	calls := 0
 	oldHash := sha256File
 	sha256File = func(path string) (string, error) {
@@ -183,6 +189,14 @@ func TestSyncCachesVerifiedWeightsUntilChanged(t *testing.T) {
 		return oldHash(path)
 	}
 	defer func() { sha256File = oldHash }()
+	// Repopulate the cache after the timestamp change (this pass rehashes).
+	if _, err := m.Sync(KindRanker, live, opts); err != nil {
+		t.Fatalf("settle Sync: %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("settle Sync hashed %d time(s), want 1", calls)
+	}
+	calls = 0
 	server.clearCalls()
 	if _, err := m.Sync(KindRanker, live, opts); err != nil {
 		t.Fatalf("second Sync: %v", err)
@@ -193,7 +207,6 @@ func TestSyncCachesVerifiedWeightsUntilChanged(t *testing.T) {
 	if server.callCount() != 0 {
 		t.Fatalf("second Sync downloaded %d file(s), want 0", server.callCount())
 	}
-	targetWeights := filepath.Join(m.revisionsRoot(), KindRanker, "v1", WeightsFile)
 	if err := os.WriteFile(targetWeights, []byte("weights-v2"), 0o644); err != nil {
 		t.Fatal(err)
 	}
