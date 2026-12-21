@@ -85,7 +85,7 @@ func TestHTTPJSONRetriesTransientStatuses(t *testing.T) {
 	defer srv.Close()
 	var sleeps []time.Duration
 	Sleep = func(d time.Duration) { sleeps = append(sleeps, d) }
-	out, err := HTTPJSON(srv.URL, RequestOptions{Attempts: 3})
+	out, err := HTTPJSONContext(context.Background(), srv.URL, RequestOptions{Attempts: 3})
 	if err != nil {
 		t.Fatalf("HTTPJSON: %v", err)
 	}
@@ -108,7 +108,7 @@ func TestHTTPJSONDoesNotRetryClientErrors(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	_, err := HTTPJSON(srv.URL, RequestOptions{Attempts: 3})
+	_, err := HTTPJSONContext(context.Background(), srv.URL, RequestOptions{Attempts: 3})
 	var httpErr *HTTPError
 	if !errors.As(err, &httpErr) {
 		t.Fatalf("err = %v, want HTTPError", err)
@@ -144,7 +144,7 @@ func TestHTTPJSONRetriesNetworkAndDecodeErrors(t *testing.T) {
 	})}
 	var sleeps int
 	Sleep = func(time.Duration) { sleeps++ }
-	out, err := HTTPJSON("https://provider/x", RequestOptions{Attempts: 3})
+	out, err := HTTPJSONContext(context.Background(), "https://provider/x", RequestOptions{Attempts: 3})
 	if err != nil {
 		t.Fatalf("HTTPJSON: %v", err)
 	}
@@ -298,9 +298,6 @@ func TestMBReleaseArtistEError(t *testing.T) {
 	if err == nil || id != "" || name != "" {
 		t.Fatalf("MBReleaseArtistE = %q, %q, %v; want error", id, name, err)
 	}
-	if id, name := MBReleaseArtist("rel-bad"); id != "" || name != "" {
-		t.Fatalf("MBReleaseArtist = %q, %q; want empty", id, name)
-	}
 }
 
 func TestMBReleaseArtist(t *testing.T) {
@@ -311,15 +308,15 @@ func TestMBReleaseArtist(t *testing.T) {
 		sawQuery = r.URL.Query().Get("inc")
 		_, _ = w.Write([]byte(`{"artist-credit":[{"artist":{"id":"artist-1","name":"Band"}}]}`))
 	})
-	id, name := MBReleaseArtist("rel-1")
-	if id != "artist-1" || name != "Band" {
-		t.Fatalf("= %q, %q", id, name)
+	id, name, err := MBReleaseArtistE("rel-1")
+	if err != nil || id != "artist-1" || name != "Band" {
+		t.Fatalf("= %q, %q, %v", id, name, err)
 	}
 	if sawUA != config.MBUserAgent || sawPath != "/release/rel-1" || sawQuery != "artist-credits" {
 		t.Fatalf("request ua=%q path=%q inc=%q", sawUA, sawPath, sawQuery)
 	}
-	if id, name := MBReleaseArtist(""); id != "" || name != "" {
-		t.Fatalf("empty = %q %q", id, name)
+	if id, name, err := MBReleaseArtistE(""); err != nil || id != "" || name != "" {
+		t.Fatalf("empty = %q %q %v", id, name, err)
 	}
 }
 
@@ -341,22 +338,22 @@ func TestMBRecordingYear(t *testing.T) {
 			w.WriteHeader(http.StatusServiceUnavailable)
 		}
 	})
-	year, err := MBRecordingYear("rec-1")
+	year, err := MBRecordingYearContext(context.Background(), "rec-1")
 	if err != nil || year != 1991 {
 		t.Fatalf("official = %d %v", year, err)
 	}
-	year, err = MBRecordingYear("rec-2")
+	year, err = MBRecordingYearContext(context.Background(), "rec-2")
 	if err != nil || year != 1985 {
 		t.Fatalf("bootleg fallback = %d %v", year, err)
 	}
-	year, err = MBRecordingYear("rec-none")
+	year, err = MBRecordingYearContext(context.Background(), "rec-none")
 	if err != nil || year != 0 {
 		t.Fatalf("none = %d %v", year, err)
 	}
-	if year, err = MBRecordingYear("rec-fail"); err == nil || year != 0 {
+	if year, err = MBRecordingYearContext(context.Background(), "rec-fail"); err == nil || year != 0 {
 		t.Fatalf("failure = %d %v", year, err)
 	}
-	if year, err = MBRecordingYear(""); err != nil || year != 0 {
+	if year, err = MBRecordingYearContext(context.Background(), ""); err != nil || year != 0 {
 		t.Fatalf("empty = %d %v", year, err)
 	}
 }
@@ -374,22 +371,22 @@ func TestMBReleaseYearAndDateHelpers(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	})
-	rg, year, err := MBReleaseYear("rel-1")
+	rg, year, err := MBReleaseYearContext(context.Background(), "rel-1")
 	if err != nil || rg != "rg-1" || year != 1997 {
 		t.Fatalf("group date = %q %d %v", rg, year, err)
 	}
-	rg, year, err = MBReleaseYear("rel-2")
+	rg, year, err = MBReleaseYearContext(context.Background(), "rel-2")
 	if err != nil || rg != "rg-1" || year != 2004 {
 		t.Fatalf("edition fallback = %q %d %v", rg, year, err)
 	}
-	rg, year, err = MBReleaseYear("rel-3")
+	rg, year, err = MBReleaseYearContext(context.Background(), "rel-3")
 	if err != nil || rg != "" || year != 0 {
 		t.Fatalf("no date = %q %d %v", rg, year, err)
 	}
-	if _, _, err = MBReleaseYear("rel-fail"); err == nil {
+	if _, _, err = MBReleaseYearContext(context.Background(), "rel-fail"); err == nil {
 		t.Fatal("failure should return an error")
 	}
-	if rg, year, err = MBReleaseYear(""); err != nil || rg != "" || year != 0 {
+	if rg, year, err = MBReleaseYearContext(context.Background(), ""); err != nil || rg != "" || year != 0 {
 		t.Fatalf("empty = %q %d %v", rg, year, err)
 	}
 	if dateYear("1999") != 1999 || dateYear("19") != -1 || dateYear("abcd") != -1 {
@@ -432,23 +429,23 @@ func TestMBSearchReleaseAndRecordingYears(t *testing.T) {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	})
-	rg, year, err := MBSearchReleaseYear("Band", "Record")
+	rg, year, err := MBSearchReleaseYearContext(context.Background(), "Band", "Record")
 	if err != nil || rg != "rg-9" || year != 1999 {
 		t.Fatalf("release search = %q %d %v", rg, year, err)
 	}
 	if len(releaseQueries) == 0 || releaseQueries[0] != `release:"Record" AND artist:"Band"` {
 		t.Fatalf("queries = %#v", releaseQueries)
 	}
-	if rg, year, err = MBSearchReleaseYear("Band", "Weak"); err != nil || rg != "" || year != 0 {
+	if rg, year, err = MBSearchReleaseYearContext(context.Background(), "Band", "Weak"); err != nil || rg != "" || year != 0 {
 		t.Fatalf("weak = %q %d %v", rg, year, err)
 	}
-	if _, _, err = MBSearchReleaseYear("Band", "Fail"); err == nil {
+	if _, _, err = MBSearchReleaseYearContext(context.Background(), "Band", "Fail"); err == nil {
 		t.Fatal("failed search should error")
 	}
-	if rg, year, err = MBSearchReleaseYear("", "Record"); err != nil || rg != "" || year != 0 {
+	if rg, year, err = MBSearchReleaseYearContext(context.Background(), "", "Record"); err != nil || rg != "" || year != 0 {
 		t.Fatalf("missing artist = %q %d %v", rg, year, err)
 	}
-	mbid, year, err := MBSearchRecordingYear("Band", "Song")
+	mbid, year, err := MBSearchRecordingYearContext(context.Background(), "Band", "Song")
 	if err != nil || mbid != "rec-1" || year != 1991 {
 		t.Fatalf("recording search = %q %d %v", mbid, year, err)
 	}
@@ -467,7 +464,7 @@ func TestMBReleaseGenres(t *testing.T) {
 			w.WriteHeader(http.StatusInternalServerError)
 		}
 	})
-	got, err := MBReleaseGenres("rel-g")
+	got, err := MBReleaseGenresContext(context.Background(), "rel-g")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -475,14 +472,14 @@ func TestMBReleaseGenres(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("genres = %#v", got)
 	}
-	got, err = MBReleaseGenres("rel-t")
+	got, err = MBReleaseGenresContext(context.Background(), "rel-t")
 	if err != nil || len(got) != 1 || got[0].Name != "Jazz" || got[0].Votes != 2 {
 		t.Fatalf("tags fallback = %#v %v", got, err)
 	}
-	if got, err = MBReleaseGenres("rel-fail"); err == nil || got != nil {
+	if got, err = MBReleaseGenresContext(context.Background(), "rel-fail"); err == nil || got != nil {
 		t.Fatalf("failure = %#v %v", got, err)
 	}
-	if got, err = MBReleaseGenres(""); err != nil || len(got) != 0 {
+	if got, err = MBReleaseGenresContext(context.Background(), ""); err != nil || len(got) != 0 {
 		t.Fatalf("empty = %#v %v", got, err)
 	}
 }
@@ -501,7 +498,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 			}
 			return nil, errors.New("name search on a known id: " + url)
 		}
-		info, err := MBArtistGenres("Some Name", nil, "abc")
+		info, err := MBArtistGenresContext(context.Background(), "Some Name", nil, "abc")
 		if err != nil || info == nil {
 			t.Fatalf("info=%#v err=%v", info, err)
 		}
@@ -515,7 +512,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 	t.Run("no hits is an empty answer", func(t *testing.T) {
 		isolate(t)
 		MBGet = func(url string) (any, error) { return map[string]any{"artists": []any{}}, nil }
-		info, err := MBArtistGenres("Nobody At All", nil, "")
+		info, err := MBArtistGenresContext(context.Background(), "Nobody At All", nil, "")
 		if err != nil || info == nil {
 			t.Fatalf("info=%#v err=%v", info, err)
 		}
@@ -526,7 +523,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 	t.Run("failure is nil", func(t *testing.T) {
 		isolate(t)
 		MBGet = func(url string) (any, error) { return nil, errors.New("down") }
-		info, err := MBArtistGenres("Some Name", nil, "")
+		info, err := MBArtistGenresContext(context.Background(), "Some Name", nil, "")
 		if info != nil || err == nil {
 			t.Fatalf("info=%#v err=%v", info, err)
 		}
@@ -555,7 +552,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 			}
 			return nil, errors.New("unexpected " + url)
 		}
-		info, err := MBArtistGenres("Band", []string{"Other"}, "")
+		info, err := MBArtistGenresContext(context.Background(), "Band", []string{"Other"}, "")
 		if err != nil || info == nil {
 			t.Fatalf("info=%#v err=%v", info, err)
 		}
@@ -573,7 +570,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 				map[string]any{"id": "a2", "name": "Band", "score": json.Number("90")},
 			}}, nil
 		}
-		info, err = MBArtistGenres("Band", nil, "")
+		info, err = MBArtistGenresContext(context.Background(), "Band", nil, "")
 		if err != nil || info == nil || info.MBID != "" || info.Name != "Band" || len(info.Genres) != 0 {
 			t.Fatalf("ambiguous = %#v %v", info, err)
 		}
@@ -589,7 +586,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 			}
 			return nil, errors.New("unexpected " + rawURL)
 		}
-		if _, err := MBArtistGenres(`A\B"C`, nil, ""); err != nil {
+		if _, err := MBArtistGenresContext(context.Background(), `A\B"C`, nil, ""); err != nil {
 			t.Fatalf("MBArtistGenres: %v", err)
 		}
 		if captured == "" {
@@ -623,7 +620,7 @@ func TestMBArtistGenresPaths(t *testing.T) {
 			}
 			return nil, errors.New("unexpected " + url)
 		}
-		info, err := MBArtistGenres("Frost*", nil, "ignored-id")
+		info, err := MBArtistGenresContext(context.Background(), "Frost*", nil, "ignored-id")
 		if err != nil || info == nil || info.MBID != "frost-id" {
 			t.Fatalf("pinned = %#v %v", info, err)
 		}
@@ -658,15 +655,15 @@ func TestNavidromeArtistMBID(t *testing.T) {
 		}
 		return map[string]any{"musicBrainzId": "mbid-1"}, nil
 	}
-	if got := NavidromeArtistMBID("a1"); got != "mbid-1" || called != "a1" {
-		t.Fatalf("got %q called %q", got, called)
+	if got, err := NavidromeArtistMBIDContext(context.Background(), "a1"); err != nil || got != "mbid-1" || called != "a1" {
+		t.Fatalf("got %q err %v called %q", got, err, called)
 	}
-	if got := NavidromeArtistMBID("bad"); got != "" {
-		t.Fatalf("bad = %q", got)
+	if got, err := NavidromeArtistMBIDContext(context.Background(), "bad"); err == nil || got != "" {
+		t.Fatalf("bad = %q %v", got, err)
 	}
 	called = ""
-	if got := NavidromeArtistMBID(""); got != "" || called != "" {
-		t.Fatalf("empty = %q called %q", got, called)
+	if got, err := NavidromeArtistMBIDContext(context.Background(), ""); err != nil || got != "" || called != "" {
+		t.Fatalf("empty = %q %v called %q", got, err, called)
 	}
 }
 
@@ -687,7 +684,7 @@ func TestLBPopularity(t *testing.T) {
 			{"recording_mbid":"b","total_listen_count":"7","total_user_count":null}
 		]`))
 	})
-	got, err := LBPopularity([]string{"a", "b"})
+	got, err := LBPopularityContext(context.Background(), []string{"a", "b"})
 	if err != nil {
 		t.Fatalf("LBPopularity: %v", err)
 	}
@@ -705,7 +702,7 @@ func TestLBPopularity(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got = %#v", got)
 	}
-	if got, err := LBPopularity(nil); err != nil || len(got) != 0 {
+	if got, err := LBPopularityContext(context.Background(), nil); err != nil || len(got) != 0 {
 		t.Fatalf("empty = %#v, %v", got, err)
 	}
 
@@ -715,7 +712,7 @@ func TestLBPopularity(t *testing.T) {
 	}))
 	defer fail.Close()
 	ListenBrainzPopularityURL = fail.URL
-	if got, err := LBPopularity([]string{"a"}); err == nil || len(got) != 0 {
+	if got, err := LBPopularityContext(context.Background(), []string{"a"}); err == nil || len(got) != 0 {
 		t.Fatalf("failure = %#v, %v", got, err)
 	}
 }

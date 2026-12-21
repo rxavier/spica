@@ -175,12 +175,7 @@ func mbPending(conn *sql.DB) (int, error) {
 		_, isFresh := fresh[releaseID]
 		var cachedLabels []string
 		if entries, ok := cached[releaseID]; ok {
-			votes := make([]enrich.GenreVote, 0, len(entries))
-			for _, e := range entries {
-				name, _ := e["name"].(string)
-				votes = append(votes, enrich.GenreVote{Name: name, Votes: intFromAny(e["votes"])})
-			}
-			cachedLabels = canonicalLabels(votes)
+			cachedLabels = canonicalLabels(votesFromMaps(entries))
 		}
 		if !isFresh || len(cachedLabels) > 0 {
 			releases[releaseID] = true
@@ -214,6 +209,16 @@ func votesFromMaps(entries []map[string]any) []enrich.GenreVote {
 	return out
 }
 
+func labelPairs(trackIDs, labels []string) []store.LabelPair {
+	pairs := make([]store.LabelPair, 0, len(trackIDs)*len(labels))
+	for _, tid := range trackIDs {
+		for _, label := range labels {
+			pairs = append(pairs, store.LabelPair{TrackID: tid, Label: label})
+		}
+	}
+	return pairs
+}
+
 func fillRelease(ctx context.Context, conn *sql.DB, releaseID string, trackIDs []string, fresh map[string]struct{}, log func(string)) (bool, []string, bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, nil, false, err
@@ -226,13 +231,7 @@ func fillRelease(ctx context.Context, conn *sql.DB, releaseID string, trackIDs [
 		if _, ok := fresh[releaseID]; ok {
 			labels := canonicalLabels(votesFromMaps(cached))
 			if len(labels) > 0 {
-				pairs := make([]store.LabelPair, 0, len(trackIDs)*len(labels))
-				for _, tid := range trackIDs {
-					for _, label := range labels {
-						pairs = append(pairs, store.LabelPair{TrackID: tid, Label: label})
-					}
-				}
-				if err := store.InsertLabels(conn, pairs, "release-group"); err != nil {
+				if err := store.InsertLabels(conn, labelPairs(trackIDs, labels), "release-group"); err != nil {
 					return false, nil, false, err
 				}
 			}
@@ -256,13 +255,7 @@ func fillRelease(ctx context.Context, conn *sql.DB, releaseID string, trackIDs [
 			return err
 		}
 		if len(labels) > 0 {
-			pairs := make([]store.LabelPair, 0, len(trackIDs)*len(labels))
-			for _, tid := range trackIDs {
-				for _, label := range labels {
-					pairs = append(pairs, store.LabelPair{TrackID: tid, Label: label})
-				}
-			}
-			if err := store.InsertLabelsTx(tx, pairs, "release-group"); err != nil {
+			if err := store.InsertLabelsTx(tx, labelPairs(trackIDs, labels), "release-group"); err != nil {
 				return err
 			}
 		}
@@ -337,7 +330,8 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 	if len(batch) > batchSize {
 		batch = batch[:batchSize]
 	}
-	reportProgress(conn, jobID, 0, len(batch), log)
+	reporter := newProgressReporter(conn, jobID, len(batch), log)
+	reporter.report(0)
 	found, releaseFound, releaseTracks := 0, 0, 0
 	artistsDone, releasesDone, failures, requests, streak := 0, 0, 0, 0, 0
 	aborted := false
@@ -382,7 +376,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 				releaseTracks += len(byRelease[item.release])
 			}
 		}
-		reportProgress(conn, jobID, i+1, len(batch), log)
+		reporter.report(i + 1)
 		if (i+1)%20 == 0 || i+1 == len(batch) {
 			log(fmt.Sprintf("musicbrainz %d/%d units (%d artists, %d releases with genres)", i+1, len(batch), found, releaseFound))
 		}

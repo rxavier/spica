@@ -13,7 +13,6 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
@@ -39,9 +38,8 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return nil, err
 	}
 	total := len(rows)
-	if err := jobs.Progress(conn, jobID, 0, total); err != nil {
-		log("loudness: progress: " + err.Error())
-	}
+	reporter := newProgressReporter(conn, jobID, total, log)
+	reporter.report(0)
 	if total == 0 {
 		return map[string]any{"tracks": 0, "failed": 0, "remaining": 0}, nil
 	}
@@ -61,14 +59,13 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		workers = total
 	}
 	var (
-		wg          sync.WaitGroup
-		storeMu     sync.Mutex
-		progressMu  sync.Mutex
-		progressLog sync.Once
-		firstErr    string
-		failed      int
-		done        int
-		completed   int
+		wg         sync.WaitGroup
+		storeMu    sync.Mutex
+		progressMu sync.Mutex
+		firstErr   string
+		failed     int
+		done       int
+		completed  int
 	)
 	taskCh := make(chan task)
 	for w := 0; w < workers; w++ {
@@ -105,9 +102,7 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 						}
 					}
 				}
-				if err := jobs.Progress(conn, jobID, progress, total); err != nil {
-					progressLog.Do(func() { log("loudness: progress: " + err.Error()) })
-				}
+				reporter.report(progress)
 			}
 		}()
 	}
