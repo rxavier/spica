@@ -69,15 +69,19 @@ func compatHistoryRow(row map[string]any, base string) map[string]any {
 }
 
 func compatStation(st *config.Station, states map[string]icecast.MountState, base string) map[string]any {
-	now := NowPlaying(st, states)
-	timing := NowTiming(st, now)
-	history := HistoryItems(st, 10, pyStr(now["track_id"]), timingStartedPtr(timing))
+	return compatStationSnapshot(st, states, buildStationSnapshot(st, states, false), base)
+}
+
+func compatStationSnapshot(st *config.Station, states map[string]icecast.MountState, snap stationSnapshot, base string) map[string]any {
+	now := snap.Now
+	timing := snap.Timing
+	history := snap.History
 	var queued map[string]any
 	if raw, ok := now["queued_track"].(map[string]any); ok {
 		queued = raw
 	}
 	listeners := icecast.TotalListeners(states, st)
-	_, _, onAir := icecast.LiveMount(states, st)
+	onAir := snap.Live
 
 	current := ApiSong(map[string]any{
 		"id":       now["track_id"],

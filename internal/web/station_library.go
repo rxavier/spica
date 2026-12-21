@@ -7,18 +7,13 @@ import (
 	"math"
 	"net/http"
 	"net/url"
-	"os"
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
-	"time"
 
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/names"
-	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/popularity"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
@@ -377,48 +372,26 @@ func truncate(s string, n int) string {
 	return s
 }
 
-var libTagCache struct {
-	sync.Mutex
-	key  string
-	at   time.Time
-	data map[string][9]float32
-}
-
+// currentTagMap returns the current tag rows through the shared picker library
+// cache, converted to fixed rows for the table view. Nil means no current tags.
 func currentTagMap() map[string][9]float32 {
-	if picker.TaggerModelID == nil {
+	lib, err := state.Library()
+	if err != nil || lib == nil {
 		return nil
 	}
-	id, err := picker.TaggerModelID(config.TaggerDir)
-	if err != nil || id == "" {
+	rows := lib.Tags()
+	if len(rows) == 0 {
 		return nil
 	}
-	path := features.StorePath()
-	info, err := os.Stat(path)
-	if err != nil {
+	data := make(map[string][9]float32, len(rows))
+	for trackID, vals := range rows {
+		var row [9]float32
+		copy(row[:], vals)
+		data[trackID] = row
+	}
+	if len(data) == 0 {
 		return nil
 	}
-	key := fmt.Sprintf("%s|%d|%d|%s", path, info.ModTime().UnixNano(), info.Size(), id)
-	now := time.Now()
-	libTagCache.Lock()
-	if libTagCache.data != nil && libTagCache.key == key && now.Sub(libTagCache.at) < 5*time.Second {
-		data := libTagCache.data
-		libTagCache.Unlock()
-		return data
-	}
-	libTagCache.Unlock()
-
-	conn, err := features.Connect("", false, true)
-	if err != nil || conn == nil {
-		return nil
-	}
-	defer conn.Close()
-	data, err := features.TagsByTrack(conn, features.TagVersion(id))
-	if err != nil {
-		return nil
-	}
-	libTagCache.Lock()
-	libTagCache.key, libTagCache.at, libTagCache.data = key, now, data
-	libTagCache.Unlock()
 	return data
 }
 
@@ -763,35 +736,39 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 
 	// Filter predicate. Each dropdown facet ignores its own selection so options
 	// stay available to add another value, while every other active filter, range
-	// and track status narrows what the dropdown offers.
+	// and track status narrows what the dropdown offers. Evaluate the common
+	// predicates once per row and derive all facet flags and the row filter from
+	// that result.
 	qNeedle := names.NameKey(q)
-	rowMatches := func(row *libRow, ignore string, includeStatus bool) bool {
+	type rowMatch struct {
+		base, artist, album, track, status bool
+	}
+	matches := make([]rowMatch, len(rows))
+	artistFacet := map[string]int{}
+	albumFacet := map[string]int{}
+	trackFacet := map[string]int{}
+	facetStatus := view == "track"
+	matchRow := func(row *libRow) rowMatch {
+		match := rowMatch{
+			artist: len(wantedArtists) == 0 || wantedArtists[row.ArtistKey],
+			album:  len(wantedAlbums) == 0 || wantedAlbums[row.AlbumKey],
+			track:  len(wantedTracks) == 0 || wantedTracks[row.ID],
+			status: !(status == "included" && !row.Plays) &&
+				!(status == "excluded" && row.Plays),
+		}
 		if q != "" && !strings.Contains(row.Search, qNeedle) {
-			return false
+			return match
 		}
-		if ignore != "artist" && len(wantedArtists) > 0 && !wantedArtists[row.ArtistKey] {
-			return false
+		if yearRange.Active &&
+			(row.Year == 0 || row.Year < int(math.Round(yearRange.Lo)) || row.Year > int(math.Round(yearRange.Hi))) {
+			return match
 		}
-		if ignore != "album" && len(wantedAlbums) > 0 && !wantedAlbums[row.AlbumKey] {
-			return false
+		if durationRange.Active &&
+			(row.Duration == 0 || float64(row.Duration) < durationRange.Lo || float64(row.Duration) > durationRange.Hi) {
+			return match
 		}
-		if ignore != "track" && len(wantedTracks) > 0 && !wantedTracks[row.ID] {
-			return false
-		}
-		if yearRange.Active {
-			if row.Year == 0 || row.Year < int(math.Round(yearRange.Lo)) || row.Year > int(math.Round(yearRange.Hi)) {
-				return false
-			}
-		}
-		if durationRange.Active {
-			if row.Duration == 0 || float64(row.Duration) < durationRange.Lo || float64(row.Duration) > durationRange.Hi {
-				return false
-			}
-		}
-		if popRange.Active {
-			if row.Pop == nil || *row.Pop < popRange.Lo || *row.Pop > popRange.Hi {
-				return false
-			}
+		if popRange.Active && (row.Pop == nil || *row.Pop < popRange.Lo || *row.Pop > popRange.Hi) {
+			return match
 		}
 		for _, spec := range libTagSpecs {
 			rng := tagRanges[spec.Name]
@@ -800,34 +777,26 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 			}
 			v, ok := row.Tags[spec.Name]
 			if !ok || v < rng.Lo || v > rng.Hi {
-				return false
+				return match
 			}
 		}
-		if includeStatus {
-			if status == "included" && !row.Plays {
-				return false
-			}
-			if status == "excluded" && row.Plays {
-				return false
-			}
-		}
-		return true
+		match.base = true
+		return match
 	}
-
-	// Faceted dropdown options: a dimension's options come from rows that match
-	// every active filter except that same dimension.
-	artistFacet := map[string]int{}
-	albumFacet := map[string]int{}
-	trackFacet := map[string]int{}
-	facetStatus := view == "track"
-	for _, row := range rows {
-		if rowMatches(row, "artist", facetStatus) {
+	for i, row := range rows {
+		match := matchRow(row)
+		matches[i] = match
+		if !match.base {
+			continue
+		}
+		facetStatusOK := !facetStatus || match.status
+		if facetStatusOK && match.album && match.track {
 			artistFacet[row.ArtistKey]++
 		}
-		if rowMatches(row, "album", facetStatus) {
+		if facetStatusOK && match.artist && match.track {
 			albumFacet[row.AlbumKey]++
 		}
-		if rowMatches(row, "track", facetStatus) {
+		if facetStatusOK && match.artist && match.album {
 			trackFacet[row.ID]++
 		}
 	}
@@ -888,8 +857,9 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 
 	if view == "track" {
 		filtered = make([]*libRow, 0, len(rows))
-		for _, row := range rows {
-			if rowMatches(row, "", true) {
+		for i, row := range rows {
+			m := matches[i]
+			if m.base && m.artist && m.album && m.track && m.status {
 				filtered = append(filtered, row)
 			}
 		}
@@ -982,8 +952,9 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 			search string
 		}
 		groups := map[string]*agg{}
-		for _, row := range rows {
-			if !rowMatches(row, "", false) {
+		for i, row := range rows {
+			m := matches[i]
+			if !(m.base && m.artist && m.album && m.track) {
 				continue
 			}
 			var key, actionKey, label, sub string
@@ -1308,8 +1279,13 @@ func removeString(list []string, value string) []string {
 
 func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	var item map[string]any
-	for _, candidate := range rawStations() {
+	for _, candidate := range raw {
 		if pyStr(candidate["id"]) == stationID {
 			item = candidate
 			break
@@ -1330,7 +1306,11 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "index unavailable", err)
 		return
 	}
-	st := stationFromRequest(r, item, sets)
+	st, err := stationFromRequest(r, item, sets)
+	if err != nil {
+		serverError(w, r, "could not resolve station rules", err)
+		return
+	}
 	action := strings.ToLower(strings.TrimSpace(params.Get("action")))
 	var actionView *libView
 	if action == "include_all" || action == "exclude_all" {
@@ -1397,8 +1377,13 @@ func buildTrackOptions(conn *sql.DB) ([]libOption, error) {
 // of checkboxes with the page; applyFacets then hides the unavailable ones.
 func handleAdminStationLibraryOptions(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	var item map[string]any
-	for _, candidate := range rawStations() {
+	for _, candidate := range raw {
 		if pyStr(candidate["id"]) == stationID {
 			item = candidate
 			break
@@ -1441,8 +1426,13 @@ func handleAdminStationLibraryOptions(w http.ResponseWriter, r *http.Request) {
 
 func handleAdminStationLibraryGet(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	var item map[string]any
-	for _, candidate := range rawStations() {
+	for _, candidate := range raw {
 		if pyStr(candidate["id"]) == stationID {
 			item = candidate
 			break
