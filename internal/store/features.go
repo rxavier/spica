@@ -57,6 +57,19 @@ CREATE TABLE IF NOT EXISTS track_tags (
     tagged_at       INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS track_tags_version ON track_tags(version);
+CREATE TABLE IF NOT EXISTS track_loudness (
+    track_id    TEXT PRIMARY KEY,
+    audio_md5   TEXT NOT NULL DEFAULT '',
+    version     TEXT NOT NULL,
+    duration    REAL NOT NULL DEFAULT 0,
+    integrated  REAL,
+    true_peak   REAL,
+    step_ms     INTEGER NOT NULL DEFAULT 100,
+    momentary   BLOB NOT NULL,
+    timestamps  BLOB NOT NULL DEFAULT x'',
+    updated_at  INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS track_loudness_version ON track_loudness(version);
 `
 
 // FeatureColumns is the track_features projection in schema order.
@@ -414,6 +427,25 @@ func ReplayGains(conn *sql.DB) (map[string]*float64, error) {
 	return out, rows.Err()
 }
 
+// FeatureMD5s returns each current feature row's audio md5.
+func FeatureMD5s(conn *sql.DB, version string) (map[string]string, error) {
+	rows, err := conn.Query(
+		"SELECT track_id, audio_md5 FROM track_features WHERE version = ?", version)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]string{}
+	for rows.Next() {
+		var id, md5 sql.NullString
+		if err := rows.Scan(&id, &md5); err != nil {
+			return nil, err
+		}
+		out[textValue(id)] = textValue(md5)
+	}
+	return out, rows.Err()
+}
+
 // EmbeddingRows returns embeddings for one model in rowid order.
 func EmbeddingRows(conn *sql.DB, model string) ([]EmbeddingRow, error) {
 	rows, err := conn.Query(
@@ -504,7 +536,7 @@ func EmbeddingTodo(conn *sql.DB, model, version string) ([]EmbeddingTodoRow, err
 func StoredIDs(conn *sql.DB) (map[string]struct{}, error) {
 	out := map[string]struct{}{}
 	for _, table := range []string{
-		"track_features", "track_embeddings", "track_tags", "analysis_skips",
+		"track_features", "track_embeddings", "track_tags", "track_loudness", "analysis_skips",
 	} {
 		rows, err := conn.Query("SELECT DISTINCT track_id FROM " + table)
 		if err != nil {
@@ -535,7 +567,7 @@ func DeleteTracks(conn *sql.DB, trackIDs []string) (int, error) {
 	}
 	err := withTx(conn, func(tx *sql.Tx) error {
 		for _, table := range []string{
-			"track_features", "track_embeddings", "track_tags", "analysis_skips",
+			"track_features", "track_embeddings", "track_tags", "track_loudness", "analysis_skips",
 		} {
 			stmt, err := tx.Prepare("DELETE FROM " + table + " WHERE track_id = ?")
 			if err != nil {

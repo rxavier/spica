@@ -47,6 +47,9 @@ RUN bash /build/build.sh
 # The worker runs the analyzer, so it gets the AGPL command. Nothing the picker
 # binary imports contains analyzer code; the boundary is the image (and cmd).
 FROM runtime AS worker
+# ffmpeg's EBU R128 filter extracts the per-track loudness scan once during
+# analysis; the picker turns scans into cue metadata with no audio decode.
+RUN apk add --no-cache ffmpeg
 COPY --from=builder /out/spica-worker /usr/local/bin/spica-worker
 COPY --from=extractor /out /opt/spica-extractor
 CMD ["/usr/local/bin/spica-worker"]

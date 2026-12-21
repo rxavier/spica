@@ -336,6 +336,64 @@ func Todo(indexConn, conn *sql.DB, limit int, version string, skip map[string]st
 	return out, nil
 }
 
+// LoudnessTodo returns playable tracks with current features but no current
+// loudness scan (wrong version or changed audio md5). A negative limit means
+// all matching rows.
+func LoudnessTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.PlayableRow, error) {
+	if limit == 0 {
+		return []store.PlayableRow{}, nil
+	}
+	analyzed, err := store.FeatureIDs(conn, FeatureVersion)
+	if err != nil {
+		return nil, err
+	}
+	md5s, err := store.FeatureMD5s(conn, FeatureVersion)
+	if err != nil {
+		return nil, err
+	}
+	states, err := store.LoudnessStates(conn)
+	if err != nil {
+		return nil, err
+	}
+	skipped, err := store.SkipIDs(conn, FeatureVersion)
+	if err != nil {
+		return nil, err
+	}
+	if version != "" && version != FeatureVersion {
+		extra, err := store.SkipIDs(conn, version)
+		if err != nil {
+			return nil, err
+		}
+		for id := range extra {
+			skipped[id] = struct{}{}
+		}
+	}
+	rows, err := store.PlayableRows(indexConn)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]store.PlayableRow, 0)
+	for _, row := range rows {
+		if _, ok := analyzed[row.ID]; !ok {
+			continue
+		}
+		if _, ok := skipped[row.ID]; ok {
+			continue
+		}
+		if state, ok := states[row.ID]; ok && state.Version == version {
+			storedMD5, featureMD5 := state.AudioMD5, md5s[row.ID]
+			if storedMD5 == "" || featureMD5 == "" || storedMD5 == featureMD5 {
+				continue
+			}
+		}
+		out = append(out, row)
+		if limit > 0 && len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
 func selectValues(all []float32, dims []string, names []string) ([]float32, error) {
 	where := map[string]int{}
 	for i, name := range dims {

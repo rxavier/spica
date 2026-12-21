@@ -17,14 +17,16 @@
   document.querySelectorAll("[data-multiselect]").forEach(function (box) {
     const details = box.querySelector("details");
     const filter = box.querySelector(".ms-filter");
-    const rows = Array.from(box.querySelectorAll(".ms-panel label"));
 
     box.addEventListener("change", function () { refresh(box); });
+    box.addEventListener("ms:refresh", function () { refresh(box); });
 
     if (filter) {
       filter.addEventListener("input", function () {
         const q = filter.value.trim().toLowerCase();
-        rows.forEach(function (row) {
+        // Options may be loaded after init (the track dropdown is lazy), so
+        // always read the current labels rather than caching them here.
+        box.querySelectorAll(".ms-panel label").forEach(function (row) {
           row.hidden = Boolean(q) && row.textContent.toLowerCase().indexOf(q) < 0;
         });
       });

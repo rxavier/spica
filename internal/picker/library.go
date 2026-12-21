@@ -10,7 +10,9 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/queue"
@@ -481,20 +483,16 @@ func (l *Library) DurationOf(trackID string) int {
 	return d
 }
 
-func (l *Library) replayGain(trackID string) *float64 {
-	var gain *float64
-	_ = l.withFeatureStore(func(conn *sql.DB) error {
-		f, err := features.Get(conn, trackID)
-		if err == nil && f != nil {
-			gain = f.ReplayGain
-		}
+func (l *Library) measurement(trackID string) *gain.Measurement {
+	scan := cues.LoudnessFor(trackID)
+	if scan == nil {
 		return nil
-	})
-	return gain
+	}
+	return &gain.Measurement{IntegratedLUFS: scan.Integrated, TruePeakDBTP: scan.TruePeak}
 }
 
 func (l *Library) Full(row *model.Track) *model.Track {
-	return Full(row, l.replayGain(row.ID))
+	return Full(row, l.measurement(row.ID))
 }
 
 // ReadRecent reads the live ledger slice (or uses simulation overrides).

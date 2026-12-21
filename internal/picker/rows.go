@@ -5,10 +5,11 @@ import (
 	"github.com/rxavier/spica/internal/model"
 )
 
-// Full turns an index row into the Track the mixer is handed, with static gain.
-func Full(row *model.Track, replayGain *float64) *model.Track {
+// Full turns an index row into the Track the mixer is handed, with static gain
+// from the track's loudness measurement.
+func Full(row *model.Track, m *gain.Measurement) *model.Track {
 	out := *row
-	out.URI = gain.Annotate(row.URI, replayGain)
+	out.URI = gain.Annotate(row.URI, m)
 	if out.AlbumArtist == "" {
 		out.AlbumArtist = out.Artist
 	}

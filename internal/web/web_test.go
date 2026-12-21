@@ -319,11 +319,23 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 		"data-multiselect", `name="tagline"`, `name="tags"`, `name="language"`,
 		`name="country"`, "/example.pls", "All stations (M3U)", `id="station-library"`,
 		`name="include_tracks"`, `name="include_artists"`, `name="include_albums"`,
-		`name="artist"`, `name="album"`, `name="track"`,
+		`name="artist"`, `name="album"`,
+		`data-options-src="/admin/stations/example/library/options"`,
 	} {
 		if !strings.Contains(formPage, want) {
 			t.Fatalf("station form missing %q", want)
 		}
+	}
+	/* The track list is lazy-loaded when its dropdown opens, not rendered with
+	   every station page. */
+	rec = e.do(http.MethodPost, "/admin/stations/example/library/options", "",
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `name="track"`) ||
+		!strings.Contains(rec.Body.String(), "One") {
+		t.Fatalf("track options => %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Spica-Fragment") != "1" {
+		t.Fatalf("track options missing fragment marker: %q", rec.Header().Get("X-Spica-Fragment"))
 	}
 	// Unknown station is a 404.
 	rec = e.do(http.MethodGet, "/admin/stations/ghost", "", "", cookie)

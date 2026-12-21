@@ -107,10 +107,9 @@ func analysisWorkers() int {
 
 // Gain.
 var (
-	Loudness           = envTruthy("SPICA_LOUDNESS", "1", true)
-	LoudnessTargetLUFS = envFloat("SPICA_LOUDNESS_TARGET", -14)
-	LoudnessMaxBoostDB = 6.0
-	LoudnessMaxCutDB   = 12.0
+	Loudness              = envTruthy("SPICA_LOUDNESS", "1", true)
+	LoudnessTargetLUFS    = envFloat("SPICA_LOUDNESS_TARGET", -14)
+	LoudnessPeakCeilingDB = envFloat("SPICA_LOUDNESS_CEILING", -1.0)
 )
 
 // Web UI and loop timings.
@@ -186,6 +185,13 @@ type Station struct {
 	PenalizeYear       *bool               `json:"penalize_year,omitempty"`
 	PenalizeArtist     *bool               `json:"penalize_artist,omitempty"`
 	PenalizeTransition bool                `json:"penalize_transition,omitempty"`
+	// Transition cue policy: off/gentle/standard/aggressive. Empty means standard.
+	// Intro/outro trim caps are optional limits in seconds; 0 means no cap.
+	// CueMaxOverlap 0 keeps the preset's maximum overlap.
+	CuePreset       string  `json:"cue_preset,omitempty"`
+	CueMaxIntroTrim float64 `json:"cue_max_intro_trim,omitempty"`
+	CueMaxOutroTrim float64 `json:"cue_max_outro_trim,omitempty"`
+	CueMaxOverlap   float64 `json:"cue_max_overlap,omitempty"`
 
 	// resolved defaults
 	StreamSet         []string `json:"-"`
@@ -219,6 +225,20 @@ func (s *Station) Validate() error {
 	}
 	if s.MaxPopularity != nil && (*s.MaxPopularity < 0 || *s.MaxPopularity > 100) {
 		return fmt.Errorf("max_popularity must be 0..100, got %d", *s.MaxPopularity)
+	}
+	switch s.CuePreset {
+	case "", "off", "gentle", "standard", "aggressive":
+	default:
+		return fmt.Errorf("unknown cue_preset %q", s.CuePreset)
+	}
+	if s.CueMaxIntroTrim < 0 || s.CueMaxIntroTrim > 3600 {
+		return fmt.Errorf("cue_max_intro_trim must be 0..3600 seconds, got %g", s.CueMaxIntroTrim)
+	}
+	if s.CueMaxOutroTrim < 0 || s.CueMaxOutroTrim > 3600 {
+		return fmt.Errorf("cue_max_outro_trim must be 0..3600 seconds, got %g", s.CueMaxOutroTrim)
+	}
+	if s.CueMaxOverlap < 0 || s.CueMaxOverlap > 60 {
+		return fmt.Errorf("cue_max_overlap must be 0..60 seconds, got %g", s.CueMaxOverlap)
 	}
 	if s.MinPopularity != nil && s.MaxPopularity != nil && *s.MinPopularity > *s.MaxPopularity {
 		return fmt.Errorf("min_popularity %d > max_popularity %d", *s.MinPopularity, *s.MaxPopularity)
@@ -468,6 +488,17 @@ func boolField(item map[string]any, key string, def bool) bool {
 	return pyTruthy(v)
 }
 
+func floatField(item map[string]any, key string, def float64) float64 {
+	v, ok := item[key]
+	if !ok {
+		return def
+	}
+	if f, ok := numberFloat(v); ok {
+		return f
+	}
+	return def
+}
+
 func numberFloat(v any) (float64, bool) {
 	switch x := v.(type) {
 	case float64:
@@ -551,6 +582,13 @@ func StationFromMap(item map[string]any) (*Station, error) {
 		Streams:            ParseCodecs(item["streams"]),
 		PickMode:           strings.ToLower(asString(item["pick_mode"])),
 		PenalizeTransition: boolField(item, "penalize_transition", false),
+		CuePreset:          strings.ToLower(strings.TrimSpace(asString(item["cue_preset"]))),
+		CueMaxIntroTrim:    floatField(item, "cue_max_intro_trim", 0),
+		CueMaxOutroTrim:    floatField(item, "cue_max_outro_trim", 0),
+		CueMaxOverlap:      floatField(item, "cue_max_overlap", 0),
+	}
+	if st.CuePreset == "" {
+		st.CuePreset = "standard"
 	}
 	st.IncludeArtists, st.ExcludeArtists = NormalizeLineup(st.IncludeArtists, st.ExcludeArtists)
 	st.IncludeAlbums, st.ExcludeAlbums = NormalizeLineup(st.IncludeAlbums, st.ExcludeAlbums)

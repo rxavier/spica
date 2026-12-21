@@ -299,6 +299,21 @@ func syncModels() {
 	}
 }
 
+func staleScriptWarnings(data string) []string {
+	var out []string
+	if !strings.Contains(data, "enable_autocue_metadata()") {
+		out = append(out, "spica.liq does not enable autocue metadata; regenerate it (save a station or POST /liq) and restart the mixer — otherwise unscanned tracks are not trimmed and Liquidsoap does not honour the picker's cue metadata the same way")
+	}
+	if strings.Contains(data, `output.dummy(id="clock_`) {
+		out = append(out, "spica.liq still contains its old clock_ output.dummy; regenerate it (save a station or POST /liq) and restart the mixer — the old script will run a second clock beside the synthetic one")
+	}
+	if strings.Contains(data, "crossfade(duration=3.0") &&
+		!strings.Contains(data, "liq_handoff") {
+		out = append(out, "spica.liq still crossfades synthetic handoffs; regenerate it (save a station or POST /liq) and restart the mixer — otherwise a listener hears the old parked track before the handoff cue")
+	}
+	return out
+}
+
 func warnStaleScript() {
 	path := os.Getenv("SPICA_LIQ")
 	if path == "" {
@@ -308,12 +323,8 @@ func warnStaleScript() {
 	if err != nil {
 		return
 	}
-	if strings.Contains(string(data), `output.dummy(id="clock_`) {
-		log.Printf("spica.liq still contains its old clock_ output.dummy; regenerate it (save a station or POST /liq) and restart the mixer — the old script will run a second clock beside the synthetic one")
-	}
-	if strings.Contains(string(data), "crossfade(duration=3.0") &&
-		!strings.Contains(string(data), "liq_handoff") {
-		log.Printf("spica.liq still crossfades synthetic handoffs; regenerate it (save a station or POST /liq) and restart the mixer — otherwise a listener hears the old parked track before the handoff cue")
+	for _, msg := range staleScriptWarnings(string(data)) {
+		log.Print(msg)
 	}
 }
 
@@ -342,6 +353,7 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	pool.ApplyCues(stations)
 	pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) })
 	synthetic.Startup(stations, states, confirmed)
 	go loop(ctx)

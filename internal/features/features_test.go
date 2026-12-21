@@ -189,3 +189,74 @@ func TestLegacyAnalysisSchemaIsMigrated(t *testing.T) {
 func ptr(v float64) *float64 { return &v }
 
 var _ = config.Analysis
+
+func TestLoudnessTodoCoverageMD5AndSkips(t *testing.T) {
+	conn, dir := setupStore(t)
+	idx, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer idx.Close()
+	if err := store.ReplaceTracks(idx, []model.Track{
+		{ID: "a", URI: "http://n/a", Year: 2000, FetchedAt: 1},
+		{ID: "b", URI: "http://n/b", Year: 2000, FetchedAt: 2},
+		{ID: "c", URI: "http://n/c", Year: 2000, FetchedAt: 3},
+		{ID: "d", URI: "http://n/d", Year: 2000, FetchedAt: 4},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"a", "b", "c", "d"} {
+		if err := Save(conn, Feature{TrackID: id, MD5: "md5-" + id,
+			Lowlevel: []float32{1, 2, 3, 4}, Vectors: []float32{1, 2, 3}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	version := "loud-v1"
+	rows := []struct {
+		id, md5 string
+	}{
+		{"a", "md5-a"},   // current and matching audio
+		{"b", "old-md5"}, // audio was replaced
+		{"c", "md5-c"},   // current but skipped on failure
+	}
+	for _, row := range rows {
+		if err := store.InsertLoudness(conn, store.LoudnessRow{
+			TrackID: row.id, AudioMD5: row.md5, Version: version, Momentary: []byte{1, 2},
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SaveSkip(conn, "c", "unreadable", version); err != nil {
+		t.Fatal(err)
+	}
+	todo, err := LoudnessTodo(idx, conn, -1, version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(todo) != 2 || todo[0].ID != "d" && todo[0].ID != "b" {
+		// PlayableRows is newest first: d before b.
+		t.Fatalf("todo = %v", todo)
+	}
+	ids := map[string]bool{}
+	for _, row := range todo {
+		ids[row.ID] = true
+	}
+	if ids["a"] || ids["c"] || !ids["b"] || !ids["d"] {
+		t.Fatalf("todo ids = %v", ids)
+	}
+	// A skip belongs to the scan version; a new version retries the track.
+	// Bump b's stored version so only d and c (retried) remain absent.
+	if err := store.InsertLoudness(conn, store.LoudnessRow{
+		TrackID: "b", AudioMD5: "md5-b", Version: version, Momentary: []byte{1, 2},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	todo, err = LoudnessTodo(idx, conn, -1, version)
+	if err != nil || len(todo) != 1 || todo[0].ID != "d" {
+		t.Fatalf("todo after md5 update = %v, %v", todo, err)
+	}
+	todo, err = LoudnessTodo(idx, conn, -1, "loud-v2")
+	if err != nil || len(todo) != 4 {
+		t.Fatalf("todo for new version = %v, %v", todo, err)
+	}
+}

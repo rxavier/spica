@@ -237,5 +237,6 @@ func renderFragment(w http.ResponseWriter, r *http.Request, name string, data an
 			m["here"] = r.URL.Path
 		}
 	}
+	w.Header().Set("X-Spica-Fragment", "1")
 	renderHTML(w, http.StatusOK, baseTpl, name, data)
 }

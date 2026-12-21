@@ -154,14 +154,17 @@ Icecast container:
 The startup log warns while either block is missing. The station `tagline`, `tags`,
 `language`, `country` and `logo` fields are optional and need no migration.
 
-**Upgrading an existing install to the synthetic off-air clock (or the handoff fix):**
-`config/spica.liq` is generated once and kept. An old script still has its `clock_*`
-`output.dummy` sink, which would run beside the picker's new off-air clock; a script
-generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without the
-`liq_handoff` transition, so a listener joining a synthetic station hears the old parked
-track while it fades out. Regenerate the script (save/apply a station in the console, or
-`POST /liq`) and restart the mixer container after updating the picker image. The picker
-logs a warning at startup while `spica.liq` still has the old clock sink or crossfade.
+**Upgrading an existing install to outro-aware transitions and the synthetic off-air
+clock:** `config/spica.liq` is generated once and kept. A script generated before
+outro-aware transitions does not call `enable_autocue_metadata()` (Liquidsoap's autocue
+resolver supplies the fallback for unscanned tracks), and an old script still has its
+`clock_*` `output.dummy` sink, which would run beside the picker's new off-air clock; a
+script generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without
+the `liq_handoff` transition, so a listener joining a synthetic station hears the old
+parked track while it fades out. Regenerate the script (save/apply a station in the
+console, or `POST /liq`) and restart the mixer container after updating the picker
+image. The picker logs a warning at startup while `spica.liq` is missing autocue setup
+or still has the old clock sink or crossfade.
 
 ## Model updates
 
@@ -262,8 +265,9 @@ rack and is edited in the console.
 | `SPICA_ANALYSIS` | `1` | run the feature backfill |
 | `SPICA_EXTRACTOR` | bundled | path to another `streaming_extractor_music` |
 | `SPICA_ANALYSIS_WORKERS` | `min(2, cpu)` | processes per analysis job |
-| `SPICA_LOUDNESS` | `1` | apply the replay gain |
+| `SPICA_LOUDNESS` | `1` | apply the loudness gain |
 | `SPICA_LOUDNESS_TARGET` | `-14` | integrated loudness target |
+| `SPICA_LOUDNESS_CEILING` | `-1` | true-peak ceiling in dBTP for positive gain |
 | `SPICA_STREAM_RATE` | `44100` | MP3/FLAC encoder rate; the library's own rate avoids resampling |
 | `SPICA_STATE` / `SPICA_CONFIG` | `./state` / `./config` | set by the compose |
 | `SPICA_LISTEN` | `:8030` | internal bind-address override (default matches the container) |
@@ -273,16 +277,17 @@ model revision overrides are covered under [Model updates](#model-updates). The 
 sizes, MusicBrainz TTL, poll cadence, gain margins, encoder idle window and the 30 s
 minimum track are constants in `internal/config/config.go`; they are tuned together
 rather than per install. Station picker controls (`pick_mode`, `pick_k`,
-`pick_temperature`, `always_pick`, penalties and rules) live in `stations.json`; see
-[`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md).
+`pick_temperature`, `always_pick`, penalties, cue policy and rules) live in
+`stations.json`; see [`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md)
+and [`docs/streams.md`](../docs/streams.md).
 
 ## Operations
 
 The picker is the web process; the worker is a second container that runs one job at a
 time. Jobs are resumable by construction: each one recomputes what is missing when it
 starts, and the sliced ones requeue the rest. Kinds are `refresh`, `musicbrainz`
-(genres), `years` (release years), `popularity`, `analysis` and `reembed` (a changed
-year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
+(genres), `years` (release years), `popularity`, `analysis`, `loudness` (loudness
+scans for cue points and gain) and `reembed` (a changed year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
 when the track count moves, so replacements and edits are caught too. The rebuild
 stores a digest of the library content; when a scan changed nothing, the analysis store
 and the rotations are left alone.

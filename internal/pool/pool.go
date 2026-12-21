@@ -16,6 +16,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/mixer"
@@ -325,6 +326,78 @@ func RewindTo(st *config.Station, trackID string, log func(string)) bool {
 	return false
 }
 
+func loadLoudnessRows() map[string]store.LoudnessRow {
+	if !config.Analysis {
+		return nil
+	}
+	storeConn, err := features.Connect("", false, true)
+	if err != nil || storeConn == nil {
+		return nil
+	}
+	defer storeConn.Close()
+	rows, err := store.LoudnessRows(storeConn, cues.LoudnessVersion)
+	if err != nil {
+		return nil
+	}
+	return rows
+}
+
+func rawPoolURL(line string) string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "annotate:") {
+		return line
+	}
+	for _, scheme := range []string{"http://", "https://"} {
+		if idx := strings.Index(line, scheme); idx >= 0 {
+			return line[idx:]
+		}
+	}
+	return ""
+}
+
+func poolLine(st *config.Station, id, raw string, row *store.LoudnessRow) string {
+	var measure *gain.Measurement
+	if row != nil {
+		measure = &gain.Measurement{IntegratedLUFS: row.Integrated, TruePeakDBTP: row.TruePeak}
+	}
+	return cues.ForPoolURIWithRow(st, id, gain.Annotate(raw, measure), row)
+}
+
+// ApplyCues rebuilds every fallback rotation line from its raw track URI and
+// the current loudness scan, gain and station cue policy, dropping any stale
+// annotations from an older build or policy. Unscanned tracks stay on the
+// fixed crossfade with no gain.
+func ApplyCues(stations []*config.Station) {
+	rows := loadLoudnessRows()
+	for _, st := range stations {
+		lines := readPool(st)
+		if len(lines) == 0 {
+			continue
+		}
+		changed := false
+		for i, line := range lines {
+			id := subsonic.SongID(line)
+			raw := rawPoolURL(line)
+			if id == "" || raw == "" {
+				continue
+			}
+			var row *store.LoudnessRow
+			if r, ok := rows[id]; ok {
+				copyRow := r
+				row = &copyRow
+			}
+			marked := poolLine(st, id, raw, row)
+			if marked != line {
+				lines[i] = marked
+				changed = true
+			}
+		}
+		if changed {
+			_ = rewrite(st, lines)
+		}
+	}
+}
+
 // ResumeAfterNowPlaying rotates each pool so its head follows the track on air.
 func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(string)) {
 	for _, st := range stations {
@@ -411,14 +484,7 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		log = func(string) {}
 	}
 	counts := map[string]int{}
-	gains := map[string]*float64{}
-	storeConn, err := features.Connect("", false, true)
-	if err == nil && storeConn != nil {
-		defer storeConn.Close()
-		if g, err := store.ReplayGains(storeConn); err == nil {
-			gains = g
-		}
-	}
+	loudness := loadLoudnessRows()
 	for _, st := range stations {
 		rows := rules.RowsForStation(conn, st)
 		known := rows
@@ -444,7 +510,12 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		pairs := make([][2]string, 0, len(ordered))
 		seen := map[string]bool{}
 		for _, r := range ordered {
-			uri := gain.Annotate(r.URI, gains[r.ID])
+			var row *store.LoudnessRow
+			if v, ok := loudness[r.ID]; ok {
+				copyRow := v
+				row = &copyRow
+			}
+			uri := poolLine(st, r.ID, r.URI, row)
 			if seen[r.ID] {
 				continue
 			}

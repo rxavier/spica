@@ -1314,6 +1314,50 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 	renderFragment(w, r, "_station_library.html", ctx)
 }
 
+// handleAdminStationLibraryOptions returns the full track option list under the
+// draft station rules, regardless of the current table filters. The station form
+// requests it when the track dropdown is opened, instead of shipping thousands
+// of checkboxes with the page; applyFacets then hides the unavailable ones.
+func handleAdminStationLibraryOptions(w http.ResponseWriter, r *http.Request) {
+	stationID := r.PathValue("station_id")
+	var item map[string]any
+	for _, candidate := range rawStations() {
+		if pyStr(candidate["id"]) == stationID {
+			item = candidate
+			break
+		}
+	}
+	if item == nil {
+		http.Error(w, "no such station", http.StatusNotFound)
+		return
+	}
+	parseAnyForm(r)
+	params := requestParams(r)
+	selected := selectedList(params, "track")
+	sets := lineupFromRequest(r, item)
+	conn, err := state.Conn()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	st := stationFromRequest(r, item, sets)
+	full := buildLibrary(conn, stationID, st, sets, url.Values{})
+	options := full.TrackOptions
+	have := make(map[string]bool, len(options))
+	for _, opt := range options {
+		have[opt.Value] = true
+	}
+	for _, id := range selected {
+		if !have[id] {
+			options = append(options, libOption{Value: id, Label: id})
+		}
+	}
+	renderFragment(w, r, "_station_track_options.html", map[string]any{
+		"options":  options,
+		"selected": selected,
+	})
+}
+
 func handleAdminStationLibraryGet(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
 	var item map[string]any

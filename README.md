@@ -35,6 +35,14 @@ Three things shape Spica.
   audio; the picker keeps programming by default. A listener joining mid-track gets the
   current track cue-in'ed at its position, cutting straight to the new track instead of
   crossfading the parked old one. Encoders only run while a mount is open.
+- **Outro-aware crossfades, controlled per station.** The worker stores one compact
+  loudness scan per track; the picker turns it into cue points using the station's
+  preset (`off`, `gentle`, `standard`, `aggressive`) and optional intro/outro trim
+  caps. Leading and trailing quiet sections are trimmed, and the next track starts where
+  the current track's outro begins. Changing a station's transition policy needs no
+  re-analysis. Tracks without a scan play the fixed crossfade with no gain, and the
+  picker's queue, fallback rotations and synthetic handoffs never decode audio for
+  analysis. See [Streams and station identity](docs/streams.md).
 - **Trained ranker.** Each track is picked from the acoustic features of the tracks
   before it with a ranker trained from the ground up on real radio stations. The model
   is tiny and runs on any small system with minimal CPU use. See
@@ -46,9 +54,12 @@ Three things shape Spica.
   Essentia extractor, rebuilt and patched to run as fast as possible. See
   [The bundled Essentia extractor](docs/extractor.md) and
   [Trained models and training data](docs/models.md).
-- **Replay gain.** The extractor's replay gain becomes a static gain per track
-  targeting −14 LUFS, with the lift clamped at +6 dB and the cut at −12 dB.
-  `SPICA_LOUDNESS=0` turns it off and `SPICA_LOUDNESS_TARGET` changes the target.
+- **Loudness gain.** The ffmpeg loudness scan gives each track an EBU R128
+  integrated loudness and true peak, which become a static gain targeting −14 LUFS.
+  Positive gain stops at the true-peak headroom below the −1 dBTP ceiling; cuts follow
+  the target without a fixed clamp. `SPICA_LOUDNESS=0` turns it off,
+  `SPICA_LOUDNESS_TARGET` changes the target and `SPICA_LOUDNESS_CEILING` the peak
+  ceiling.
 
 ## Quick start
 

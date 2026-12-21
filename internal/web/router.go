@@ -126,6 +126,7 @@ func Handler() http.Handler {
 	mux.HandleFunc("POST /admin/new-station", admin(handleAdminStationCreate))
 	mux.HandleFunc("GET /admin/stations/{station_id}/library", admin(handleAdminStationLibraryGet))
 	mux.HandleFunc("POST /admin/stations/{station_id}/library", admin(handleAdminStationLibraryAction))
+	mux.HandleFunc("POST /admin/stations/{station_id}/library/options", admin(handleAdminStationLibraryOptions))
 	mux.HandleFunc("GET /admin/stations/{station_id}", admin(handleAdminStationForm))
 	mux.HandleFunc("POST /admin/stations/{station_id}", admin(handleAdminStationSave))
 	mux.HandleFunc("POST /admin/stations/{station_id}/logo", admin(handleAdminStationLogo))

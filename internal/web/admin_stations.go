@@ -272,6 +272,10 @@ type stationFormData struct {
 	penalizeYear       string
 	penalizeArtist     string
 	penalizeTransition string
+	cuePreset          string
+	cueMaxIntroTrim    string
+	cueMaxOutroTrim    string
+	cueMaxOverlap      string
 	yearFrom           string
 	yearTo             string
 	minDuration        string
@@ -327,6 +331,10 @@ func stationFormFromRequest(r *http.Request) stationFormData {
 		penalizeYear:       postValue(r, "penalize_year"),
 		penalizeArtist:     postValue(r, "penalize_artist"),
 		penalizeTransition: postValue(r, "penalize_transition"),
+		cuePreset:          postValue(r, "cue_preset"),
+		cueMaxIntroTrim:    postValue(r, "cue_max_intro_trim"),
+		cueMaxOutroTrim:    postValue(r, "cue_max_outro_trim"),
+		cueMaxOverlap:      postValue(r, "cue_max_overlap"),
 		yearFrom:           postValue(r, "year_from"),
 		yearTo:             postValue(r, "year_to"),
 		minDuration:        postValue(r, "min_duration"),
@@ -377,6 +385,32 @@ func pickTemperature(value string) float64 {
 		return 5.0
 	}
 	return number
+}
+
+func cuePreset(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "off", "gentle", "standard", "aggressive":
+		return strings.ToLower(strings.TrimSpace(value))
+	}
+	return "standard"
+}
+
+func cueSeconds(value string, max float64) any {
+	f := parseOptionalFloat(value)
+	if f == nil {
+		return nil
+	}
+	v := *f
+	if v < 0 {
+		v = 0
+	}
+	if v > max {
+		v = max
+	}
+	if v == 0 {
+		return nil
+	}
+	return v
 }
 
 func flagValue(value string) bool {
@@ -523,6 +557,10 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["penalize_year"] = flagValue(f.penalizeYear)
 	item["penalize_artist"] = flagValue(f.penalizeArtist)
 	item["penalize_transition"] = flagValue(f.penalizeTransition)
+	item["cue_preset"] = cuePreset(f.cuePreset)
+	item["cue_max_intro_trim"] = cueSeconds(f.cueMaxIntroTrim, 3600)
+	item["cue_max_outro_trim"] = cueSeconds(f.cueMaxOutroTrim, 3600)
+	item["cue_max_overlap"] = cueSeconds(f.cueMaxOverlap, 60)
 
 	afterTags := config.ParseTags(cleanTags)
 	return !sliceEqual(beforeStreams, wantedStreams) ||
@@ -745,6 +783,7 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"penalize_year":       true,
 		"penalize_artist":     true,
 		"penalize_transition": false,
+		"cue_preset":          "standard",
 		"year_from":           nil,
 		"year_to":             nil,
 		"min_duration":        nil,

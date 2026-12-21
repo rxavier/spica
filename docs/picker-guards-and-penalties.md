@@ -65,6 +65,9 @@ popularity profile or not-yet-analysed tag is left alone. The legacy
 | `always_pick` | `true` | keep programming even when nobody is listening |
 | `penalize_genre` / `penalize_year` / `penalize_artist` | off / on / on | soft recency-weighted repeat penalties |
 | `penalize_transition` | `false` | soft penalty on abrupt tag and BPM jumps from the track on air |
+| `cue_preset` | `standard` | transition cue policy: `off`, `gentle`, `standard` or `aggressive` |
+| `cue_max_intro_trim` / `cue_max_outro_trim` | no cap | optional seconds cap on intro/outro trimming |
+| `cue_max_overlap` | preset | optional override for the maximum crossfade overlap in seconds |
 
 A track is playable when it has a non-empty URI and its known duration is at least
 the global 30 s floor (`config.MinTrackS`). Unknown duration is allowed.

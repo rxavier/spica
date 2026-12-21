@@ -123,20 +123,21 @@
   });
 
   // A filter is not a form submission. Enter belongs to the search field's own
-  // htmx trigger, and nowhere else in this panel.
-  document.querySelectorAll(".lib-controls input, .lib-controls select").forEach(
-    function (control) {
-      control.addEventListener("keydown", function (event) {
-        if (event.key !== "Enter") return;
-        event.preventDefault();
-        if (control.classList.contains("lib-search")) {
-          // Native search fires on Enter; preventDefault on keydown can swallow
-          // it, so hand htmx the event it is listening for.
-          control.dispatchEvent(new Event("search", { bubbles: true }));
-        }
-      });
+  // htmx trigger, and nowhere else in this panel. Delegated so controls inserted
+  // later (the lazy track options) get the same guard.
+  document.addEventListener("keydown", function (event) {
+    if (event.key !== "Enter") return;
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const control = target.closest(".lib-controls input, .lib-controls select");
+    if (!control) return;
+    event.preventDefault();
+    if (control.classList.contains("lib-search")) {
+      // Native search fires on Enter; preventDefault on keydown can swallow
+      // it, so hand htmx the event it is listening for.
+      control.dispatchEvent(new Event("search", { bubbles: true }));
     }
-  );
+  });
 
   // A row action swaps the table fragment, which replaces the scroll container
   // and would otherwise jump the reader back to the first row. Filter changes
@@ -227,4 +228,45 @@
   document.addEventListener("htmx:after:swap", applyFacets);
   document.addEventListener("htmx:after:settle", applyFacets);
   applyFacets();
+
+  // The track dropdown holds thousands of options; load them only when the
+  // dropdown is opened. The toggle event does not bubble, so listen in capture
+  // phase on the document; this also survives htmx navigation.
+  document.addEventListener("toggle", function (event) {
+    const details = event.target;
+    if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+    const holder = details.querySelector("[data-options-src]");
+    if (!holder || holder.dataset.loaded === "1" || holder.dataset.loading === "1") return;
+    const box = details.closest("[data-multiselect]");
+    const form = details.closest("form");
+    holder.dataset.loading = "1";
+    const hint = holder.querySelector(".ms-options-hint");
+    if (hint) hint.textContent = "Loading tracks…";
+    const body = form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
+    fetch(holder.dataset.optionsSrc, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/x-www-form-urlencoded"},
+      body: body
+    }).then(function (response) {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      if (response.redirected || response.headers.get("X-Spica-Fragment") !== "1") {
+        throw new Error("session expired");
+      }
+      return response.text();
+    }).then(function (html) {
+      holder.innerHTML = html;
+      holder.dataset.loaded = "1";
+      holder.dataset.loading = "";
+      if (box) box.dispatchEvent(new CustomEvent("ms:refresh"));
+      applyFacets();
+      const filter = box ? box.querySelector(".ms-filter") : null;
+      if (filter && filter.value.trim() !== "") {
+        filter.dispatchEvent(new Event("input"));
+      }
+    }).catch(function () {
+      holder.dataset.loading = "";
+      if (hint) hint.textContent = "Could not load tracks; close and reopen to retry.";
+    });
+  }, true);
 })();

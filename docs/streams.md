@@ -2,7 +2,7 @@
 
 Spica publishes each station as live Icecast streams and describes them to players,
 directories and playlists. This document covers the mounts, listener URLs, audio
-metadata, station identity fields and replay gain. The full route list is in
+metadata, station identity fields, transitions and loudness gain. The full route list is in
 [HTTP API](api.md), and client-specific behaviour is in
 [Internet radio clients](radio-clients.md).
 
@@ -82,22 +82,75 @@ the source connects. Language and country are read live and cost nothing.
 Changing the set of streams also regenerates `spica.liq` and restarts the mixer: a few
 seconds of silence on every station, not just the edited one.
 
-## Replay gain
+## Transitions and cue points
+
+The worker stores one compact loudness scan per track during analysis: EBU R128
+momentary loudness at 10 Hz from FFmpeg's `ebur128` filter (with frame timestamps),
+held as 16-bit values in `analysis.db` (`track_loudness`). That is a one-time pass;
+`loudness` is also a background job that backfills tracks analysed before loudness
+scans existed. When a track has no scan, the picker disables Liquidsoap's autocue on
+the request and plays it with the fixed crossfade and no gain, so live playback
+matches the off-air clock and handoff without decoding audio on the mixer.
+
+For a scanned track, the picker applies the station's cue policy and annotates each
+request with Liquidsoap's cue metadata (`liq_autocue`, `liq_cue_in`, `liq_cue_out`,
+`liq_fade_*`, `liq_cross_*`). Liquidsoap honours those annotations directly and
+disables autocue for that request, so the mixer no longer decodes audio to find the
+cue points and changing a station's policy takes effect on the next queued track
+without re-analysing anything. The calculation follows Liquidsoap 2.4.6's internal
+autocue algorithm and defaults, so the standard preset produces the same cue points
+the mixer used to compute itself.
+
+Station controls live in the console's **Transitions** panel and in `stations.json`:
+
+| field | default | what it does |
+|---|---|---|
+| `cue_preset` | `standard` | `off`, `gentle`, `standard` or `aggressive`: thresholds for quiet intros/outros, the outro cross point, the maximum overlap (6 s standard, 8 s aggressive) and whether long sustained endings are protected |
+| `cue_max_intro_trim` | no cap | optional maximum seconds trimmed from the start of a track |
+| `cue_max_outro_trim` | no cap | optional maximum seconds trimmed from the end of a track |
+| `cue_max_overlap` | preset | optional maximum crossfade overlap in seconds |
+
+The caps are for protecting long quiet codas or uniformly quiet material from aggressive
+presets. Because the thresholds are relative to each track's own integrated loudness, a
+quiet master is not trimmed just for being quiet; `gentle` keeps more quiet music, and
+`off` reintroduces the fixed three-second crossfade.
+
+- **Spica's gain still wins.** `settings.autocue.amplify_behavior := "ignore"` keeps
+  the picker's `liq_amplify` annotation; a track without a loudness scan plays
+  untouched until the backfill reaches it.
+- **Fallback rotation.** Rotation tracks get the same picker-computed cues. A track
+  without a scan carries `liq_disable_autocue="1"` instead, because a playlist
+  resolves its head even while its station is off air and the mixer must not decode it
+  for analysis while nobody is listening. The picker queue uses the same opt-out for
+  unscanned tracks, keeping live and synthetic timelines identical.
+- **Synthetic handoffs.** When a listener joins an empty station, the current synthetic
+  track is queued at its elapsed position with the cue-out and fades preserved,
+  `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
+  never waits for analysis. The synthetic clock also uses the effective cued duration,
+  not the raw catalog duration.
+- Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of
+  the two autocue asks for, so an off-air station does not resolve extra rotation
+  tracks. One is enough to analyse a fallback request while the current track plays.
+
+## Gain
 
 A library is a pile of masters cut at different levels, and a station plays them back
-to back. The extractor reports one replay gain per track; Spica turns it into a static
-gain on the request, as Liquidsoap's `liq_amplify` annotation, before the crossfade.
+to back. The worker's loudness scan already measures each track's EBU R128 integrated loudness
+and true peak with ffmpeg; Spica turns those into a static gain on the request, as
+Liquidsoap's `liq_amplify` annotation, before the crossfade. Changing the gain target or
+peak ceiling needs no re-analysis.
 
-- **Target** −14 LUFS. ReplayGain's reference is −18, so a track is lifted 4 dB from its
-  reported gain.
-- **Clamps.** A lift stops at +6 dB and a cut at −12 dB. The extractor reports no peak,
-  so the lift is capped conservatively rather than computed from headroom.
-- **No gain, no change.** A track without features plays untouched.
+- **Target** −14 LUFS: gain is `target − integrated loudness`.
+- **True-peak headroom.** Positive gain stops at `ceiling − true peak`; the default
+  ceiling is −1 dBTP. Cuts are not clamped — the target decides them.
+- **No scan, no gain.** A track whose loudness scan has not been computed yet plays
+  untouched until the `loudness` job processes it. There is no fallback to the
+  Essentia extractor's legacy ReplayGain value.
 
-`SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` sets the target. The
-+6/−12 dB clamps are fixed safety margins in `internal/config/config.go`. The gain comes
-from the same feature pass as the rest of the analysis; there is no separate loudness
-measurement job.
+`SPICA_LOUDNESS=0` turns the gain off, `SPICA_LOUDNESS_TARGET` changes the target and
+`SPICA_LOUDNESS_CEILING` changes the true-peak ceiling. The gain comes from the same
+ffmpeg scan as the cue points; the Essentia extractor still reports its own ReplayGain
+for its feature rows, but the picker does not use it.
 
 ## Related docs
 
