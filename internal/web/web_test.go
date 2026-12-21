@@ -1682,11 +1682,17 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 		t.Fatalf("missing marker not honoured: %v", hits)
 	}
 	mu.Unlock()
-	// A failed missing-marker write is logged and still returns 404.
-	if err := os.MkdirAll(filepath.Join(e.state, "art", "alb3.none.tmp"), 0o755); err != nil {
+	// A failed missing-marker write is logged and still returns 404. A
+	// non-empty stale directory at the marker path makes the final rename fail.
+	blocker := filepath.Join(e.state, "art", "alb3.none")
+	if err := os.MkdirAll(blocker, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(e.state, "art", "alb3.none.tmp", "blocker"), []byte("x"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(blocker, "blocker"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(blocker, old, old); err != nil {
 		t.Fatal(err)
 	}
 	var logBuf bytes.Buffer
@@ -1697,8 +1703,8 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 	if rec.Code != 404 {
 		t.Fatalf("missing art with marker write failure => %d", rec.Code)
 	}
-	if _, err := os.Stat(filepath.Join(e.state, "art", "alb3.none")); !os.IsNotExist(err) {
-		t.Fatalf("missing marker should not exist after failed write: %v", err)
+	if info, err := os.Stat(blocker); err != nil || info.Mode().IsRegular() {
+		t.Fatalf("missing marker should not have become a regular file: %v %v", info, err)
 	}
 	if !strings.Contains(logBuf.String(), "write missing-cover marker failed") {
 		t.Fatalf("missing marker write failure not logged: %q", logBuf.String())
@@ -1944,14 +1950,14 @@ func TestStationRenameFailedSaveLeavesState(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// Make atomic.Write(stations.json) fail after rawStations succeeds.
-	trap := filepath.Join(e.cfg, "stations.json.tmp")
-	if err := os.MkdirAll(filepath.Join(trap, "blocker"), 0o755); err != nil {
+	// Make writing into the config directory fail after rawStations succeeds.
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only config directory")
+	}
+	if err := os.Chmod(e.cfg, 0o555); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(trap, "blocker", "keep"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(func() { _ = os.Chmod(e.cfg, 0o755) })
 	rec := e.do(http.MethodPost, "/admin/stations/example",
 		url.Values{"name": {"Example"}, "new_id": {"renamed"}, "stream_codec": {"mp3"}}.Encode(),
 		"application/x-www-form-urlencoded", cookie)
@@ -2078,20 +2084,15 @@ func TestApplyStationScriptMessages(t *testing.T) {
 	if err := os.WriteFile(path, valid, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	target := filepath.Join(t.TempDir(), "spica.liq")
-	t.Setenv("SPICA_LIQ", target)
-	if err := os.MkdirAll(target+".tmp", 0o755); err != nil {
+	parentFile := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(parentFile, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(target+".tmp", "blocker"), []byte("x"), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SPICA_LIQ", filepath.Join(parentFile, "spica.liq"))
 	if msg := applyStationScript(); msg != "could not write spica.liq" {
 		t.Fatalf("script write failure message = %q", msg)
 	}
-	if err := os.RemoveAll(target + ".tmp"); err != nil {
-		t.Fatal(err)
-	}
+	t.Setenv("SPICA_LIQ", filepath.Join(t.TempDir(), "spica.liq"))
 	oldClose := mixerClose
 	mixerClose = func() { panic("boom") }
 	defer func() { mixerClose = oldClose }()
