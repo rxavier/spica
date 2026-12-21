@@ -5,6 +5,7 @@ package jsonval
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
 // Truthy reports whether a decoded JSON value counts as present.
@@ -51,4 +52,34 @@ func String(v any) string {
 		return s
 	}
 	return fmt.Sprint(v)
+}
+
+// PyString mirrors Python's str() for JSON-shaped values: bools render as
+// True/False, numbers use Python-style formatting, and nil is empty.
+func PyString(v any) string {
+	switch x := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return x
+	case bool:
+		if x {
+			return "True"
+		}
+		return "False"
+	case float64:
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	case float32:
+		return strconv.FormatFloat(float64(x), 'f', -1, 32)
+	case int:
+		return strconv.Itoa(x)
+	case int64:
+		return strconv.FormatInt(x, 10)
+	case json.Number:
+		return x.String()
+	case []byte:
+		return string(x)
+	default:
+		return fmt.Sprint(x)
+	}
 }

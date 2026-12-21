@@ -3,8 +3,10 @@ package web
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -22,6 +24,7 @@ import (
 
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/enrich"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/ledger"
@@ -1614,6 +1617,57 @@ func TestAdminSubtreeRequiresSessionAndRootProcessRoutesAreGone(t *testing.T) {
 		if rec.Code != http.StatusNotFound && rec.Code != http.StatusMethodNotAllowed {
 			t.Fatalf("legacy %s %s => %d %s", target.method, target.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+func TestEnrichReportsProviderLookupErrors(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Song", "Artist", "Album", 2020, 200)
+	if _, err := conn.Exec(`UPDATE tracks SET artist_id='art-1', mbz_album='rel-1' WHERE id='t1'`); err != nil {
+		t.Fatal(err)
+	}
+	oldSubsonic := enrich.SubsonicGetArtist
+	oldMBGet := enrich.MBGet
+	oldSleep := enrich.Sleep
+	enrich.SubsonicGetArtist = func(context.Context, string) (map[string]any, error) {
+		return nil, errors.New("navidrome unavailable")
+	}
+	enrich.MBGet = func(string) (any, error) {
+		return nil, errors.New("musicbrainz unavailable")
+	}
+	enrich.Sleep = func(time.Duration) {}
+	t.Cleanup(func() {
+		enrich.SubsonicGetArtist = oldSubsonic
+		enrich.MBGet = oldMBGet
+		enrich.Sleep = oldSleep
+		enrich.ResetThrottle()
+	})
+	enrich.ResetThrottle()
+	cookie := e.login(t)
+	var logBuf bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
+	rec := e.do(http.MethodPost, "/admin/api/enrich", "", "", cookie)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/admin/api/enrich => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("/admin/api/enrich body: %v", err)
+	}
+	if body["from_navidrome"] != float64(0) || body["musicbrainz_resolved"] != float64(0) ||
+		body["requested"] != float64(1) || body["failed"] != float64(2) {
+		t.Fatalf("/admin/api/enrich body = %#v", body)
+	}
+	logs := logBuf.String()
+	if !strings.Contains(logs, "lookup Navidrome artist MBID") ||
+		!strings.Contains(logs, "lookup release artist MBID") {
+		t.Fatalf("lookup failures not logged distinctly: %q", logs)
+	}
+	if strings.Contains(logs, "remember") {
+		t.Fatalf("lookup failures logged as remember failures: %q", logs)
 	}
 }
 

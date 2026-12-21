@@ -234,7 +234,13 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	resolved := 0
 	failed := 0
 	for _, row := range outstanding {
-		if mbid := enrich.NavidromeArtistMBID(row.ArtistID); mbid != "" {
+		mbid, err := enrich.NavidromeArtistMBIDContext(r.Context(), row.ArtistID)
+		if err != nil {
+			log.Printf("web: lookup Navidrome artist MBID for %q failed: %v", row.Artist, err)
+			failed++
+			continue
+		}
+		if mbid != "" {
 			if err := enrich.RememberMBID(conn, row.Artist, mbid, "navidrome"); err != nil {
 				log.Printf("web: remember MBID for %q failed: %v", row.Artist, err)
 				failed++
@@ -253,7 +259,13 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	}
 	ok := 0
 	for _, row := range todo {
-		if mbid, _ := enrich.MBReleaseArtist(row.Album); mbid != "" {
+		mbid, _, err := enrich.MBReleaseArtistE(row.Album)
+		if err != nil {
+			log.Printf("web: lookup release artist MBID for %q failed: %v", row.Artist, err)
+			failed++
+			continue
+		}
+		if mbid != "" {
 			if err := enrich.RememberMBID(conn, row.Artist, mbid, "musicbrainz-release"); err != nil {
 				log.Printf("web: remember release artist MBID for %q failed: %v", row.Artist, err)
 				failed++

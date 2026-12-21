@@ -246,6 +246,48 @@ func TestProviderContextCancellation(t *testing.T) {
 	if _, err := LBPopularityContext(ctx, []string{"a"}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("LBPopularityContext err = %v, want context.Canceled", err)
 	}
+	if _, _, err := MBReleaseYearContext(ctx, "rel-1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MBReleaseYearContext err = %v, want context.Canceled", err)
+	}
+	if _, _, err := MBSearchReleaseYearContext(ctx, "Band", "Record"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MBSearchReleaseYearContext err = %v, want context.Canceled", err)
+	}
+	if _, err := MBRecordingYearContext(ctx, "rec-1"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MBRecordingYearContext err = %v, want context.Canceled", err)
+	}
+	if _, _, err := MBSearchRecordingYearContext(ctx, "Band", "Song"); !errors.Is(err, context.Canceled) {
+		t.Fatalf("MBSearchRecordingYearContext err = %v, want context.Canceled", err)
+	}
+}
+
+func TestYearContextCancelsInFlight(t *testing.T) {
+	started := make(chan struct{})
+	var once sync.Once
+	fakeMB(t, func(w http.ResponseWriter, r *http.Request) {
+		once.Do(func() { close(started) })
+		<-r.Context().Done()
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errc := make(chan error, 1)
+	go func() {
+		_, _, err := MBReleaseYearContext(ctx, "rel-1")
+		errc <- err
+	}()
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("year request never started")
+	}
+	cancel()
+	select {
+	case err := <-errc:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("err = %v, want context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("MBReleaseYearContext did not return after cancellation")
+	}
 }
 
 func TestMBReleaseArtistEError(t *testing.T) {

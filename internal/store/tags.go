@@ -5,23 +5,21 @@ import (
 	"errors"
 	"math"
 	"strings"
+
+	"github.com/rxavier/spica/internal/tags"
 )
 
 // Targets is the fixed tagger output order, matching track_tags columns.
-var Targets = [9]string{
-	"valence",
-	"energy",
-	"danceability",
-	"instrumentalness",
-	"acousticness",
-	"speechiness",
-	"liveness",
-	"tempo",
-	"loudness",
-}
+var Targets = func() [tags.TargetCount]string {
+	var out [tags.TargetCount]string
+	if copy(out[:], tags.Targets) != len(out) {
+		panic("store: tag target list does not match target count")
+	}
+	return out
+}()
 
 // TargetCount is the number of tagger targets.
-const TargetCount = 9
+const TargetCount = tags.TargetCount
 
 // TagColumns is the SQL column list for Targets.
 var TagColumns = strings.Join(Targets[:], ", ")

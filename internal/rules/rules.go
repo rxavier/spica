@@ -549,22 +549,6 @@ func StationMatchWith(db *sql.DB, st *config.Station, matcher ...Matcher) ([]*mo
 	return tracks, true, nil
 }
 
-// StationMatch is StationMatchWith returning just (rows, fallback).
-func StationMatch(db *sql.DB, st *config.Station, matcher ...Matcher) ([]*model.Track, bool) {
-	rows, fallback, err := StationMatchWith(db, st, matcher...)
-	if err != nil {
-		Warnf("WARNING station %s: %v\n", st.ID, err)
-		return nil, fallback
-	}
-	return rows, fallback
-}
-
-// RowsForStation returns the station's playable rows.
-func RowsForStation(db *sql.DB, st *config.Station, matcher ...Matcher) []*model.Track {
-	rows, _ := StationMatch(db, st, matcher...)
-	return rows
-}
-
 // PlayableMatches returns the playable rows the station rules actually select,
 // without the empty-station fallback. The console uses it for previews and save
 // validation.

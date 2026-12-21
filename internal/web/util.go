@@ -2,42 +2,19 @@ package web
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"unicode/utf8"
+
+	"github.com/rxavier/spica/internal/jsonval"
 )
 
 // pyStr mirrors Python's str() for the JSON-shaped values this package passes
 // around (strings, numbers, bools, nil).
 func pyStr(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case float32:
-		return strconv.FormatFloat(float64(x), 'f', -1, 32)
-	case int:
-		return strconv.Itoa(x)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case json.Number:
-		return x.String()
-	case []byte:
-		return string(x)
-	default:
-		return fmt.Sprint(x)
-	}
+	return jsonval.PyString(v)
 }
 
 func asFloat(v any) (float64, bool) {

@@ -12,13 +12,13 @@ package navidrome
 import (
 	"database/sql"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
 	"github.com/rxavier/spica/internal/db"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/store"
@@ -81,29 +81,7 @@ func Connect(dbPath string) (*sql.DB, error) {
 // coercions accept both). These helpers reproduce those coercions on top of
 // decoding into map[string]any.
 func looseString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	case float64:
-		return strconv.FormatFloat(x, 'f', -1, 64)
-	case float32:
-		return strconv.FormatFloat(float64(x), 'f', -1, 32)
-	case int:
-		return strconv.Itoa(x)
-	case int64:
-		return strconv.FormatInt(x, 10)
-	case json.Number:
-		return x.String()
-	case bool:
-		if x {
-			return "True"
-		}
-		return "False"
-	default:
-		return fmt.Sprint(x)
-	}
+	return jsonval.PyString(v)
 }
 
 func looseTruthy(v any) bool {

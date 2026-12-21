@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/tags"
 )
 
@@ -437,7 +438,7 @@ func asStringSlice(v any) []string {
 	case []string:
 		return x
 	default:
-		text := asString(x)
+		text := jsonval.String(x)
 		if text == "" {
 			return nil
 		}
@@ -454,13 +455,6 @@ func asIntPtr(v any) *int {
 		return &n
 	}
 	return nil
-}
-
-func asString(v any) string {
-	if v == nil {
-		return ""
-	}
-	return fmt.Sprint(v)
 }
 
 func pyTruthy(v any) bool {
@@ -563,13 +557,13 @@ func parseTagRanges(v any) map[string]TagRange {
 // defaults LoadStations applies.
 func StationFromMap(item map[string]any) (*Station, error) {
 	st := &Station{
-		ID:                 asString(item["id"]),
-		Name:               asString(item["name"]),
-		Tagline:            strings.TrimSpace(asString(item["tagline"])),
+		ID:                 jsonval.String(item["id"]),
+		Name:               jsonval.String(item["name"]),
+		Tagline:            strings.TrimSpace(jsonval.String(item["tagline"])),
 		Tags:               ParseTags(item["tags"]),
-		Language:           strings.TrimSpace(asString(item["language"])),
-		Country:            strings.ToUpper(strings.TrimSpace(asString(item["country"]))),
-		Logo:               strings.TrimSpace(asString(item["logo"])),
+		Language:           strings.TrimSpace(jsonval.String(item["language"])),
+		Country:            strings.ToUpper(strings.TrimSpace(jsonval.String(item["country"]))),
+		Logo:               strings.TrimSpace(jsonval.String(item["logo"])),
 		IncludeGenres:      asStringSlice(item["include_genres"]),
 		ExcludeGenres:      asStringSlice(item["exclude_genres"]),
 		IncludeArtists:     asStringSlice(item["include_artists"]),
@@ -584,9 +578,9 @@ func StationFromMap(item map[string]any) (*Station, error) {
 		MaxPopularity:      asIntPtr(item["max_popularity"]),
 		TagRanges:          parseTagRanges(item["tag_ranges"]),
 		Streams:            ParseCodecs(item["streams"]),
-		PickMode:           strings.ToLower(asString(item["pick_mode"])),
+		PickMode:           strings.ToLower(jsonval.String(item["pick_mode"])),
 		PenalizeTransition: boolField(item, "penalize_transition", false),
-		CuePreset:          strings.ToLower(strings.TrimSpace(asString(item["cue_preset"]))),
+		CuePreset:          strings.ToLower(strings.TrimSpace(jsonval.String(item["cue_preset"]))),
 		CueMaxIntroTrim:    floatField(item, "cue_max_intro_trim", 0),
 		CueMaxOutroTrim:    floatField(item, "cue_max_outro_trim", 0),
 		CueMaxOverlap:      floatField(item, "cue_max_overlap", 0),
