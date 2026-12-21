@@ -45,7 +45,30 @@ func EnsureJobSchema(conn *sql.DB) error {
 )`); err != nil {
 			return err
 		}
-		_, err := tx.Exec("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status)")
+		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status)"); err != nil {
+			return err
+		}
+		// Older builds could race jobs.Create and leave more than one pending
+		// row of a kind. Keep the oldest so the unique guard can be installed.
+		var indexed int
+		if err := tx.QueryRow(
+			"SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = 'jobs_one_pending_kind'",
+		).Scan(&indexed); err != nil {
+			return err
+		}
+		if indexed == 0 {
+			if _, err := tx.Exec(`DELETE FROM jobs
+				WHERE status IN ('queued','running')
+				  AND id NOT IN (
+				    SELECT MIN(id) FROM jobs
+				    WHERE status IN ('queued','running')
+				    GROUP BY kind
+				  )`); err != nil {
+				return err
+			}
+		}
+		_, err := tx.Exec(`CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_pending_kind
+			ON jobs(kind) WHERE status IN ('queued','running')`)
 		return err
 	})
 }
@@ -109,6 +132,35 @@ func InsertJob(conn *sql.DB, kind string, createdAt int64) (int64, error) {
 		return 0, err
 	}
 	return res.LastInsertId()
+}
+
+// CreateJob queues a job unless one of the same kind is already queued or
+// running, returning the id of the pending or newly inserted job. The partial
+// unique index makes the check and insert one statement, safe across processes.
+func CreateJob(conn *sql.DB, kind string, createdAt int64) (int64, error) {
+	for {
+		res, err := conn.Exec(
+			"INSERT OR IGNORE INTO jobs (kind, status, created_at) VALUES (?, 'queued', ?)",
+			kind, createdAt)
+		if err != nil {
+			return 0, err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return 0, err
+		}
+		if n > 0 {
+			return res.LastInsertId()
+		}
+		pending, err := PendingJob(conn, kind)
+		if err != nil {
+			return 0, err
+		}
+		if pending != nil {
+			return *pending, nil
+		}
+		// The conflicting job finished between the insert and lookup; retry.
+	}
 }
 
 // ClaimJob atomically takes the oldest queued job, returning nil when none.

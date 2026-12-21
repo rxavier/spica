@@ -113,15 +113,19 @@ func ForQueueURI(st *config.Station, trackID, uri string) string {
 
 // ForPoolURIWithRow annotates a fallback-rotation request using an already
 // loaded loudness row, avoiding a per-track query during pool rebuilds.
-func ForPoolURIWithRow(st *config.Station, trackID, uri string, row *store.LoudnessRow) string {
+func ForPoolURIWithRow(st *config.Station, uri string, row *store.LoudnessRow) string {
 	if uri == "" {
 		return uri
+	}
+	policy := PolicyFor(st)
+	if policy.Disabled() {
+		return gain.WithoutAutocue(uri)
 	}
 	scan := FromRow(row)
 	if scan == nil {
 		return gain.WithoutAutocue(uri)
 	}
-	if c, ok := Compute(scan, PolicyFor(st)); ok {
+	if c, ok := Compute(scan, policy); ok {
 		return gain.WithAnnotations(uri, c.Metadata())
 	}
 	return gain.WithoutAutocue(uri)
@@ -129,14 +133,7 @@ func ForPoolURIWithRow(st *config.Station, trackID, uri string, row *store.Loudn
 
 // ForPoolURI annotates a fallback-rotation request using a single lookup.
 func ForPoolURI(st *config.Station, trackID, uri string) string {
-	if uri == "" {
-		return uri
-	}
-	c, ok := CueFor(st, trackID)
-	if !ok {
-		return gain.WithoutAutocue(uri)
-	}
-	return gain.WithAnnotations(uri, c.Metadata())
+	return ForQueueURI(st, trackID, uri)
 }
 
 // ForHandoffURI builds a synthetic off-air handoff request. With a loudness
@@ -153,9 +150,6 @@ func ForHandoffURI(st *config.Station, trackID, uri string, elapsed float64) str
 	}
 	if c, ok := CueFor(st, trackID); ok {
 		rawStart := c.CueIn + elapsed
-		if rawStart < c.CueIn {
-			rawStart = c.CueIn
-		}
 		if rawStart > c.CueOut {
 			rawStart = c.CueOut
 		}

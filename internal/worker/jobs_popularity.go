@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"database/sql"
+	"strconv"
 	"time"
 
 	"github.com/rxavier/spica/internal/enrich"
@@ -15,9 +16,11 @@ func MissingPopularity(conn *sql.DB) (int, error) {
 }
 
 func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
-	_ = ctx
 	if log == nil {
 		log = func(string) {}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	todo, err := store.TracksMissingPopularity(conn)
 	if err != nil {
@@ -30,6 +33,9 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 	}
 	stored := 0
 	for i := 0; i < len(todo); i += 100 {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		end := i + 100
 		if end > len(todo) {
 			end = len(todo)
@@ -40,6 +46,9 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 			mbids[j] = r.MbzRecording
 		}
 		found := enrich.LBPopularity(mbids)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		now := time.Now().Unix()
 		rows := make([]store.PopularityEntry, 0, len(batch))
 		for _, r := range batch {
@@ -61,7 +70,10 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 			done = total
 		}
 		_ = jobs.Progress(conn, jobID, done, total)
-		log("popularity: " + itoa(done) + "/" + itoa(total) + " (" + itoa(stored) + " stored)")
+		log("popularity: " + strconv.Itoa(done) + "/" + strconv.Itoa(total) + " (" + strconv.Itoa(stored) + " stored)")
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return map[string]any{"tracks": total, "stored": stored}, nil
 }

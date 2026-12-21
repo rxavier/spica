@@ -11,6 +11,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 
 	"golang.org/x/crypto/blake2b"
 
@@ -60,23 +61,13 @@ func (h *minHeapByKey) Pop() any {
 	return item
 }
 
-type waitHeap []heapItem
+var poolLocks sync.Map // map[string]*sync.Mutex keyed by pool file path
 
-func (h waitHeap) Len() int { return len(h) }
-func (h waitHeap) Less(i, j int) bool {
-	if h[i].key != h[j].key {
-		return h[i].key < h[j].key
-	}
-	return h[i].index < h[j].index
-}
-func (h waitHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
-func (h *waitHeap) Push(x any)   { *h = append(*h, x.(heapItem)) }
-func (h *waitHeap) Pop() any {
-	old := *h
-	n := len(old)
-	item := old[n-1]
-	*h = old[:n-1]
-	return item
+func lockPool(st *config.Station) func() {
+	value, _ := poolLocks.LoadOrStore(st.PoolFile(), &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 func randomSalt() uint64 {
@@ -124,7 +115,7 @@ func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtist
 	}
 
 	available := &minHeapByKey{}
-	deferred := &waitHeap{}
+	deferred := &minHeapByKey{}
 	taken := make([]bool, len(rows))
 	for index, row := range rows {
 		artist := artistOf(row)
@@ -263,6 +254,8 @@ func rewrite(st *config.Station, lines []string) error {
 }
 
 func rotateAfter(st *config.Station, trackID string) (bool, error) {
+	unlock := lockPool(st)
+	defer unlock()
 	lines, err := readPool(st)
 	if err != nil {
 		return false, err
@@ -285,6 +278,8 @@ func rotateAfter(st *config.Station, trackID string) (bool, error) {
 }
 
 func rotateTo(st *config.Station, trackID string) (bool, error) {
+	unlock := lockPool(st)
+	defer unlock()
 	lines, err := readPool(st)
 	if err != nil {
 		return false, err
@@ -382,12 +377,12 @@ func rawPoolURL(line string) string {
 	return ""
 }
 
-func poolLine(st *config.Station, id, raw string, row *store.LoudnessRow) string {
+func poolLine(st *config.Station, raw string, row *store.LoudnessRow) string {
 	var measure *gain.Measurement
 	if row != nil {
 		measure = &gain.Measurement{IntegratedLUFS: row.Integrated, TruePeakDBTP: row.TruePeak}
 	}
-	return cues.ForPoolURIWithRow(st, id, gain.Annotate(raw, measure), row)
+	return cues.ForPoolURIWithRow(st, gain.Annotate(raw, measure), row)
 }
 
 // ApplyCues rebuilds every fallback rotation line from its raw track URI and
@@ -398,40 +393,46 @@ func ApplyCues(stations []*config.Station, log func(string)) error {
 	rows := loadLoudnessRows()
 	var errs []error
 	for _, st := range stations {
-		lines, err := readPool(st)
-		if err != nil {
-			errs = append(errs, fmt.Errorf("pool %s: read: %w", st.ID, err))
-			continue
-		}
-		if len(lines) == 0 {
-			continue
-		}
-		changed := false
-		for i, line := range lines {
-			id := subsonic.SongID(line)
-			raw := rawPoolURL(line)
-			if id == "" || raw == "" {
-				continue
+		if err := func() error {
+			unlock := lockPool(st)
+			defer unlock()
+			lines, err := readPool(st)
+			if err != nil {
+				return fmt.Errorf("pool %s: read: %w", st.ID, err)
 			}
-			var row *store.LoudnessRow
-			if r, ok := rows[id]; ok {
-				copyRow := r
-				row = &copyRow
+			if len(lines) == 0 {
+				return nil
 			}
-			marked := poolLine(st, id, raw, row)
-			if marked != line {
-				lines[i] = marked
-				changed = true
+			changed := false
+			for i, line := range lines {
+				id := subsonic.SongID(line)
+				raw := rawPoolURL(line)
+				if id == "" || raw == "" {
+					continue
+				}
+				var row *store.LoudnessRow
+				if r, ok := rows[id]; ok {
+					copyRow := r
+					row = &copyRow
+				}
+				marked := poolLine(st, raw, row)
+				if marked != line {
+					lines[i] = marked
+					changed = true
+				}
 			}
-		}
-		if changed {
+			if !changed {
+				return nil
+			}
 			if err := rewrite(st, lines); err != nil {
-				errs = append(errs, fmt.Errorf("pool %s: write: %w", st.ID, err))
-				continue
+				return fmt.Errorf("pool %s: write: %w", st.ID, err)
 			}
 			if log != nil {
 				log("pool " + st.ID + ": rebuilt cue annotations")
 			}
+			return nil
+		}(); err != nil {
+			errs = append(errs, err)
 		}
 	}
 	return errors.Join(errs...)
@@ -540,62 +541,69 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 	var errs []error
 	loudness := loadLoudnessRows()
 	for _, st := range stations {
-		rows := rules.RowsForStation(conn, st)
-		known := rows
-		stShape := picker.ShapeOf(known)
-		avoid, recentArtists, lastAlbum := recentContext(conn, st, stShape)
-		if len(avoid) > 0 {
-			kept := make([]*model.Track, 0, len(rows))
-			for _, r := range rows {
-				if !avoid[r.ID] {
-					kept = append(kept, r)
+		count, err := func() (int, error) {
+			unlock := lockPool(st)
+			defer unlock()
+			rows := rules.RowsForStation(conn, st)
+			known := rows
+			stShape := picker.ShapeOf(known)
+			avoid, recentArtists, lastAlbum := recentContext(conn, st, stShape)
+			if len(avoid) > 0 {
+				kept := make([]*model.Track, 0, len(rows))
+				for _, r := range rows {
+					if !avoid[r.ID] {
+						kept = append(kept, r)
+					}
+				}
+				minKeep := len(rows) / 2
+				if minKeep < 1 {
+					minKeep = 1
+				}
+				if len(kept) >= minKeep {
+					rows = kept
 				}
 			}
-			minKeep := len(rows) / 2
-			if minKeep < 1 {
-				minKeep = 1
+			ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape.ArtistWindow)
+			pairs := make([][2]string, 0, len(ordered))
+			seen := map[string]bool{}
+			for _, r := range ordered {
+				var row *store.LoudnessRow
+				if v, ok := loudness[r.ID]; ok {
+					copyRow := v
+					row = &copyRow
+				}
+				uri := poolLine(st, r.URI, row)
+				if seen[r.ID] {
+					continue
+				}
+				seen[r.ID] = true
+				pairs = append(pairs, [2]string{r.ID, uri})
 			}
-			if len(kept) >= minKeep {
-				rows = kept
-			}
-		}
-		ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape.ArtistWindow)
-		pairs := make([][2]string, 0, len(ordered))
-		seen := map[string]bool{}
-		for _, r := range ordered {
-			var row *store.LoudnessRow
-			if v, ok := loudness[r.ID]; ok {
-				copyRow := v
-				row = &copyRow
-			}
-			uri := poolLine(st, r.ID, r.URI, row)
-			if seen[r.ID] {
-				continue
-			}
-			seen[r.ID] = true
-			pairs = append(pairs, [2]string{r.ID, uri})
-		}
-		current := onAirID(st, known)
-		if current != "" {
-			for i, pair := range pairs {
-				if pair[0] == current {
-					pairs = append(append([][2]string{}, pairs[i+1:]...), pairs[:i+1]...)
-					break
+			current := onAirID(st, known)
+			if current != "" {
+				for i, pair := range pairs {
+					if pair[0] == current {
+						pairs = append(append([][2]string{}, pairs[i+1:]...), pairs[:i+1]...)
+						break
+					}
 				}
 			}
-		}
-		uris := make([]string, len(pairs))
-		for i, p := range pairs {
-			uris[i] = p[1]
-		}
-		if err := atomic.Write(st.PoolFile(), strings.Join(uris, "\n")+"\n", nil); err != nil {
-			err = fmt.Errorf("pool %s: write: %w", st.ID, err)
+			uris := make([]string, len(pairs))
+			for i, p := range pairs {
+				uris[i] = p[1]
+			}
+			if err := rewrite(st, uris); err != nil {
+				return 0, fmt.Errorf("pool %s: write: %w", st.ID, err)
+			}
+			log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(pairs)))
+			return len(pairs), nil
+		}()
+		if err != nil {
 			log(err.Error())
 			errs = append(errs, err)
 			continue
 		}
-		counts[st.ID] = len(pairs)
-		log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(pairs)))
+		counts[st.ID] = count
 	}
 	return counts, errors.Join(errs...)
 }

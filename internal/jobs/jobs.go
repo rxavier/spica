@@ -41,14 +41,7 @@ func Create(conn *sql.DB, kind string) (int64, error) {
 	if !validKind(kind) {
 		return 0, fmt.Errorf("unknown job kind %q; expected one of %v", kind, Kinds)
 	}
-	pending, err := store.PendingJob(conn, kind)
-	if err != nil {
-		return 0, err
-	}
-	if pending != nil {
-		return *pending, nil
-	}
-	return store.InsertJob(conn, kind, time.Now().Unix())
+	return store.CreateJob(conn, kind, time.Now().Unix())
 }
 
 func Claim(conn *sql.DB) (*store.Job, error) {
@@ -173,7 +166,6 @@ func orderedJSON(raw string) ([]kv, bool) {
 		if err := dec.Decode(&val); err != nil {
 			return nil, false
 		}
-		// Decode nested values with ordered maps where needed.
 		out = append(out, kv{key, val})
 	}
 	return out, true
@@ -219,15 +211,6 @@ func note(row store.Job) string {
 					if n != 0 || !zeroSilent[key] {
 						parts = append(parts, fmt.Sprintf("%s %s", comma(n), w))
 					}
-				case float64:
-					n := int64(v)
-					w := words[key]
-					if w == "" {
-						w = strings.ReplaceAll(key, "_", " ")
-					}
-					if n != 0 || !zeroSilent[key] {
-						parts = append(parts, fmt.Sprintf("%s %s", comma(n), w))
-					}
 				default:
 					parts = append(parts, fmt.Sprintf("%s %v", strings.ReplaceAll(key, "_", " "), value))
 				}
@@ -250,8 +233,6 @@ func note(row store.Job) string {
 
 func toInt(v any) int64 {
 	switch x := v.(type) {
-	case float64:
-		return int64(x)
 	case int64:
 		return x
 	case int:

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"database/sql"
+	"strconv"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
@@ -28,7 +29,7 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	safe := indexed.Changed && indexed.Failed == 0
 	pruned := 0
 	if indexed.Failed != 0 {
-		log("refresh: " + itoa(indexed.Failed) + " album(s) failed; keeping the analysis store and rotations")
+		log("refresh: " + strconv.Itoa(indexed.Failed) + " album(s) failed; keeping the analysis store and rotations")
 	} else if !indexed.Changed {
 		log("refresh: library unchanged — keeping the analysis store and rotations")
 	} else {
@@ -38,12 +39,12 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		}
 	}
 	if pruned != 0 {
-		log("refresh: pruned " + itoa(pruned) + " analysis row(s) for tracks that left")
+		log("refresh: pruned " + strconv.Itoa(pruned) + " analysis row(s) for tracks that left")
 	}
 	if safe {
-		log("refresh: " + itoa(indexed.Tracks) + " tracks indexed, rewriting pools")
+		log("refresh: " + strconv.Itoa(indexed.Tracks) + " tracks indexed, rewriting pools")
 	} else {
-		log("refresh: " + itoa(indexed.Tracks) + " tracks indexed")
+		log("refresh: " + strconv.Itoa(indexed.Tracks) + " tracks indexed")
 	}
 	stations, err := config.LoadStations("")
 	if err != nil {
@@ -65,26 +66,4 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		"tracks": indexed.Tracks, "pools": pools, "pruned": pruned,
 		"changed": indexed.Changed, "failed": indexed.Failed,
 	}, nil
-}
-
-func itoa(n int) string {
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }

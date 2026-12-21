@@ -339,6 +339,13 @@ func TestURIsWithStoredLoudness(t *testing.T) {
 	if got := ForQueueURI(off, "night-owl", base); !strings.Contains(got, `liq_disable_autocue="1"`) {
 		t.Fatalf("off queue URI = %s", got)
 	}
+	poolRow := ToRow("night-owl", "", nightOwl, time.Now().Unix())
+	if gotPool := ForPoolURIWithRow(st, base, &poolRow); gotPool != got {
+		t.Fatalf("pool row URI = %s, want queue URI %s", gotPool, got)
+	}
+	if gotOff := ForPoolURIWithRow(off, base, &poolRow); !strings.Contains(gotOff, `liq_disable_autocue="1"`) || HasCues(gotOff) {
+		t.Fatalf("off pool row URI = %s", gotOff)
+	}
 	// Handoff starts at cue_in+elapsed, keeps cue-out, and marks the handoff.
 	ho := ForHandoffURI(st, "night-owl", base, 10)
 	if !strings.Contains(ho, "liq_cue_in=16.4") || !strings.Contains(ho, "liq_cue_out=261.5") ||
