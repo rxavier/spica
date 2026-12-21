@@ -2,7 +2,6 @@ package picker
 
 import (
 	"sync"
-	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/model"
@@ -430,6 +429,3 @@ func ApplyYearEscape(station *config.Station, shape Shape, rows []*model.Track, 
 	}
 	return rows
 }
-
-// AgeSeconds is a small helper used by presence/heartbeat style rules.
-func AgeSeconds(t time.Time) float64 { return time.Since(t).Seconds() }

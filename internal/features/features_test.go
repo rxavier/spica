@@ -3,8 +3,10 @@ package features
 import (
 	"database/sql"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/model"
@@ -224,6 +226,57 @@ func TestLegacyAnalysisSchemaIsMigrated(t *testing.T) {
 	}
 	if n, err := CountEmbeddingTodo(conn, "model", ""); err != nil || n != 0 {
 		t.Fatalf("legacy rows are not current-version embeddings: n=%d err=%v", n, err)
+	}
+}
+
+func TestCurrentTagsSharedCacheInvalidatesOnModelAndStoreStamp(t *testing.T) {
+	dir := t.TempDir()
+	oldState := config.StateDir
+	config.StateDir = dir
+	t.Cleanup(func() { config.StateDir = oldState })
+	conn, err := Connect(StorePath(), true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := SaveTags(conn, "t1", [9]float32{1, 2, 3, 4, 5, 6, 7, 8, 9}, TagVersion("model-a")); err != nil {
+		t.Fatal(err)
+	}
+	got := CurrentTags("model-a")
+	if len(got) != 1 || len(got["t1"]) != 9 || got["t1"][0] != 1 || got["t1"][8] != 9 {
+		t.Fatalf("model-a tags = %v", got)
+	}
+	if other := CurrentTags("model-b"); len(other) != 0 {
+		t.Fatalf("model-b tags should be empty, got %v", other)
+	}
+	// A store change invalidates the shared cache without waiting for the TTL.
+	if err := SaveTags(conn, "t2", [9]float32{2, 2, 2, 2, 2, 2, 2, 2, 2}, TagVersion("model-a")); err != nil {
+		t.Fatal(err)
+	}
+	future := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(StorePath(), future, future); err != nil {
+		t.Fatal(err)
+	}
+	got = CurrentTags("model-a")
+	if len(got) != 2 || got["t2"][0] != 2 {
+		t.Fatalf("model-a tags after store change = %v", got)
+	}
+	// Changing the tagger model invalidates independently of the store stamp.
+	if err := SaveTags(conn, "t3", [9]float32{3, 3, 3, 3, 3, 3, 3, 3, 3}, TagVersion("model-b")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(StorePath(), future.Add(time.Second), future.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	other := CurrentTags("model-b")
+	if len(other) != 1 || other["t3"][0] != 3 {
+		t.Fatalf("model-b tags = %v", other)
+	}
+
+	missingDir := t.TempDir()
+	config.StateDir = missingDir
+	if got := CurrentTags("model-a"); got != nil {
+		t.Fatalf("missing store tags = %v, want nil", got)
 	}
 }
 

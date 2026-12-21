@@ -411,14 +411,6 @@ func SelectBlock(conn *sql.DB, values []float32, names []string, kind string) ([
 	return SelectFrom(values, dims, names)
 }
 
-func SelectValues(conn *sql.DB, lowlevel []float32, names []string) ([]float32, error) {
-	dims, err := store.Dims(conn, Low)
-	if err != nil {
-		return nil, err
-	}
-	return SelectFrom(lowlevel, dims, names)
-}
-
 func ScalarByTrack(conn *sql.DB, name string) (map[string]float64, error) {
 	dims, err := store.Dims(conn, Low)
 	if err != nil {

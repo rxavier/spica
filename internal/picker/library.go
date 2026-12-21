@@ -19,7 +19,6 @@ import (
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/store"
-	"github.com/rxavier/spica/internal/tags"
 )
 
 // Model hooks are wired by the app/worker so this package does not depend on the
@@ -31,23 +30,32 @@ var (
 )
 
 type rowCacheEntry struct {
-	at       time.Time
-	rows     []*model.Track
-	fallback bool
+	at   time.Time
+	rows []*model.Track
 }
+
+const (
+	indexStampTTL      = 250 * time.Millisecond
+	rowsCacheTTL       = 5 * time.Second
+	transitionCacheTTL = time.Minute
+)
 
 type Library struct {
 	Conn *sql.DB
 
 	mu sync.Mutex
 
-	stampCache   string
-	labelsCache  map[string][]string
-	matcherCache map[string]rules.Matcher
-	rowsCache    map[string]rowCacheEntry
-	eraCache     map[string]EraBuckets
-	durCache     map[string]DurationCDF
-	shapeCache   map[string]Shape
+	stampCache  string
+	stationRevs map[string]string
+	labelsCache map[string][]string
+	rowsCache   map[string]rowCacheEntry
+	eraCache    map[string]EraBuckets
+	durCache    map[string]DurationCDF
+	shapeCache  map[string]Shape
+
+	stampMu      sync.Mutex
+	stampValue   string
+	stampChecked time.Time
 
 	featureMu   sync.RWMutex
 	featureConn *sql.DB
@@ -56,8 +64,6 @@ type Library struct {
 	embAt       time.Time
 	rankModel   string
 	ranker      Scorer
-	tagsCache   map[string][]float32
-	tagsAt      time.Time
 	bpmCache    map[string]float64
 	bpmAt       time.Time
 	transCache  map[string]TransitionScale
@@ -66,25 +72,35 @@ type Library struct {
 
 func NewLibrary(conn *sql.DB) *Library {
 	return &Library{
-		Conn:         conn,
-		rowsCache:    map[string]rowCacheEntry{},
-		matcherCache: map[string]rules.Matcher{},
-		eraCache:     map[string]EraBuckets{},
-		durCache:     map[string]DurationCDF{},
-		shapeCache:   map[string]Shape{},
-		transCache:   map[string]TransitionScale{},
-		transAt:      map[string]time.Time{},
+		Conn:        conn,
+		stationRevs: map[string]string{},
+		rowsCache:   map[string]rowCacheEntry{},
+		eraCache:    map[string]EraBuckets{},
+		durCache:    map[string]DurationCDF{},
+		shapeCache:  map[string]Shape{},
+		transCache:  map[string]TransitionScale{},
+		transAt:     map[string]time.Time{},
 	}
 }
 
-func (l *Library) ConnValue() interface{} { return l.Conn }
-
 func (l *Library) indexStamp() string {
-	info, err := os.Stat(filepath.Join(config.StateDir, "index.db"))
-	if err != nil {
-		return ""
+	l.stampMu.Lock()
+	if !l.stampChecked.IsZero() && time.Since(l.stampChecked) < indexStampTTL {
+		stamp := l.stampValue
+		l.stampMu.Unlock()
+		return stamp
 	}
-	return info.ModTime().Format(time.RFC3339Nano) + ":" + strconv.FormatInt(info.Size(), 10)
+	l.stampMu.Unlock()
+
+	stamp := ""
+	if info, err := os.Stat(filepath.Join(config.StateDir, "index.db")); err == nil {
+		stamp = info.ModTime().Format(time.RFC3339Nano) + ":" + strconv.FormatInt(info.Size(), 10)
+	}
+	l.stampMu.Lock()
+	l.stampValue = stamp
+	l.stampChecked = time.Now()
+	l.stampMu.Unlock()
+	return stamp
 }
 
 // syncStampLocked clears the index-derived caches when the index changes. It
@@ -96,6 +112,7 @@ func (l *Library) syncStampLocked(stamp string) {
 	}
 	l.stampCache = stamp
 	l.labelsCache = nil
+	l.stationRevs = map[string]string{}
 	l.rowsCache = map[string]rowCacheEntry{}
 	l.shapeCache = map[string]Shape{}
 	l.eraCache = map[string]EraBuckets{}
@@ -104,12 +121,27 @@ func (l *Library) syncStampLocked(stamp string) {
 	l.transAt = map[string]time.Time{}
 }
 
-func (l *Library) currentAliasStamp() int64 {
-	info, err := os.Stat(filepath.Join(config.StateDir, "genre-aliases.json"))
-	if err != nil {
-		return 0
+// keyForStationLocked keys station caches by station id and clears entries for
+// a station when its content revision changes.
+func (l *Library) keyForStationLocked(station *config.Station, rev string) string {
+	key := "nil"
+	if station != nil {
+		if station.ID != "" {
+			key = "station:" + station.ID
+		} else {
+			key = "\x00anonymous"
+		}
 	}
-	return info.ModTime().UnixNano()
+	if l.stationRevs[key] != rev {
+		l.stationRevs[key] = rev
+		delete(l.rowsCache, key)
+		delete(l.shapeCache, key)
+		delete(l.eraCache, key)
+		delete(l.durCache, key)
+		delete(l.transCache, key)
+		delete(l.transAt, key)
+	}
+	return key
 }
 
 func (l *Library) LabelsByTrack() map[string][]string {
@@ -150,8 +182,7 @@ func (l *Library) matcher(station *config.Station) (rules.Matcher, error) {
 	return rules.StationMatcherWith(l.Conn, station, labels)
 }
 
-// StationRows returns the station's eligible rows.
-func (l *Library) StationRows(station *config.Station) []*model.Track {
+func (l *Library) stationRowsCached(station *config.Station, stamp, rev, key string) []*model.Track {
 	if station == nil {
 		rows, err := l.PlayableTracks()
 		if err != nil {
@@ -159,12 +190,9 @@ func (l *Library) StationRows(station *config.Station) []*model.Track {
 		}
 		return rows
 	}
-	stamp := l.indexStamp()
-	key := stationKey(station)
 	l.mu.Lock()
-	l.syncStampLocked(stamp)
 	entry, ok := l.rowsCache[key]
-	if ok && time.Since(entry.at) < 5*time.Second {
+	if ok && time.Since(entry.at) < rowsCacheTTL {
 		rows := entry.rows
 		l.mu.Unlock()
 		return rows
@@ -175,17 +203,35 @@ func (l *Library) StationRows(station *config.Station) []*model.Track {
 		log.Printf("picker: station %s rules: %v", station.ID, err)
 		return nil
 	}
-	rows, fallback, err := rules.StationMatchWith(l.Conn, station, m)
+	rows, _, err := rules.StationMatchWith(l.Conn, station, m)
 	if err != nil {
 		log.Printf("picker: station %s match: %v", station.ID, err)
 		return nil
 	}
 	l.mu.Lock()
-	if l.stampCache == stamp {
-		l.rowsCache[key] = rowCacheEntry{at: time.Now(), rows: rows, fallback: fallback}
+	if l.stampCache == stamp && l.stationRevs[key] == rev {
+		l.rowsCache[key] = rowCacheEntry{at: time.Now(), rows: rows}
 	}
 	l.mu.Unlock()
 	return rows
+}
+
+// StationRows returns the station's eligible rows.
+func (l *Library) StationRows(station *config.Station) []*model.Track {
+	if station == nil {
+		rows, err := l.PlayableTracks()
+		if err != nil {
+			return nil
+		}
+		return rows
+	}
+	stamp := l.indexStamp()
+	rev := stationKey(station)
+	l.mu.Lock()
+	l.syncStampLocked(stamp)
+	key := l.keyForStationLocked(station, rev)
+	l.mu.Unlock()
+	return l.stationRowsCached(station, stamp, rev, key)
 }
 
 func (l *Library) PlayableTracks() ([]*model.Track, error) {
@@ -206,21 +252,22 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 		return ShapeOf(rows)
 	}
 	stamp := l.indexStamp()
-	key := stationKey(station)
+	rev := stationKey(station)
 	l.mu.Lock()
 	l.syncStampLocked(stamp)
+	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.shapeCache[key]; ok {
 		l.mu.Unlock()
 		return v
 	}
 	l.mu.Unlock()
-	rows := l.StationRows(station)
+	rows := l.stationRowsCached(station, stamp, rev, key)
 	if len(rows) == 0 {
 		rows, _ = l.PlayableTracks()
 	}
 	v := ShapeOf(rows)
 	l.mu.Lock()
-	if l.stampCache == stamp {
+	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.shapeCache[key] = v
 	}
 	l.mu.Unlock()
@@ -229,20 +276,21 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 
 func (l *Library) EraBuckets(station *config.Station) EraBuckets {
 	stamp := l.indexStamp()
-	key := "nil"
+	rev := "nil"
 	if station != nil {
-		key = stationKey(station)
+		rev = stationKey(station)
 	}
 	l.mu.Lock()
 	l.syncStampLocked(stamp)
+	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.eraCache[key]; ok {
 		l.mu.Unlock()
 		return v
 	}
 	l.mu.Unlock()
-	v := EraBucketsOf(l.StationRows(station), Buckets)
+	v := EraBucketsOf(l.stationRowsCached(station, stamp, rev, key), Buckets)
 	l.mu.Lock()
-	if l.stampCache == stamp {
+	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.eraCache[key] = v
 	}
 	l.mu.Unlock()
@@ -251,24 +299,25 @@ func (l *Library) EraBuckets(station *config.Station) EraBuckets {
 
 func (l *Library) DurationCDF(station *config.Station) DurationCDF {
 	stamp := l.indexStamp()
-	key := "nil"
+	rev := "nil"
 	if station != nil {
-		key = stationKey(station)
+		rev = stationKey(station)
 	}
 	l.mu.Lock()
 	l.syncStampLocked(stamp)
+	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.durCache[key]; ok {
 		l.mu.Unlock()
 		return v
 	}
 	l.mu.Unlock()
-	rows := l.StationRows(station)
+	rows := l.stationRowsCached(station, stamp, rev, key)
 	if len(rows) == 0 {
 		rows, _ = l.PlayableTracks()
 	}
 	v := DurationCDFOf(rows)
 	l.mu.Lock()
-	if l.stampCache == stamp {
+	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.durCache[key] = v
 	}
 	l.mu.Unlock()
@@ -374,35 +423,21 @@ func (l *Library) Embeddings() *EmbeddingsView {
 	return view
 }
 
+// Tags returns the installed tagger's tag vectors indexed by track id. The
+// returned map comes from the shared feature-store cache and must be read-only.
 func (l *Library) Tags() map[string][]float32 {
-	l.mu.Lock()
-	if l.tagsCache != nil && time.Since(l.tagsAt) <= time.Minute {
-		v := l.tagsCache
-		l.mu.Unlock()
-		return v
+	if !config.Analysis || TaggerModelID == nil {
+		return map[string][]float32{}
 	}
-	l.mu.Unlock()
-	out := map[string][]float32{}
-	_ = l.withFeatureStore(func(conn *sql.DB) error {
-		if TaggerModelID != nil {
-			if id, err := TaggerModelID(config.TaggerDir); err == nil && id != "" {
-				version := features.TagVersion(id)
-				if rows, err := features.TagsByTrack(conn, version); err == nil {
-					for id, vals := range rows {
-						slice := make([]float32, 9)
-						copy(slice, vals[:])
-						out[id] = slice
-					}
-				}
-			}
-		}
-		return nil
-	})
-	l.mu.Lock()
-	l.tagsCache = out
-	l.tagsAt = time.Now()
-	l.mu.Unlock()
-	return out
+	id, err := TaggerModelID(config.TaggerDir)
+	if err != nil || id == "" {
+		return map[string][]float32{}
+	}
+	tags := features.CurrentTags(id)
+	if tags == nil {
+		return map[string][]float32{}
+	}
+	return tags
 }
 
 func (l *Library) BPM() map[string]float64 {
@@ -430,24 +465,25 @@ func (l *Library) BPM() map[string]float64 {
 
 func (l *Library) TransitionScale(station *config.Station) TransitionScale {
 	stamp := l.indexStamp()
-	key := "nil"
+	rev := "nil"
 	if station != nil {
-		key = stationKey(station)
+		rev = stationKey(station)
 	}
 	l.mu.Lock()
 	l.syncStampLocked(stamp)
-	if v, ok := l.transCache[key]; ok && time.Since(l.transAt[key]) < time.Minute {
+	key := l.keyForStationLocked(station, rev)
+	if v, ok := l.transCache[key]; ok && time.Since(l.transAt[key]) < transitionCacheTTL {
 		l.mu.Unlock()
 		return v
 	}
 	l.mu.Unlock()
-	rows := l.StationRows(station)
+	rows := l.stationRowsCached(station, stamp, rev, key)
 	if len(rows) == 0 {
 		rows, _ = l.PlayableTracks()
 	}
 	v := TransitionScaleOf(rows, l.Tags(), l.BPM())
 	l.mu.Lock()
-	if l.stampCache == stamp {
+	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.transCache[key] = v
 		l.transAt[key] = time.Now()
 	}
@@ -554,6 +590,3 @@ func (l *Library) readPlays(station *config.Station, need int) []map[string]any 
 		grab *= 2
 	}
 }
-
-// AllTags exposes the tag target constants for callers that don't import tags.
-func TagTargets() []string { return tags.Targets }

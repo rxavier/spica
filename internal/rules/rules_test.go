@@ -14,6 +14,10 @@ import (
 func ptrInt(v int) *int           { return &v }
 func ptrFloat(v float64) *float64 { return &v }
 
+func evaluate(st *config.Station, row *model.Track, data Data) Decision {
+	return NewEvaluator(st, data).Decide(row)
+}
+
 func track(id, artist, albumArtist string) *model.Track {
 	return &model.Track{
 		ID: id, URI: "http://n/" + id, Title: id, Artist: artist,
@@ -32,7 +36,7 @@ func TestRuleSpecificity(t *testing.T) {
 		"t3": {"Rock"},
 	}}
 	plays := func(st *config.Station, row *model.Track) Decision {
-		return Evaluate(st, row, data)
+		return evaluate(st, row, data)
 	}
 	// No includes means the whole library.
 	if !plays(&config.Station{ID: "s"}, tm).Plays || !plays(&config.Station{ID: "s"}, tb).Plays {
@@ -111,25 +115,25 @@ func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 			"energy": {Min: ptrFloat(0.5)},
 		},
 	}
-	if d := Evaluate(st, t1, data); !d.Plays || d.Winner != "genre" {
+	if d := evaluate(st, t1, data); !d.Plays || d.Winner != "genre" {
 		t.Fatalf("t1 should play via genre include: %+v", d)
 	}
-	if d := Evaluate(st, t2, data); d.Plays || d.Winner != "filter" || d.Reason != "year 2010 above 1999" {
+	if d := evaluate(st, t2, data); d.Plays || d.Winner != "filter" || d.Reason != "year 2010 above 1999" {
 		t.Fatalf("t2 year filter: %+v", d)
 	}
-	if d := Evaluate(st, t3, data); d.Plays || d.Winner != "filter" || d.Reason != "popularity 20 below 50" {
+	if d := evaluate(st, t3, data); d.Plays || d.Winner != "filter" || d.Reason != "popularity 20 below 50" {
 		t.Fatalf("t3 popularity filter: %+v", d)
 	}
-	if d := Evaluate(st, t4, data); !d.Plays {
+	if d := evaluate(st, t4, data); !d.Plays {
 		t.Fatalf("t4 unknown tags should pass: %+v", d)
 	}
-	if d := Evaluate(st, t5, data); d.Plays || d.Winner != "filter" || d.Reason != "energy 0.20 below 0.50" {
+	if d := evaluate(st, t5, data); d.Plays || d.Winner != "filter" || d.Reason != "energy 0.20 below 0.50" {
 		t.Fatalf("t5 tag filter: %+v", d)
 	}
-	if d := Evaluate(st, unknown, data); !d.Plays {
+	if d := evaluate(st, unknown, data); !d.Plays {
 		t.Fatalf("unknown year/duration/pop/tags should pass: %+v", d)
 	}
-	if d := Evaluate(st, short, data); d.Plays || d.Reason != "not playable" {
+	if d := evaluate(st, short, data); d.Plays || d.Reason != "not playable" {
 		t.Fatalf("short track must be excluded: %+v", d)
 	}
 
@@ -137,18 +141,18 @@ func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 	override := *st
 	override.IncludeTracks = []string{"t2", "t3", "t5"}
 	for _, row := range []*model.Track{t2, t3, t5} {
-		if d := Evaluate(&override, row, data); !d.Plays || d.Direct != "included" || d.Winner != "track" {
+		if d := evaluate(&override, row, data); !d.Plays || d.Direct != "included" || d.Winner != "track" {
 			t.Fatalf("track include override for %s: %+v", row.ID, d)
 		}
 	}
 	// Track exclude override ignores rules and filters too.
 	override.ExcludeTracks = []string{"t1"}
-	if d := Evaluate(&override, t1, data); d.Plays || d.Direct != "excluded" || d.Winner != "track" {
+	if d := evaluate(&override, t1, data); d.Plays || d.Direct != "excluded" || d.Winner != "track" {
 		t.Fatalf("track exclude override: %+v", d)
 	}
 	// Include track does not turn an otherwise whole-library station into a one-track station.
 	whole := &config.Station{ID: "s", IncludeTracks: []string{"t1"}}
-	if !Evaluate(whole, t2, data).Plays {
+	if !evaluate(whole, t2, data).Plays {
 		t.Fatal("track include override must not restrict whole library")
 	}
 }
@@ -165,35 +169,35 @@ func TestAlbumSpecificityAndPostHoc(t *testing.T) {
 	st := &config.Station{
 		ID: "s", IncludeArtists: []string{"Alpha"}, ExcludeAlbums: []string{"alb1"},
 	}
-	if d := Evaluate(st, row, data); d.Plays || d.Winner != "album" || d.Reason != "album exclude: Alpha — Shared" {
+	if d := evaluate(st, row, data); d.Plays || d.Winner != "album" || d.Reason != "album exclude: Alpha — Shared" {
 		t.Fatalf("album exclude should beat artist include: %+v", d)
 	}
 	st = &config.Station{
 		ID: "s", ExcludeArtists: []string{"Alpha"}, IncludeAlbums: []string{"alb1"},
 	}
-	if d := Evaluate(st, row, data); !d.Plays || d.Winner != "album" || d.Reason != "album include: Alpha — Shared" {
+	if d := evaluate(st, row, data); !d.Plays || d.Winner != "album" || d.Reason != "album include: Alpha — Shared" {
 		t.Fatalf("album include should beat artist exclude: %+v", d)
 	}
 	// Same tier: exclude beats include.
 	st = &config.Station{ID: "s", IncludeAlbums: []string{"alb1"}, ExcludeAlbums: []string{"alb1"}}
-	if d := Evaluate(st, row, data); d.Plays || d.Winner != "album" {
+	if d := evaluate(st, row, data); d.Plays || d.Winner != "album" {
 		t.Fatalf("album exclude should beat album include: %+v", d)
 	}
 	// Track override still beats album rules.
 	st = &config.Station{ID: "s", ExcludeAlbums: []string{"alb1"}, IncludeTracks: []string{"t1"}}
-	if d := Evaluate(st, row, data); !d.Plays || d.Direct != "included" || d.Winner != "track" {
+	if d := evaluate(st, row, data); !d.Plays || d.Direct != "included" || d.Winner != "track" {
 		t.Fatalf("track include should beat album exclude: %+v", d)
 	}
 	// Album include is still subject to post-hoc filters.
 	st = &config.Station{
 		ID: "s", IncludeAlbums: []string{"alb1"}, YearFrom: ptrInt(2010),
 	}
-	if d := Evaluate(st, row, data); d.Plays || d.Winner != "filter" || d.Reason != "year 2005 below 2010" {
+	if d := evaluate(st, row, data); d.Plays || d.Winner != "filter" || d.Reason != "year 2005 below 2010" {
 		t.Fatalf("album include should respect post-hoc year: %+v", d)
 	}
 	// Album include applies over an artist exclude for a falsy/no explicit track.
 	st = &config.Station{ID: "s", ExcludeArtists: []string{"Other"}, IncludeAlbums: []string{"alb1"}}
-	if !Evaluate(st, row, data).Plays {
+	if !evaluate(st, row, data).Plays {
 		t.Fatal("album include should play")
 	}
 	// Fallback album key without an AlbumID still matches rules keyed by it.
@@ -202,7 +206,7 @@ func TestAlbumSpecificityAndPostHoc(t *testing.T) {
 	data.Labels["t2"] = []string{"Rock"}
 	key := AlbumKey(row2)
 	st = &config.Station{ID: "s", IncludeAlbums: []string{key}}
-	if !Evaluate(st, row2, data).Plays {
+	if !evaluate(st, row2, data).Plays {
 		t.Fatalf("fallback album key %q did not match", key)
 	}
 }
@@ -265,12 +269,12 @@ func TestStationGenreRulesUseCanonicalMappings(t *testing.T) {
 	for _, stationLabel := range []string{"Electronic", "Nu Disco"} {
 		st := &config.Station{ID: "s", IncludeGenres: []string{stationLabel}}
 		for _, r := range []*model.Track{a, b} {
-			d := Evaluate(st, r, data)
+			d := evaluate(st, r, data)
 			if !d.Plays || d.Reason != "genre include: Electronic" {
 				t.Fatalf("%s should match %s canonically: %+v", r.ID, stationLabel, d)
 			}
 		}
-		if Evaluate(st, c, data).Plays {
+		if evaluate(st, c, data).Plays {
 			t.Fatalf("Rock matched %s", stationLabel)
 		}
 	}

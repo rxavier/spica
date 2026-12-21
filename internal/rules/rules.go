@@ -14,8 +14,6 @@ import (
 	"fmt"
 	"math"
 	"strings"
-	"sync"
-	"time"
 
 	"golang.org/x/text/cases"
 
@@ -468,23 +466,6 @@ func prefixReason(prefix, value string) string {
 	return prefix + ": " + value
 }
 
-// Evaluate is the single-track convenience wrapper.
-func Evaluate(st *config.Station, row *model.Track, data Data) Decision {
-	return NewEvaluator(st, data).Decide(row)
-}
-
-// MatchRows filters rows by the station rules.
-func MatchRows(rows []*model.Track, st *config.Station, data Data) []*model.Track {
-	e := NewEvaluator(st, data)
-	out := make([]*model.Track, 0, len(rows))
-	for _, row := range rows {
-		if e.Decide(row).Plays {
-			out = append(out, row)
-		}
-	}
-	return out
-}
-
 // LoadData builds the lookup tables for a station evaluation. When labels is
 // nil they are loaded from db; popularity and current tags are best effort.
 func LoadData(db *sql.DB, labels map[string][]string) (Data, error) {
@@ -499,37 +480,8 @@ func LoadData(db *sql.DB, labels map[string][]string) (Data, error) {
 	return Data{Labels: labels, Pops: pops, Tags: loadCurrentTags()}, nil
 }
 
-const currentTagsTTL = time.Minute
-
-var (
-	currentTagsMu     sync.Mutex
-	currentTagsID     string
-	currentTagsLoaded bool
-	currentTagsAt     time.Time
-	cachedCurrentTags map[string][]float32
-)
-
-func tagsForModel(id string) map[string][]float32 {
-	conn, err := features.Connect("", false, true)
-	if err != nil || conn == nil {
-		return nil
-	}
-	defer conn.Close()
-	raw, err := features.TagsByTrack(conn, features.TagVersion(id))
-	if err != nil {
-		return nil
-	}
-	out := make(map[string][]float32, len(raw))
-	for trackID, vals := range raw {
-		slice := make([]float32, len(vals))
-		copy(slice, vals[:])
-		out[trackID] = slice
-	}
-	return out
-}
-
-// loadCurrentTags returns the installed tagger's tag vectors, cached briefly so
-// repeated rule evaluations do not reopen and reread the feature store.
+// loadCurrentTags returns the installed tagger's tag vectors through the shared
+// feature-store cache. The returned map is shared and must be read-only.
 func loadCurrentTags() map[string][]float32 {
 	if TaggerModelID == nil {
 		return nil
@@ -538,25 +490,7 @@ func loadCurrentTags() map[string][]float32 {
 	if err != nil || id == "" {
 		return nil
 	}
-	currentTagsMu.Lock()
-	if currentTagsLoaded && currentTagsID == id && time.Since(currentTagsAt) <= currentTagsTTL {
-		data := cachedCurrentTags
-		currentTagsMu.Unlock()
-		return data
-	}
-	currentTagsMu.Unlock()
-	data := tagsForModel(id)
-	currentTagsMu.Lock()
-	if currentTagsLoaded && currentTagsID == id && time.Since(currentTagsAt) <= currentTagsTTL {
-		data = cachedCurrentTags
-	} else {
-		currentTagsID = id
-		currentTagsLoaded = true
-		currentTagsAt = time.Now()
-		cachedCurrentTags = data
-	}
-	currentTagsMu.Unlock()
-	return data
+	return features.CurrentTags(id)
 }
 
 // StationMatcherWith builds the station's predicate, returning an error when
