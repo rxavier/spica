@@ -99,18 +99,17 @@ func Connect(path string, create, readonly bool) (*sql.DB, error) {
 }
 
 // DecodeF32 decodes a little-endian float32 blob from the feature store.
-func DecodeF32(blob []byte) ([]float32, error) { return decodeF32(blob) }
+func DecodeF32(blob []byte) []float32 {
+	n := len(blob) / 4
+	out := make([]float32, n)
+	for i := 0; i < n; i++ {
+		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
+	}
+	return out
+}
 
 // EncodeF32 encodes float32 values as a little-endian blob.
-func EncodeF32(values []float32) []byte { return encodeF32(values) }
-
-// EncodeF16 encodes float32 values as an IEEE-754 float16 blob.
-func EncodeF16(values []float32) []byte { return encodeF16(values) }
-
-// DecodeF16 decodes an IEEE-754 float16 blob into float32 values.
-func DecodeF16(blob []byte) []float32 { return decodeF16(blob) }
-
-func encodeF32(values []float32) []byte {
+func EncodeF32(values []float32) []byte {
 	out := make([]byte, len(values)*4)
 	for i, v := range values {
 		binary.LittleEndian.PutUint32(out[i*4:], math.Float32bits(v))
@@ -118,26 +117,11 @@ func encodeF32(values []float32) []byte {
 	return out
 }
 
-func decodeF32(blob []byte) ([]float32, error) {
-	n := len(blob) / 4
-	out := make([]float32, n)
-	for i := 0; i < n; i++ {
-		out[i] = math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:]))
-	}
-	return out, nil
-}
+// EncodeF16 encodes float32 values as an IEEE-754 float16 blob.
+func EncodeF16(values []float32) []byte { return models.EncodeFloat16LE(values) }
 
-func encodeF16(values []float32) []byte {
-	return models.EncodeFloat16LE(values)
-}
-
-func decodeF16(blob []byte) []float32 {
-	out, err := models.DecodeFloat16LE(blob)
-	if err != nil {
-		return []float32{}
-	}
-	return out
-}
+// DecodeF16 decodes an IEEE-754 float16 blob into float32 values.
+func DecodeF16(blob []byte) ([]float32, error) { return models.DecodeFloat16LE(blob) }
 
 func Dimensions(conn *sql.DB, kind string) ([]string, error) {
 	if kind == "" {
@@ -233,8 +217,8 @@ func Save(conn *sql.DB, f Feature) error {
 		AudioMD5:   f.MD5,
 		Extractor:  extractor,
 		Version:    version,
-		Lowlevel:   encodeF32(f.Lowlevel),
-		Vectors:    encodeF32(f.Vectors),
+		Lowlevel:   EncodeF32(f.Lowlevel),
+		Vectors:    EncodeF32(f.Vectors),
 		ReplayGain: f.ReplayGain,
 		Year:       f.Year,
 		AnalyzedAt: analyzed,
@@ -245,18 +229,10 @@ func featureFromStore(row *store.Feature) (*Feature, error) {
 	if row == nil {
 		return nil, nil
 	}
-	low, err := decodeF32(row.Lowlevel)
-	if err != nil {
-		return nil, err
-	}
-	vec, err := decodeF32(row.Vectors)
-	if err != nil {
-		return nil, err
-	}
 	return &Feature{
 		TrackID:    row.TrackID,
-		Lowlevel:   low,
-		Vectors:    vec,
+		Lowlevel:   DecodeF32(row.Lowlevel),
+		Vectors:    DecodeF32(row.Vectors),
 		Year:       row.Year,
 		ReplayGain: row.ReplayGain,
 		MD5:        row.AudioMD5,
@@ -394,7 +370,9 @@ func LoudnessTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.P
 	return out, nil
 }
 
-func selectValues(all []float32, dims []string, names []string) ([]float32, error) {
+// SelectFrom selects the named dimensions from already-decoded values using
+// the supplied dimension order, issuing no queries.
+func SelectFrom(all []float32, dims []string, names []string) ([]float32, error) {
 	where := map[string]int{}
 	for i, name := range dims {
 		where[name] = i
@@ -418,7 +396,7 @@ func Select(conn *sql.DB, f Feature, names []string) ([]float32, error) {
 	if err != nil {
 		return nil, err
 	}
-	return selectValues(f.Lowlevel, dims, names)
+	return SelectFrom(f.Lowlevel, dims, names)
 }
 
 func SelectVectors(conn *sql.DB, f Feature, names []string) ([]float32, error) {
@@ -430,7 +408,7 @@ func SelectBlock(conn *sql.DB, values []float32, names []string, kind string) ([
 	if err != nil {
 		return nil, err
 	}
-	return selectValues(values, dims, names)
+	return SelectFrom(values, dims, names)
 }
 
 func SelectValues(conn *sql.DB, lowlevel []float32, names []string) ([]float32, error) {
@@ -438,7 +416,7 @@ func SelectValues(conn *sql.DB, lowlevel []float32, names []string) ([]float32, 
 	if err != nil {
 		return nil, err
 	}
-	return selectValues(lowlevel, dims, names)
+	return SelectFrom(lowlevel, dims, names)
 }
 
 func ScalarByTrack(conn *sql.DB, name string) (map[string]float64, error) {
@@ -462,10 +440,7 @@ func ScalarByTrack(conn *sql.DB, name string) (map[string]float64, error) {
 	}
 	out := map[string]float64{}
 	for _, row := range rows {
-		values, err := decodeF32(row.Lowlevel)
-		if err != nil {
-			return nil, err
-		}
+		values := DecodeF32(row.Lowlevel)
 		if index < len(values) {
 			out[row.TrackID] = float64(values[index])
 		}
@@ -479,7 +454,7 @@ func SaveEmbedding(conn *sql.DB, trackID string, vector []float32, model string,
 	}
 	return store.InsertEmbedding(conn, store.EmbeddingEntry{
 		TrackID: trackID, Model: model, Year: year,
-		Vector: encodeF16(vector), UpdatedAt: time.Now().Unix(),
+		Vector: EncodeF16(vector), UpdatedAt: time.Now().Unix(),
 	})
 }
 
@@ -496,7 +471,10 @@ func EmbeddingsFor(conn *sql.DB, model string) (*Embeddings, error) {
 	index := map[string]int{}
 	vectors := make([]float32, len(rows)*width)
 	for i, row := range rows {
-		vec := decodeF16(row.Vector)
+		vec, err := DecodeF16(row.Vector)
+		if err != nil {
+			return nil, err
+		}
 		if len(vec) != width {
 			return nil, &FeatureError{"embeddings disagree about their width"}
 		}
@@ -717,8 +695,5 @@ func PruneLibrary(indexConn *sql.DB, log func(string)) (int, error) {
 		return 0, err
 	}
 	defer s.Close()
-	if err := store.EnsureFeatureSchema(s); err != nil {
-		return 0, err
-	}
 	return Prune(indexConn, s, log)
 }

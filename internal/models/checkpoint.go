@@ -58,22 +58,38 @@ func (t *Tensor) Numel() int {
 	return n
 }
 
-// LoadSafetensors reads a safetensors file into float32 tensors.
+// LoadSafetensors reads a safetensors file into float32 tensors. The header is
+// parsed once and each tensor is streamed from its byte range so the file is
+// never held in memory wholesale.
 func LoadSafetensors(path string) (Weights, error) {
-	raw, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
 	}
-	if len(raw) < 8 {
-		return nil, fmt.Errorf("%s: truncated safetensors header", path)
+	defer file.Close()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, err
 	}
-	headerLen := binary.LittleEndian.Uint64(raw[:8])
-	if headerLen > uint64(len(raw)-8) {
+	size := uint64(info.Size())
+	var lenBuf [8]byte
+	if _, err := io.ReadFull(file, lenBuf[:]); err != nil {
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil, fmt.Errorf("%s: truncated safetensors header", path)
+		}
+		return nil, err
+	}
+	headerLen := binary.LittleEndian.Uint64(lenBuf[:])
+	if headerLen > size-8 {
 		return nil, fmt.Errorf("%s: safetensors header length %d exceeds file size", path, headerLen)
 	}
 	base := uint64(8) + headerLen
+	headerBytes := make([]byte, headerLen)
+	if _, err := io.ReadFull(file, headerBytes); err != nil {
+		return nil, fmt.Errorf("%s: truncated safetensors header: %w", path, err)
+	}
 	var header map[string]json.RawMessage
-	if err := json.Unmarshal(raw[8:base], &header); err != nil {
+	if err := json.Unmarshal(headerBytes, &header); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	out := make(Weights, len(header))
@@ -97,7 +113,7 @@ func LoadSafetensors(path string) (Weights, error) {
 		}
 		shape := *meta.Shape
 		start, end := meta.DataOffsets[0], meta.DataOffsets[1]
-		if start > end || end > uint64(len(raw))-base {
+		if start > end || end > size-base {
 			return nil, fmt.Errorf("%s: %s data offsets out of range", path, name)
 		}
 		numel := 1
@@ -114,13 +130,33 @@ func LoadSafetensors(path string) (Weights, error) {
 			return nil, fmt.Errorf("%s: %s has %d bytes for shape %v", path, name, end-start, shape)
 		}
 		data := make([]float32, numel)
-		for i := range data {
-			off := base + start + uint64(i)*4
-			data[i] = math.Float32frombits(binary.LittleEndian.Uint32(raw[off : off+4]))
+		offset := int64(base + start)
+		if err := readFloat32LE(file, offset, data); err != nil {
+			return nil, fmt.Errorf("%s: %s: %w", path, name, err)
 		}
 		out[name] = &Tensor{Shape: shape, Data: data}
 	}
 	return out, nil
+}
+
+func readFloat32LE(file *os.File, offset int64, out []float32) error {
+	const chunkValues = 16 * 1024
+	reader := io.NewSectionReader(file, offset, int64(len(out))*4)
+	buf := make([]byte, chunkValues*4)
+	for i := 0; i < len(out); {
+		n := len(out) - i
+		if n > chunkValues {
+			n = chunkValues
+		}
+		if _, err := io.ReadFull(reader, buf[:n*4]); err != nil {
+			return err
+		}
+		for j := 0; j < n; j++ {
+			out[i+j] = math.Float32frombits(binary.LittleEndian.Uint32(buf[j*4:]))
+		}
+		i += n
+	}
+	return nil
 }
 
 // OpenFunc downloads a URL and returns its body. Tests replace it with a fake.
@@ -223,9 +259,6 @@ var (
 // ModelID returns a short id for a checkpoint and its preprocessing: the first
 // 16 hex characters of sha256 over the concatenated files, cached by mtime/size.
 func ModelID(directory string, files []string) (string, error) {
-	modelIDMu.Lock()
-	defer modelIDMu.Unlock()
-
 	var b []byte
 	paths := make([]string, len(files))
 	for i, name := range files {
@@ -237,19 +270,22 @@ func ModelID(directory string, files []string) (string, error) {
 		b = fmt.Appendf(b, "%d:%d;", info.ModTime().UnixNano(), info.Size())
 	}
 	key := modelIDKey{dir: directory, stats: string(b)}
-	if value, ok := modelIDCache[key]; ok {
+	modelIDMu.Lock()
+	value, ok := modelIDCache[key]
+	modelIDMu.Unlock()
+	if ok {
 		return value, nil
 	}
 	digest := sha256.New()
 	for _, path := range paths {
-		data, err := os.ReadFile(path)
-		if err != nil {
+		if err := sha256Into(digest, path); err != nil {
 			return "", err
 		}
-		digest.Write(data)
 	}
-	value := hex.EncodeToString(digest.Sum(nil))[:16]
+	value = hex.EncodeToString(digest.Sum(nil))[:16]
+	modelIDMu.Lock()
 	modelIDCache[key] = value
+	modelIDMu.Unlock()
 	return value, nil
 }
 

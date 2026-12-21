@@ -150,6 +150,47 @@ func TestTodoCoverageAndPrune(t *testing.T) {
 	}
 }
 
+func TestDecodeF16PropagatesErrors(t *testing.T) {
+	if _, err := DecodeF16([]byte{1}); err == nil {
+		t.Fatal("odd-length float16 blob should error")
+	}
+}
+
+func TestEnsureTagsErrorsOnShortScorerBatch(t *testing.T) {
+	conn, _ := setupStore(t)
+	if err := Save(conn, Feature{
+		TrackID:  "a",
+		Lowlevel: []float32{1, 2, 3, 4},
+		Vectors:  []float32{1, 2, 3},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	oldSelect := SelectRows
+	SelectRows = func(lowlevel []float32, dims []string, vectors []float32, vectorDims []string) ([]float32, error) {
+		return lowlevel, nil
+	}
+	defer func() { SelectRows = oldSelect }()
+	if _, err := EnsureTags(conn, "v1", 0, nil,
+		func(selected [][]float32) ([][9]float32, error) {
+			return [][9]float32{}, nil
+		}); err == nil {
+		t.Fatal("short scorer result must error")
+	}
+	if pending, err := PendingTags(conn, "v1"); err != nil || pending != 1 {
+		t.Fatalf("short result should not tag rows: pending=%d err=%v", pending, err)
+	}
+	if n, err := EnsureTags(conn, "v1", 0, nil,
+		func(selected [][]float32) ([][9]float32, error) {
+			out := make([][9]float32, len(selected))
+			for i := range out {
+				out[i] = [9]float32{1, 2, 3, 4, 5, 6, 7, 8, 9}
+			}
+			return out, nil
+		}); err != nil || n != 1 {
+		t.Fatalf("EnsureTags = %d, %v", n, err)
+	}
+}
+
 func TestLegacyAnalysisSchemaIsMigrated(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "analysis.db")

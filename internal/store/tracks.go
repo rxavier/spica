@@ -225,40 +225,14 @@ func TracksByIDs(conn *sql.DB, ids []string) ([]model.Track, error) {
 // SetMBZYears writes one first-release year to every track that does not have one
 // yet, returning the number of rows written.
 func SetMBZYears(conn *sql.DB, trackIDs []string, year int) (int, error) {
-	written := 0
-	for start := 0; start < len(trackIDs); start += 500 {
-		end := start + 500
-		if end > len(trackIDs) {
-			end = len(trackIDs)
-		}
-		batch := make([]string, 0, end-start)
-		for _, id := range trackIDs[start:end] {
-			if id != "" {
-				batch = append(batch, id)
-			}
-		}
-		if len(batch) == 0 {
-			continue
-		}
-		where, args := db.WhereIn("id", batch)
-		err := withTx(conn, func(tx *sql.Tx) error {
-			res, err := tx.Exec(
-				"UPDATE tracks SET mbz_year = ? WHERE "+where+
-					" AND (mbz_year IS NULL OR mbz_year = 0)",
-				append([]any{year}, args...)...)
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			written += int(n)
-			return nil
-		})
-		if err != nil {
-			return written, err
-		}
+	var written int
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		written, err = SetMBZYearsTx(tx, trackIDs, year)
+		return err
+	})
+	if err != nil {
+		return 0, err
 	}
 	return written, nil
 }
@@ -611,21 +585,16 @@ func PlayableTracks(conn *sql.DB) ([]model.Track, error) {
 
 // RecordArtists returns every track's id and record artist.
 func RecordArtists(conn *sql.DB) ([]RecordArtistRow, error) {
-	artist := db.ArtistExpr("")
-	rows, err := conn.Query(fmt.Sprintf("SELECT id, %s AS artist FROM tracks", artist))
+	var rows []RecordArtistRow
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		rows, err = RecordArtistsTx(tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]RecordArtistRow, 0)
-	for rows.Next() {
-		var id, artistName sql.NullString
-		if err := rows.Scan(&id, &artistName); err != nil {
-			return nil, err
-		}
-		out = append(out, RecordArtistRow{ID: textValue(id), Artist: textValue(artistName)})
-	}
-	return out, rows.Err()
+	return rows, nil
 }
 
 // RecordArtistCounts returns artists with at least one track, most tracks first.

@@ -70,6 +70,23 @@ func TestLoadSafetensorsRejectsNonF32(t *testing.T) {
 	}
 }
 
+func TestLoadSafetensorsRejectsTruncatedPayload(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "model.safetensors")
+	writeSafetensors(t, path, map[string]*Tensor{
+		"a": {Shape: []int{2}, Data: []float32{1, 2}},
+	}, "F32")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data[:len(data)-1], 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadSafetensors(path); err == nil {
+		t.Fatal("expected an error for a truncated tensor payload")
+	}
+}
+
 func TestGELUApproxMatchesExactErf(t *testing.T) {
 	const steps = 2000
 	var worst float64

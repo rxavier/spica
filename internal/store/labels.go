@@ -88,22 +88,16 @@ func LabelsByTrack(conn *sql.DB) (map[string][]string, error) {
 
 // LabelCounts returns one row per stored label with its track count.
 func LabelCounts(conn *sql.DB) ([]LabelCount, error) {
-	rows, err := conn.Query(
-		"SELECT label, COUNT(*) c FROM track_genres GROUP BY label")
+	var rows []LabelCount
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		rows, err = LabelCountsTx(tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]LabelCount, 0)
-	for rows.Next() {
-		var label sql.NullString
-		var count int
-		if err := rows.Scan(&label, &count); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelCount{Label: textValue(label), Count: count})
-	}
-	return out, rows.Err()
+	return rows, nil
 }
 
 // LabelCountsByTracks returns label counts, most-carrying first.
@@ -166,23 +160,16 @@ func KnownLabels(conn *sql.DB) ([]string, error) {
 
 // AllLabelRows returns every (track_id, label) row.
 func AllLabelRows(conn *sql.DB) ([]LabelRow, error) {
-	rows, err := conn.Query("SELECT track_id, label FROM track_genres")
+	var rows []LabelRow
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		rows, err = AllLabelRowsTx(tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]LabelRow, 0)
-	for rows.Next() {
-		var trackID, label sql.NullString
-		if err := rows.Scan(&trackID, &label); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelRow{
-			TrackID: textValue(trackID),
-			Label:   textValue(label),
-		})
-	}
-	return out, rows.Err()
+	return rows, nil
 }
 
 // RawGenreCounts returns raw genre counts, most common first.
@@ -233,23 +220,16 @@ func LabelSourceCounts(conn *sql.DB) ([]LabelSourceCount, error) {
 
 // Vetoes returns every manual label veto.
 func Vetoes(conn *sql.DB) ([]LabelPair, error) {
-	rows, err := conn.Query("SELECT track_id, label FROM track_genre_veto")
+	var rows []LabelPair
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		rows, err = VetoesTx(tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]LabelPair, 0)
-	for rows.Next() {
-		var trackID, label sql.NullString
-		if err := rows.Scan(&trackID, &label); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelPair{
-			TrackID: textValue(trackID),
-			Label:   textValue(label),
-		})
-	}
-	return out, rows.Err()
+	return rows, nil
 }
 
 // AlbumGenreSources returns label, album id and source for every stored label.
@@ -377,50 +357,18 @@ func GenresForTracks(conn *sql.DB, ids []string) ([]TrackGenreSources, error) {
 
 // InsertLabels inserts (track, label, source) rows, ignoring duplicates.
 func InsertLabels(conn *sql.DB, pairs []LabelPair, source string) error {
-	if len(pairs) == 0 {
-		return nil
-	}
 	return withTx(conn, func(tx *sql.Tx) error {
-		stmt, err := tx.Prepare(
-			"INSERT OR IGNORE INTO track_genres (track_id, label, source) VALUES (?,?,?)")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, pair := range pairs {
-			if _, err := stmt.Exec(pair.TrackID, pair.Label, source); err != nil {
-				return err
-			}
-		}
-		return nil
+		return InsertLabelsTx(tx, pairs, source)
 	})
 }
 
 // DeleteLabels deletes the given (track, label) rows, returning rows removed.
 func DeleteLabels(conn *sql.DB, pairs []LabelPair) (int, error) {
-	if len(pairs) == 0 {
-		return 0, nil
-	}
-	total := 0
+	var total int
 	err := withTx(conn, func(tx *sql.Tx) error {
-		stmt, err := tx.Prepare(
-			"DELETE FROM track_genres WHERE track_id = ? AND label = ?")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, pair := range pairs {
-			res, err := stmt.Exec(pair.TrackID, pair.Label)
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			total += int(n)
-		}
-		return nil
+		var err error
+		total, err = DeleteLabelsTx(tx, pairs)
+		return err
 	})
 	if err != nil {
 		return 0, err
@@ -430,87 +378,36 @@ func DeleteLabels(conn *sql.DB, pairs []LabelPair) (int, error) {
 
 // DeleteLabelsForTracks deletes a label from tracks, matching case-insensitively.
 func DeleteLabelsForTracks(conn *sql.DB, trackIDs []string, label string) error {
-	if len(trackIDs) == 0 {
-		return nil
-	}
 	return withTx(conn, func(tx *sql.Tx) error {
-		stmt, err := tx.Prepare(
-			"DELETE FROM track_genres WHERE track_id = ? AND lower(label) = lower(?)")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, trackID := range trackIDs {
-			if _, err := stmt.Exec(trackID, label); err != nil {
-				return err
-			}
-		}
-		return nil
+		return DeleteLabelsForTracksTx(tx, trackIDs, label)
 	})
 }
 
 // VetoLabels records manual label vetoes.
 func VetoLabels(conn *sql.DB, pairs []LabelPair) error {
-	if len(pairs) == 0 {
-		return nil
-	}
 	return withTx(conn, func(tx *sql.Tx) error {
-		stmt, err := tx.Prepare(
-			"INSERT OR IGNORE INTO track_genre_veto (track_id, label) VALUES (?,?)")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, pair := range pairs {
-			if _, err := stmt.Exec(pair.TrackID, pair.Label); err != nil {
-				return err
-			}
-		}
-		return nil
+		return VetoLabelsTx(tx, pairs)
 	})
 }
 
 // DeleteNonTagLabels drops provider labels for many tracks, keeping tags and
 // manual rows.
 func DeleteNonTagLabels(conn *sql.DB, trackIDs []string) error {
-	if len(trackIDs) == 0 {
-		return nil
-	}
 	return withTx(conn, func(tx *sql.Tx) error {
-		for start := 0; start < len(trackIDs); start += 400 {
-			end := start + 400
-			if end > len(trackIDs) {
-				end = len(trackIDs)
-			}
-			where, args := db.WhereIn("track_id", trackIDs[start:end])
-			if _, err := tx.Exec(
-				"DELETE FROM track_genres WHERE "+where+
-					" AND source NOT IN ('tag', 'manual')", args...); err != nil {
-				return err
-			}
-		}
-		return nil
+		return DeleteNonTagLabelsTx(tx, trackIDs)
 	})
 }
 
 // CountWithSource counts how many of the tracks carry a label from source.
 func CountWithSource(conn *sql.DB, source string, trackIDs []string) (int, error) {
-	total := 0
-	for start := 0; start < len(trackIDs); start += 400 {
-		end := start + 400
-		if end > len(trackIDs) {
-			end = len(trackIDs)
-		}
-		where, args := db.WhereIn("track_id", trackIDs[start:end])
-		var count sql.NullInt64
-		err := conn.QueryRow(fmt.Sprintf(
-			"SELECT COUNT(DISTINCT track_id) c FROM track_genres"+
-				" WHERE source = ? AND %s", where),
-			append([]any{source}, args...)...).Scan(&count)
-		if err != nil {
-			return 0, err
-		}
-		total += intValue(count)
+	var total int
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		total, err = CountWithSourceTx(tx, source, trackIDs)
+		return err
+	})
+	if err != nil {
+		return 0, err
 	}
 	return total, nil
 }
@@ -519,13 +416,6 @@ func CountWithSource(conn *sql.DB, source string, trackIDs []string) (int, error
 // spelling.
 func Relabel(conn *sql.DB, target, source string) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(
-			"INSERT OR IGNORE INTO track_genres (track_id, label, source)"+
-				" SELECT track_id, ?, source FROM track_genres WHERE label = ?",
-			target, source); err != nil {
-			return err
-		}
-		_, err := tx.Exec("DELETE FROM track_genres WHERE label = ?", source)
-		return err
+		return RelabelTx(tx, target, source)
 	})
 }

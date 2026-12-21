@@ -220,20 +220,25 @@ func EmbedPending(conn *sql.DB, ranker RankerLike, model string, limit int) (int
 	if limit > 0 && len(rows) > limit {
 		rows = rows[:limit]
 	}
+	if len(rows) == 0 {
+		return 0, nil
+	}
+	lowDims, err := features.Dimensions(conn, features.Low)
+	if err != nil {
+		return 0, err
+	}
+	vecDims, err := features.Dimensions(conn, features.VEC)
+	if err != nil {
+		return 0, err
+	}
+	lowNames := ranker.LowlevelColumns()
+	vecNames := ranker.VectorColumns()
 	for _, row := range rows {
-		lowAll, err := features.DecodeF32(row.Lowlevel)
+		low, err := features.SelectFrom(features.DecodeF32(row.Lowlevel), lowDims, lowNames)
 		if err != nil {
 			return 0, err
 		}
-		low, err := features.SelectValues(conn, lowAll, ranker.LowlevelColumns())
-		if err != nil {
-			return 0, err
-		}
-		vecAll, err := features.DecodeF32(row.Vectors)
-		if err != nil {
-			return 0, err
-		}
-		vec, err := features.SelectBlock(conn, vecAll, ranker.VectorColumns(), features.VEC)
+		vec, err := features.SelectFrom(features.DecodeF32(row.Vectors), vecDims, vecNames)
 		if err != nil {
 			return 0, err
 		}
