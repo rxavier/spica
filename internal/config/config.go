@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -201,7 +202,12 @@ type Station struct {
 	PenalizeArtistVal bool     `json:"-"`
 }
 
+var stationIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
 func (s *Station) Validate() error {
+	if !stationIDRe.MatchString(s.ID) {
+		return fmt.Errorf("station id %q must be 1-64 letters, digits, '_' or '-'", s.ID)
+	}
 	if s.PickMode != "topk" && s.PickMode != "argmax" {
 		return fmt.Errorf("unknown pick mode %q", s.PickMode)
 	}

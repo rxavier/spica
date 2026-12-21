@@ -88,6 +88,43 @@ func TestQuotedEscaping(t *testing.T) {
 	}
 }
 
+func TestOutputsAndPathsEscapeUntrustedValues(t *testing.T) {
+	withConfig(t, func() {
+		config.StreamRate = 44100
+		config.IcecastOutputHost = "host\"name"
+		config.IcecastOutputPort = 8000
+		config.PublicURL = "https://radio.example/with\"quote"
+		oldState, oldConfig := config.StateDir, config.ConfigDir
+		config.StateDir, config.ConfigDir = "state\"dir", "config"
+		t.Cleanup(func() { config.StateDir, config.ConfigDir = oldState, oldConfig })
+
+		st := &config.Station{
+			ID:        "example",
+			Name:      "A \"name\"\nInjected := 1",
+			Tagline:   "tag\"line\nnext",
+			StreamSet: []string{"mp3"},
+		}
+		script := Render([]*config.Station{st}, "pa\"ss\\word\nnext")
+		for _, want := range []string{
+			`host="host\"name"`,
+			`password="pa\"ss\\word\nnext"`,
+			`mount="/example.mp3"`,
+			`url="https://radio.example/with\"quote/s/example"`,
+			`file.exists("state\"dir/queue/example.txt")`,
+			`description="tag\"line\nnext"`,
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("script missing escaped %q:\n%s", want, script)
+			}
+		}
+		for _, forbidden := range []string{"\nInjected :=", "tag\"line\nnext"} {
+			if strings.Contains(script, forbidden) {
+				t.Errorf("script contains raw newline breakout %q:\n%s", forbidden, script)
+			}
+		}
+	})
+}
+
 func TestEncoder(t *testing.T) {
 	withConfig(t, func() {
 		config.StreamRate = 44100

@@ -68,10 +68,11 @@ func OutputsFor(st *config.Station, password string) []string {
 		}
 		lines = append(lines,
 			fmt.Sprintf("output.icecast(%s,", Encoder(codec)),
-			fmt.Sprintf(`  id="out_%s_%s", start=false,`, st.ID, codec),
+			fmt.Sprintf("  id=%s, start=false,", Quoted("out_"+st.ID+"_"+codec)),
 			fmt.Sprintf("  send_icy_metadata=%s,", sendICY),
-			fmt.Sprintf(`  host="%s", port=%d, password="%s", mount="%s",`,
-				config.IcecastOutputHost, config.IcecastOutputPort, password, st.MountFor(codec)),
+			fmt.Sprintf("  host=%s, port=%d, password=%s, mount=%s,",
+				Quoted(config.IcecastOutputHost), config.IcecastOutputPort,
+				Quoted(password), Quoted(st.MountFor(codec))),
 			fmt.Sprintf("  name=%s, description=%s,",
 				Quoted(st.Name), Quoted(descriptionLine)),
 		)
@@ -81,7 +82,7 @@ func OutputsFor(st *config.Station, password string) []string {
 		lines = append(lines, "  public=false,")
 		if config.PublicURL != "" {
 			lines = append(lines,
-				fmt.Sprintf(`  url="%s/s/%s",`, config.PublicURL, st.ID))
+				fmt.Sprintf("  url=%s,", Quoted(config.PublicURL+"/s/"+st.ID)))
 		}
 		lines = append(lines,
 			fmt.Sprintf("  s_%s)", st.ID),
@@ -113,18 +114,19 @@ func Render(stations []*config.Station, password string) string {
 		"",
 	}
 	for _, st := range stations {
-		padding := 40 - utf8.RuneCountInString(st.ID) - utf8.RuneCountInString(st.Name)
+		commentName := strings.NewReplacer("\r", "", "\n", " ").Replace(st.Name)
+		padding := 40 - utf8.RuneCountInString(st.ID) - utf8.RuneCountInString(commentName)
 		if padding < 0 {
 			padding = 0
 		}
 		out = append(out,
-			fmt.Sprintf("# ---- %s: %s %s", st.ID, st.Name, strings.Repeat("-", padding)),
+			fmt.Sprintf("# ---- %s: %s %s", st.ID, commentName, strings.Repeat("-", padding)),
 			fmt.Sprintf(`q_%s = request.queue(id="q_%s")`, st.ID, st.ID),
 			fmt.Sprintf("def poll_%s() =", st.ID),
 			"  try",
-			fmt.Sprintf(`    if file.exists("%s") then`, st.QueueFile()),
-			fmt.Sprintf(`      contents = string.trim(file.contents("%s"))`, st.QueueFile()),
-			fmt.Sprintf(`      file.remove("%s")`, st.QueueFile()),
+			fmt.Sprintf("    if file.exists(%s) then", Quoted(st.QueueFile())),
+			fmt.Sprintf("      contents = string.trim(file.contents(%s))", Quoted(st.QueueFile())),
+			fmt.Sprintf("      file.remove(%s)", Quoted(st.QueueFile())),
 			`      if contents != "" then`,
 			fmt.Sprintf(`        log("[%s] queueing #{contents}")`, st.ID),
 			fmt.Sprintf("        ignore(q_%s.push(request.create(contents)))", st.ID),
@@ -137,7 +139,8 @@ func Render(stations []*config.Station, password string) string {
 			fmt.Sprintf("thread.run(every=0.25, poll_%s)", st.ID),
 			fmt.Sprintf(`s_%s = mksafe(fallback(id="src_%s", track_sensitive=true, [`, st.ID, st.ID),
 			fmt.Sprintf("  q_%s,", st.ID),
-			fmt.Sprintf(`  playlist(id="pool_%s", mode="normal", reload_mode="watch", "%s")`, st.ID, st.PoolFile()),
+			fmt.Sprintf("  playlist(id=%s, mode=\"normal\", reload_mode=\"watch\", %s)",
+				Quoted("pool_"+st.ID), Quoted(st.PoolFile())),
 			"]))",
 			fmt.Sprintf(`s_%s = amplify(override="liq_amplify", 1., s_%s)`, st.ID, st.ID),
 			fmt.Sprintf("def transition_%s(a, b) =", st.ID),
@@ -156,9 +159,9 @@ func Render(stations []*config.Station, password string) string {
 			`  if a != "" and t != "" then`,
 			`    line = a ^ " - " ^ t`,
 			fmt.Sprintf("    last_%s := line", st.ID),
-			fmt.Sprintf(`    marker = "%s"`, st.HandoffFile()),
+			fmt.Sprintf("    marker = %s", Quoted(st.HandoffFile())),
 			"    if not file.exists(marker) then",
-			fmt.Sprintf(`      file.write("%s", data=line ^ "\n", append=true)`, st.NowFile()),
+			fmt.Sprintf("      file.write(%s, data=line ^ \"\\n\", append=true)", Quoted(st.NowFile())),
 			"    end",
 			"  end",
 			"end",
