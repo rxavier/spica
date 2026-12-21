@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -143,7 +144,7 @@ func RegisterDimensions(conn *sql.DB, lowNames, vectorNames []string) error {
 		return err
 	}
 	if len(existing) > 0 {
-		if !equalStrings(existing, lowNames) {
+		if !slices.Equal(existing, lowNames) {
 			return &FeatureError{"low dimensions changed; bump FEATURE_VERSION and re-analyse"}
 		}
 	} else if err := store.SetDims(conn, Low, lowNames); err != nil {
@@ -164,25 +165,13 @@ func RegisterDimensions(conn *sql.DB, lowNames, vectorNames []string) error {
 		return err
 	}
 	if len(existingVec) > 0 {
-		if !equalStrings(existingVec, vectorNames) {
+		if !slices.Equal(existingVec, vectorNames) {
 			return &FeatureError{"vector dimensions changed; bump FEATURE_VERSION and re-analyse"}
 		}
 	} else if err := store.SetDims(conn, VEC, vectorNames); err != nil {
 		return err
 	}
 	return nil
-}
-
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func Save(conn *sql.DB, f Feature) error {

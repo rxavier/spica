@@ -173,28 +173,6 @@ func aliasesLocked(path string) (map[string]string, uint64) {
 	return aliases, aliasCache.gen
 }
 
-func pyTruthy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case float64:
-		return x != 0
-	case json.Number:
-		f, err := x.Float64()
-		return err != nil || f != 0
-	case []any:
-		return len(x) > 0
-	case map[string]any:
-		return len(x) > 0
-	default:
-		return true
-	}
-}
-
 func parseAliasFile(path string) map[string]string {
 	out := map[string]string{}
 	data, err := os.ReadFile(path)
@@ -231,7 +209,7 @@ func parseAliasFile(path string) map[string]string {
 		}
 		srcVal := rule["from"]
 		dstVal := rule["to"]
-		if !pyTruthy(srcVal) || !pyTruthy(dstVal) {
+		if !jsonval.Truthy(srcVal) || !jsonval.Truthy(dstVal) {
 			continue
 		}
 		out[Fold(jsonval.PyString(srcVal))] = strings.TrimSpace(jsonval.PyString(dstVal))

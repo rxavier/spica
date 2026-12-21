@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/store"
@@ -202,7 +203,7 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 	if status, serr := subsonic.ScanStatus(ctx); serr == nil {
 		// The mark is taken before paging: a scan that finishes mid-rebuild has
 		// a newer one, so the next check runs again instead of missing changes.
-		scanMark = looseString(status["lastScan"])
+		scanMark = jsonval.PyString(status["lastScan"])
 	}
 
 	rows := make([]model.Track, 0)
@@ -219,26 +220,26 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 		albums++
 		// Subsonic serves covers under a derived id (al-<id>_<hash>), not the
 		// album id: asking for the album id returns Navidrome's placeholder.
-		cover := looseString(album["coverArt"])
-		if looseTruthy(album["id"]) && cover != "" {
+		cover := jsonval.PyString(album["coverArt"])
+		if jsonval.Truthy(album["id"]) && cover != "" {
 			albumArt = append(albumArt, store.AlbumArtEntry{
-				AlbumID: looseString(album["id"]),
+				AlbumID: jsonval.PyString(album["id"]),
 				CoverID: cover,
 			})
 		}
-		albumID := looseString(orValue(album["id"], ""))
+		albumID := jsonval.PyString(orValue(album["id"], ""))
 		songs, err := subsonic.AlbumSongs(ctx, albumID)
 		if err != nil {
 			// one bad album must not lose the library
 			failed++
 			if pageError {
-				logf(fmt.Sprintf("album %q: %v", looseString(album["name"]), err))
+				logf(fmt.Sprintf("album %q: %v", jsonval.PyString(album["name"]), err))
 			}
 			return nil
 		}
 		albumArtists := asSlice(album["albumArtists"])
 		for _, song := range songs {
-			trackID := looseString(song["id"])
+			trackID := jsonval.PyString(song["id"])
 			if trackID == "" {
 				continue
 			}

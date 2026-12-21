@@ -4,8 +4,10 @@ import (
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
+	"github.com/rxavier/spica/internal/stats"
 )
 
 const ReadPicks = 80
@@ -147,7 +149,7 @@ func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPick
 	if current != nil {
 		cid := entryID(current)
 		if nameByID[cid] == "" {
-			if fallback := names.NameKey(entryString(current, "artist")); fallback != "" {
+			if fallback := names.NameKey(jsonval.MapString(current, "artist")); fallback != "" {
 				blockedArtists[fallback] = true
 			}
 		}
@@ -171,16 +173,7 @@ func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPick
 }
 
 func entryID(e map[string]any) string {
-	return entryString(e, "id")
-}
-
-func entryString(e map[string]any, key string) string {
-	if v, ok := e[key]; ok && v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
+	return jsonval.MapString(e, "id")
 }
 
 // --- year escape ---
@@ -241,23 +234,6 @@ func AllowedSpan(n int, shape Shape) (int, bool) {
 		return shape.EscapeLong, true
 	}
 	return 0, false
-}
-
-func median(values []int) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	copied := append([]int(nil), values...)
-	for i := 1; i < len(copied); i++ {
-		for j := i; j > 0 && copied[j] < copied[j-1]; j-- {
-			copied[j], copied[j-1] = copied[j-1], copied[j]
-		}
-	}
-	n := len(copied)
-	if n%2 == 1 {
-		return float64(copied[n/2])
-	}
-	return (float64(copied[n/2-1]) + float64(copied[n/2])) / 2
 }
 
 // RecentPickYears returns effective years of the newest window picks, 0 when unknown.
@@ -401,7 +377,7 @@ func ApplyYearEscape(station *config.Station, shape Shape, rows []*model.Track, 
 			}
 		}
 		if maxY-minY <= span {
-			c := median(known)
+			c := stats.MedianInt(known)
 			center = &c
 			break
 		}

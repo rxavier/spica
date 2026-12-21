@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/gain"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
@@ -261,7 +263,7 @@ func rotateAfter(st *config.Station, trackID string) (bool, error) {
 		return false, nil
 	}
 	rotated := append(append([]string{}, lines[at+1:]...), lines[:at+1]...)
-	if equalStrings(rotated, lines) {
+	if slices.Equal(rotated, lines) {
 		return false, nil
 	}
 	if err := rewrite(st, rotated); err != nil {
@@ -292,18 +294,6 @@ func rotateTo(st *config.Station, trackID string) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-func equalStrings(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func SkipPast(stations []*config.Station, trackID string, log func(string)) error {
@@ -461,7 +451,7 @@ func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(st
 		played := queue.Recent(st, 1)
 		if len(played) > 0 {
 			last := played[len(played)-1]
-			id := entryString(last, "id")
+			id := jsonval.MapString(last, "id")
 			if id != "" {
 				rotated, err := rotateAfter(st, id)
 				if err != nil {
@@ -469,21 +459,12 @@ func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(st
 					continue
 				}
 				if rotated && log != nil {
-					log("pool " + st.ID + ": resumed after " + entryString(last, "artist") + " — " + entryString(last, "title"))
+					log("pool " + st.ID + ": resumed after " + jsonval.MapString(last, "artist") + " — " + jsonval.MapString(last, "title"))
 				}
 			}
 		}
 	}
 	return errors.Join(errs...)
-}
-
-func entryString(e map[string]any, key string) string {
-	if v, ok := e[key]; ok && v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
 }
 
 func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[string]bool, []string, string) {
@@ -501,13 +482,13 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 		if i >= sh.TrackWindow {
 			break
 		}
-		if id := entryString(e, "id"); id != "" {
+		if id := jsonval.MapString(e, "id"); id != "" {
 			avoid[id] = true
 		}
 	}
 	ids := make([]string, 0, len(entries))
 	for _, e := range entries {
-		ids = append(ids, entryString(e, "id"))
+		ids = append(ids, jsonval.MapString(e, "id"))
 	}
 	rowsByID := map[string]*model.Track{}
 	if rows, err := store.TracksByIDs(conn, ids); err == nil {
@@ -518,12 +499,12 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 	artists := make([]string, 0)
 	album := ""
 	for _, e := range entries {
-		row := rowsByID[entryString(e, "id")]
+		row := rowsByID[jsonval.MapString(e, "id")]
 		name := ""
 		if row != nil {
 			name = artistOf(row)
 		} else {
-			name = entryString(e, "artist")
+			name = jsonval.MapString(e, "artist")
 		}
 		if name != "" && len(artists) < sh.ArtistWindow {
 			artists = append(artists, name)

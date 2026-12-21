@@ -78,38 +78,8 @@ func Connect(dbPath string) (*sql.DB, error) {
 // ---------------------------------------------------------------- loose JSON
 
 // Subsonic JSON may return numbers as strings (and Python's int()/str()
-// coercions accept both). These helpers reproduce those coercions on top of
-// decoding into map[string]any.
-func looseString(v any) string {
-	return jsonval.PyString(v)
-}
-
-func looseTruthy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return false
-	case string:
-		return x != ""
-	case bool:
-		return x
-	case float64:
-		return x != 0
-	case float32:
-		return x != 0
-	case int:
-		return x != 0
-	case int64:
-		return x != 0
-	case json.Number:
-		f, err := x.Float64()
-		if err == nil {
-			return f != 0
-		}
-		return x.String() != ""
-	default:
-		return true
-	}
-}
+// coercions accept both). looseInt reproduces int() on top of decoding into
+// map[string]any; string/truthiness coercions live in jsonval.
 
 func looseInt(v any) int {
 	switch x := v.(type) {
@@ -156,7 +126,7 @@ func looseInt(v any) int {
 // orValue mirrors Python's `a or b or ...`: the first truthy value, else nil.
 func orValue(values ...any) any {
 	for _, v := range values {
-		if looseTruthy(v) {
+		if jsonval.Truthy(v) {
 			return v
 		}
 	}
@@ -165,7 +135,7 @@ func orValue(values ...any) any {
 
 // orString mirrors `str(a or b or "")`.
 func orString(values ...any) string {
-	return looseString(orValue(values...))
+	return jsonval.PyString(orValue(values...))
 }
 
 func asObject(v any) map[string]any {

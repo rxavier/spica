@@ -10,8 +10,10 @@ import (
 	"strings"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/stats"
 	"github.com/rxavier/spica/internal/tags"
 )
 
@@ -39,13 +41,6 @@ func loadRecords(path string) []map[string]any {
 	return out
 }
 
-func fieldString(m map[string]any, key string) string {
-	if v, ok := m[key].(string); ok {
-		return v
-	}
-	return ""
-}
-
 func fieldFloat(m map[string]any, key string) float64 {
 	switch v := m[key].(type) {
 	case float64:
@@ -58,7 +53,7 @@ func fieldFloat(m map[string]any, key string) float64 {
 
 func onAir(plays []map[string]any, stamp string) map[string]any {
 	for i := len(plays) - 1; i >= 0; i-- {
-		if fieldString(plays[i], "t") <= stamp {
+		if jsonval.MapString(plays[i], "t") <= stamp {
 			return plays[i]
 		}
 	}
@@ -69,7 +64,7 @@ func oldCost(trackID string, tagMap map[string][]float32, onAirTrack map[string]
 	candidate := tagMap[trackID]
 	var last []float32
 	if onAirTrack != nil {
-		last = tagMap[fieldString(onAirTrack, "id")]
+		last = tagMap[jsonval.MapString(onAirTrack, "id")]
 	}
 	if candidate == nil || last == nil {
 		return 0
@@ -107,34 +102,10 @@ func newCost(trackID string, tagMap map[string][]float32, bpm map[string]float64
 	scale picker.TransitionScale, onAirTrack map[string]any) float64 {
 	recent := []string{}
 	if onAirTrack != nil {
-		recent = []string{fieldString(onAirTrack, "id")}
+		recent = []string{jsonval.MapString(onAirTrack, "id")}
 	}
 	return float64(picker.TransitionPenalty(
 		[]*model.Track{{ID: trackID}}, tagMap, bpm, &scale, recent, 0, 0, nil)[0])
-}
-
-func mean(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	s := 0.0
-	for _, v := range values {
-		s += v
-	}
-	return s / float64(len(values))
-}
-
-func median(values []float64) float64 {
-	if len(values) == 0 {
-		return 0
-	}
-	c := append([]float64(nil), values...)
-	sort.Float64s(c)
-	n := len(c)
-	if n%2 == 1 {
-		return c[n/2]
-	}
-	return (c[n/2-1] + c[n/2]) / 2
 }
 
 type Result struct {
@@ -179,7 +150,7 @@ func Run(station *config.Station, lib *picker.Library, limit int) Result {
 		if len(topRaw) == 0 {
 			continue
 		}
-		air := onAir(plays, fieldString(pick, "t"))
+		air := onAir(plays, jsonval.MapString(pick, "t"))
 		if air == nil {
 			continue
 		}
@@ -189,7 +160,7 @@ func Run(station *config.Station, lib *picker.Library, limit int) Result {
 			if !ok {
 				continue
 			}
-			trackID := fieldString(entry, "id")
+			trackID := jsonval.MapString(entry, "id")
 			if trackID == "" {
 				continue
 			}
@@ -197,12 +168,12 @@ func Run(station *config.Station, lib *picker.Library, limit int) Result {
 			newVal := newCost(trackID, tagMap, bpm, scale, air)
 			score := fieldFloat(entry, "score")
 			entries = append(entries, auditEntry{
-				ID: trackID, Artist: fieldString(entry, "artist"),
-				Title: fieldString(entry, "title"),
+				ID: trackID, Artist: jsonval.MapString(entry, "artist"),
+				Title: jsonval.MapString(entry, "title"),
 				Old:   old, New: newVal, Score: score - old + newVal,
 			})
 		}
-		chosenID := fieldString(pick, "id")
+		chosenID := jsonval.MapString(pick, "id")
 		var chosen *auditEntry
 		for i := range entries {
 			if entries[i].ID == chosenID {
@@ -220,8 +191,8 @@ func Run(station *config.Station, lib *picker.Library, limit int) Result {
 				score = post
 			}
 			entries = append(entries, auditEntry{
-				ID: chosenID, Artist: fieldString(pick, "artist"),
-				Title: fieldString(pick, "title"),
+				ID: chosenID, Artist: jsonval.MapString(pick, "artist"),
+				Title: jsonval.MapString(pick, "title"),
 				Old:   old, New: newVal, Score: score - old + newVal,
 			})
 			chosen = &entries[len(entries)-1]
@@ -290,8 +261,8 @@ func Run(station *config.Station, lib *picker.Library, limit int) Result {
 	}
 	return Result{
 		Station: station.ID, Audited: audited, Scale: scale,
-		OldMean: mean(oldCosts), NewMean: mean(newCosts),
-		OldMedian: median(oldCosts), NewMedian: median(newCosts),
+		OldMean: stats.Mean(oldCosts), NewMean: stats.Mean(newCosts),
+		OldMedian: stats.Median(oldCosts), NewMedian: stats.Median(newCosts),
 		Increased: increased, Top1Changes: top1Changes,
 		LostTopK: lostTopK, GainedTopK: gainedTopK, Examples: examples,
 	}

@@ -8,10 +8,12 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"time"
 
 	"github.com/rxavier/spica/internal/analyzer"
+	"github.com/rxavier/spica/internal/stats"
 )
 
 const (
@@ -50,19 +52,6 @@ type Part struct {
 	Epsilon       float64  `json:"epsilon"`
 }
 
-func median(values []float64) float64 {
-	c := append([]float64(nil), values...)
-	sort.Float64s(c)
-	n := len(c)
-	if n == 0 {
-		return 0
-	}
-	if n%2 == 1 {
-		return c[n/2]
-	}
-	return (c[n/2-1] + c[n/2]) / 2
-}
-
 func summary(rows [][]float64, indexes []int) []SampleStats {
 	out := make([]SampleStats, len(indexes))
 	for j, idx := range indexes {
@@ -78,7 +67,7 @@ func summary(rows [][]float64, indexes []int) []SampleStats {
 				maxV = v
 			}
 		}
-		out[j] = SampleStats{Median: median(vals), Low: minV, High: maxV}
+		out[j] = SampleStats{Median: stats.Median(vals), Low: minV, High: maxV}
 	}
 	return out
 }
@@ -197,7 +186,7 @@ func runSamples(binary, audio string, runs int) (runData, error) {
 		}
 		if out.names == nil {
 			out.names, out.vectors = names, vnames
-		} else if !equal(out.names, names) || !equal(out.vectors, vnames) {
+		} else if !slices.Equal(out.names, names) || !slices.Equal(out.vectors, vnames) {
 			return runData{}, &analyzer.ExtractorError{Msg: "the extractor's descriptor names changed between runs"}
 		}
 		row := make([]float64, len(values))
@@ -212,18 +201,6 @@ func runSamples(binary, audio string, runs int) (runData, error) {
 		out.vecs = append(out.vecs, vrow)
 	}
 	return out, nil
-}
-
-func equal(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 // CompareBinaries runs both binaries on one audio file and compares outputs.

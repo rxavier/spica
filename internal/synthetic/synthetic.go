@@ -14,6 +14,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
@@ -135,8 +136,8 @@ func currentFromLedger(st *config.Station, lib *picker.Library, at float64) (*mo
 		return nil, 0, 0
 	}
 	entry := played[len(played)-1]
-	trackID := entryString(entry, "id")
-	startedPtr := ledger.ParseStamp(entryString(entry, "t"))
+	trackID := jsonval.MapString(entry, "id")
+	startedPtr := ledger.ParseStamp(jsonval.MapString(entry, "t"))
 	if trackID == "" || startedPtr == nil {
 		return nil, 0, 0
 	}
@@ -294,15 +295,6 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 	e.RetryAt = 0
 	storeState(st.ID, e)
 	Logf("[%s] synthetic %s — %s", st.ID, track.Artist, track.Title)
-}
-
-func entryString(e map[string]any, key string) string {
-	if v, ok := e[key]; ok && v != nil {
-		if s, ok := v.(string); ok {
-			return s
-		}
-	}
-	return ""
 }
 
 // Enter takes over a station that has just gone off air.

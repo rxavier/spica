@@ -17,6 +17,13 @@ func TestTruthyAndString(t *testing.T) {
 	}
 }
 
+func TestMapString(t *testing.T) {
+	m := map[string]any{"s": "x", "n": 3.0, "nil": nil}
+	if MapString(m, "s") != "x" || MapString(m, "n") != "" || MapString(m, "nil") != "" || MapString(m, "missing") != "" {
+		t.Fatal("unexpected MapString results")
+	}
+}
+
 func TestPyString(t *testing.T) {
 	cases := []struct {
 		v    any
