@@ -6,17 +6,16 @@ package queue
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"math"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strconv"
 	"strings"
 	"sync"
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/subsonic"
 )
@@ -197,47 +196,47 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 		Presence: presence,
 	}
 	if len(detail) > 0 {
-		if v, ok := detail["strategy"]; ok && truthy(v) {
-			entry.Strategy = truncateRunes(anyString(v), 24)
+		if v, ok := detail["strategy"]; ok && jsonval.Truthy(v) {
+			entry.Strategy = truncateRunes(jsonval.String(v), 24)
 		}
-		if v, ok := detail["coverage"]; ok && !isNil(v) {
+		if v, ok := detail["coverage"]; ok && v != nil {
 			entry.Coverage = v
 		}
-		if v, ok := detail["score"]; ok && !isNil(v) {
+		if v, ok := detail["score"]; ok && v != nil {
 			entry.Score = v
 		}
-		if v, ok := detail["post"]; ok && !isNil(v) {
+		if v, ok := detail["post"]; ok && v != nil {
 			entry.Post = v
 		}
-		if v, ok := detail["ceiling"]; ok && !isNil(v) {
+		if v, ok := detail["ceiling"]; ok && v != nil {
 			entry.Ceiling = v
 		}
-		if v, ok := detail["year"]; ok && !isNil(v) {
+		if v, ok := detail["year"]; ok && v != nil {
 			entry.Year = v
 		}
-		if v, ok := detail["penalty_detail"]; ok && truthy(v) {
+		if v, ok := detail["penalty_detail"]; ok && jsonval.Truthy(v) {
 			if penalties := penaltyDetail(v); len(penalties) > 0 {
 				entry.PenaltyDetail = penalties
 			}
 		}
-		if v, ok := detail["year_escape"]; ok && truthy(v) {
+		if v, ok := detail["year_escape"]; ok && jsonval.Truthy(v) {
 			entry.YearEscape = true
 		}
-		if v, ok := detail["artist_rank"]; ok && !isNil(v) {
+		if v, ok := detail["artist_rank"]; ok && v != nil {
 			if n, ok := toInt(v); ok {
 				entry.ArtistRank = &n
 			}
 		}
-		if v, ok := detail["candidates"]; ok && !isNil(v) {
+		if v, ok := detail["candidates"]; ok && v != nil {
 			entry.Candidates = v
 		}
-		if v, ok := detail["penalties"]; ok && truthy(v) {
-			if list, ok := truncateSlice(v, 12); ok && len(list) > 0 {
+		if v, ok := detail["penalties"]; ok && jsonval.Truthy(v) {
+			if list := truncateStrings(v, 12); len(list) > 0 {
 				entry.Penalties = list
 			}
 		}
-		if v, ok := detail["top"]; ok && truthy(v) {
-			if list, ok := truncateSlice(v, 64); ok && len(list) > 0 {
+		if v, ok := detail["top"]; ok && jsonval.Truthy(v) {
+			if list := truncateTop(v, 64); len(list) > 0 {
 				entry.Top = list
 			}
 		}
@@ -287,10 +286,10 @@ func Recent(station *config.Station, count ...int) []map[string]any {
 			}
 			if len(out) > 0 {
 				last := out[len(out)-1]
-				if reflect.DeepEqual(last["artist"], entry["artist"]) &&
-					reflect.DeepEqual(last["title"], entry["title"]) {
-					first := ledger.ParseStamp(anyString(last["t"]))
-					second := ledger.ParseStamp(anyString(entry["t"]))
+				if jsonval.String(last["artist"]) == jsonval.String(entry["artist"]) &&
+					jsonval.String(last["title"]) == jsonval.String(entry["title"]) {
+					first := ledger.ParseStamp(jsonval.String(last["t"]))
+					second := ledger.ParseStamp(jsonval.String(entry["t"]))
 					if first == nil || second == nil || *second-*first <= DupeAnnounceS {
 						continue
 					}
@@ -316,8 +315,8 @@ func RecentIDs(station *config.Station, count ...int) map[string]struct{} {
 	}
 	out := make(map[string]struct{})
 	for _, entry := range Recent(station, n) {
-		if v, ok := entry["id"]; ok && truthy(v) {
-			out[anyString(v)] = struct{}{}
+		if v, ok := entry["id"]; ok && jsonval.Truthy(v) {
+			out[jsonval.String(v)] = struct{}{}
 		}
 	}
 	return out
@@ -345,12 +344,6 @@ func roundTo(value float64, digits int) float64 {
 func penaltyDetail(v any) map[string]float64 {
 	out := make(map[string]float64)
 	switch m := v.(type) {
-	case map[string]any:
-		for name, value := range m {
-			if f, ok := toFloat(value); ok {
-				out[fmt.Sprint(name)] = roundTo(f, 3)
-			}
-		}
 	case map[string]float64:
 		for name, value := range m {
 			out[name] = roundTo(value, 3)
@@ -359,14 +352,10 @@ func penaltyDetail(v any) map[string]float64 {
 		for name, value := range m {
 			out[name] = roundTo(float64(value), 3)
 		}
-	default:
-		rv := reflect.ValueOf(v)
-		if rv.IsValid() && rv.Kind() == reflect.Map && rv.Type().Key().Kind() == reflect.String {
-			iter := rv.MapRange()
-			for iter.Next() {
-				if f, ok := toFloat(iter.Value().Interface()); ok {
-					out[iter.Key().String()] = roundTo(f, 3)
-				}
+	case map[string]any:
+		for name, value := range m {
+			if f, ok := toFloat(value); ok {
+				out[name] = roundTo(f, 3)
 			}
 		}
 	}
@@ -386,20 +375,6 @@ func toFloat(v any) (float64, bool) {
 	case json.Number:
 		f, err := x.Float64()
 		return f, err == nil
-	case string:
-		f, err := strconv.ParseFloat(strings.TrimSpace(x), 64)
-		return f, err == nil
-	}
-	rv := reflect.ValueOf(v)
-	if rv.IsValid() {
-		switch rv.Kind() {
-		case reflect.Int, reflect.Int8, reflect.Int16, reflect.Int32, reflect.Int64:
-			return float64(rv.Int()), true
-		case reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64:
-			return float64(rv.Uint()), true
-		case reflect.Float32, reflect.Float64:
-			return rv.Float(), true
-		}
 	}
 	return 0, false
 }
@@ -421,34 +396,58 @@ func toInt(v any) (int, bool) {
 		if f, err := x.Float64(); err == nil {
 			return int(math.Trunc(f)), true
 		}
-	case string:
-		if n, err := strconv.Atoi(strings.TrimSpace(x)); err == nil {
-			return n, true
-		}
-		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
-			return int(math.Trunc(f)), true
-		}
 	}
 	return 0, false
 }
 
-func truncateSlice(v any, limit int) ([]any, bool) {
-	rv := reflect.ValueOf(v)
-	if !rv.IsValid() {
-		return nil, false
+func truncateStrings(v any, limit int) []string {
+	switch x := v.(type) {
+	case []string:
+		n := len(x)
+		if n > limit {
+			n = limit
+		}
+		out := make([]string, n)
+		copy(out, x[:n])
+		return out
+	case []any:
+		n := len(x)
+		if n > limit {
+			n = limit
+		}
+		out := make([]string, n)
+		for i := 0; i < n; i++ {
+			out[i] = jsonval.String(x[i])
+		}
+		return out
 	}
-	if rv.Kind() != reflect.Slice && rv.Kind() != reflect.Array {
-		return nil, false
+	return nil
+}
+
+func truncateTop(v any, limit int) []map[string]any {
+	switch x := v.(type) {
+	case []map[string]any:
+		n := len(x)
+		if n > limit {
+			n = limit
+		}
+		out := make([]map[string]any, n)
+		copy(out, x[:n])
+		return out
+	case []any:
+		n := len(x)
+		if n > limit {
+			n = limit
+		}
+		out := make([]map[string]any, 0, n)
+		for i := 0; i < n; i++ {
+			if m, ok := x[i].(map[string]any); ok {
+				out = append(out, m)
+			}
+		}
+		return out
 	}
-	n := rv.Len()
-	if n > limit {
-		n = limit
-	}
-	out := make([]any, n)
-	for i := 0; i < n; i++ {
-		out[i] = rv.Index(i).Interface()
-	}
-	return out, true
+	return nil
 }
 
 func truncateRunes(s string, limit int) string {
@@ -457,57 +456,4 @@ func truncateRunes(s string, limit int) string {
 		return s
 	}
 	return string(runes[:limit])
-}
-
-func isNil(v any) bool {
-	if v == nil {
-		return true
-	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Ptr, reflect.Slice:
-		return rv.IsNil()
-	}
-	return false
-}
-
-func truthy(v any) bool {
-	if isNil(v) {
-		return false
-	}
-	switch x := v.(type) {
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case float64:
-		return x != 0
-	case float32:
-		return x != 0
-	case int:
-		return x != 0
-	case int64:
-		return x != 0
-	case json.Number:
-		f, err := x.Float64()
-		return err == nil && f != 0
-	}
-	rv := reflect.ValueOf(v)
-	switch rv.Kind() {
-	case reflect.Slice, reflect.Array, reflect.Map:
-		return rv.Len() > 0
-	case reflect.Ptr, reflect.Interface:
-		return !rv.IsNil()
-	}
-	return true
-}
-
-func anyString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
 }

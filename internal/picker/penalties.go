@@ -405,19 +405,19 @@ func TransitionPenalty(rows []*model.Track, tagMap map[string][]float32, bpmMap 
 	lastBPM := 0.0
 	for i := len(recentIDs) - 1; i >= 0; i-- {
 		id := recentIDs[i]
-		if tags, ok := tagMap[id]; ok || bpmMap[id] > 0 {
-			lastTags = tags
-			lastBPM = bpmMap[id]
-			if ok || bpmMap[id] > 0 {
-				break
-			}
+		tagVals, hasTags := tagMap[id]
+		bpm := bpmMap[id]
+		if hasTags || bpm > 0 {
+			lastTags = tagVals
+			lastBPM = bpm
+			break
 		}
 	}
 	if lastTags == nil && lastBPM <= 0 {
 		return penalty
 	}
 	axisWeights := map[string]float64{}
-	for _, a := range TransitionAxes {
+	for _, a := range axes {
 		axisWeights[a.Name] = a.Weight
 	}
 	for i, row := range rows {

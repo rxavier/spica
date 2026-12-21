@@ -1,6 +1,7 @@
 package picker
 
 import (
+	"math/rand"
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
@@ -53,6 +54,21 @@ func TestArgmaxIgnoresDraw(t *testing.T) {
 	got := TopCandidates(scores, best, rows, nil, nil)
 	if len(got) != 1 || got[0] != 2 {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDrawWithMinPDoesNotMutateInput(t *testing.T) {
+	scores := []float32{5, 0, 4}
+	top := []int{0, 2, 1}
+	got := DrawWithMinP(scores, top, &config.Station{ID: "s", PickTemperature: 1}, rand.New(rand.NewSource(1)), 0.5)
+	if got != 0 {
+		t.Fatalf("got %d want 0", got)
+	}
+	want := []int{0, 2, 1}
+	for i := range want {
+		if top[i] != want[i] {
+			t.Fatalf("top was mutated: %v", top)
+		}
 	}
 }
 

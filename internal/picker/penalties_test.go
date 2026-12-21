@@ -117,6 +117,9 @@ func TestTransitionPenaltyDeadbandAndBPM(t *testing.T) {
 	if half[0] != 0 {
 		t.Fatalf("double time should fold, got %v", half[0])
 	}
+	custom := TransitionPenalty(bpmRows, map[string][]float32{}, map[string]float64{"last": 120, "candidate": 140}, &bscale, []string{"last"}, 0, 0,
+		[]TransitionAxis{{Name: "bpm", Weight: 1.0}})
+	almost(t, custom[0], 8.0*(math.Log2(140.0/120.0)/0.2-0.75), 0.01)
 }
 
 func TestTrackCountsWeights(t *testing.T) {

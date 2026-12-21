@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"sync"
+	"time"
 
 	"golang.org/x/text/cases"
 
@@ -73,50 +75,6 @@ func uniqueTrimmed(values []string) []string {
 		}
 	}
 	return out
-}
-
-// Lineup is a station's explicit track overrides, pre-keyed for the per-row check.
-type Lineup struct {
-	Include     map[string]bool
-	Exclude     map[string]bool
-	HasIncludes bool
-}
-
-// NewLineup builds a Lineup from track override lists.
-func NewLineup(include, exclude []string) Lineup {
-	include, exclude = config.NormalizeLineup(include, exclude)
-	l := Lineup{Include: map[string]bool{}, Exclude: map[string]bool{}}
-	for _, id := range include {
-		if id != "" {
-			l.Include[id] = true
-			l.HasIncludes = true
-		}
-	}
-	for _, id := range exclude {
-		if id != "" {
-			l.Exclude[id] = true
-		}
-	}
-	return l
-}
-
-// LineupFor builds a station's track overrides.
-func LineupFor(st *config.Station) Lineup {
-	if st == nil {
-		return NewLineup(nil, nil)
-	}
-	return NewLineup(st.IncludeTracks, st.ExcludeTracks)
-}
-
-// Direct reports the explicit track override for an id, if any.
-func (l Lineup) Direct(id string) string {
-	if l.Exclude[id] {
-		return "excluded"
-	}
-	if l.Include[id] {
-		return "included"
-	}
-	return ""
 }
 
 // ArtistKey folds an artist name the way station rules match it.
@@ -370,43 +328,27 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 	genreExclude := matchGenreMap(labels, e.excludeGenres)
 	albumReason := albumLabel(row)
 
-	overrideMatches := make([]string, 0, 7)
-	if albumExclude {
-		overrideMatches = append(overrideMatches, "album exclude: "+albumReason)
-	}
-	if albumInclude {
-		overrideMatches = append(overrideMatches, "album include: "+albumReason)
-	}
-	if artistExclude != "" {
-		overrideMatches = append(overrideMatches, "artist exclude: "+artistExclude)
-	}
-	if artistInclude != "" {
-		overrideMatches = append(overrideMatches, "artist include: "+artistInclude)
-	}
-	if genreExclude != "" {
-		overrideMatches = append(overrideMatches, "genre exclude: "+genreExclude)
-	}
-	if genreInclude != "" {
-		overrideMatches = append(overrideMatches, "genre include: "+genreInclude)
-	}
-	artistGenreMatches := make([]string, 0, 4)
-	if artistExclude != "" {
-		artistGenreMatches = append(artistGenreMatches, "artist exclude: "+artistExclude)
-	}
-	if artistInclude != "" {
-		artistGenreMatches = append(artistGenreMatches, "artist include: "+artistInclude)
-	}
-	if genreExclude != "" {
-		artistGenreMatches = append(artistGenreMatches, "genre exclude: "+genreExclude)
-	}
-	if genreInclude != "" {
-		artistGenreMatches = append(artistGenreMatches, "genre include: "+genreInclude)
+	// Build artist/genre override reasons only when a branch needs them.
+	artistGenreMatches := func() []string {
+		out := make([]string, 0, 4)
+		out = appendIf(out, prefixReason("artist exclude", artistExclude))
+		out = appendIf(out, prefixReason("artist include", artistInclude))
+		out = appendIf(out, prefixReason("genre exclude", genreExclude))
+		out = appendIf(out, prefixReason("genre include", genreInclude))
+		return out
 	}
 	posthoc := filterReason(e.station, row, e.data)
 
 	// Track overrides are absolute and ignore rules and post-hoc filters.
 	if e.excludeTracks[row.ID] {
-		over := append([]string{}, overrideMatches...)
+		over := make([]string, 0, 7)
+		if albumExclude {
+			over = append(over, "album exclude: "+albumReason)
+		}
+		if albumInclude {
+			over = append(over, "album include: "+albumReason)
+		}
+		over = append(over, artistGenreMatches()...)
 		if posthoc != "" {
 			over = append(over, "filter: "+posthoc)
 		}
@@ -416,7 +358,14 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 		}
 	}
 	if e.includeTracks[row.ID] {
-		over := append([]string{}, overrideMatches...)
+		over := make([]string, 0, 7)
+		if albumExclude {
+			over = append(over, "album exclude: "+albumReason)
+		}
+		if albumInclude {
+			over = append(over, "album include: "+albumReason)
+		}
+		over = append(over, artistGenreMatches()...)
 		if posthoc != "" {
 			over = append(over, "filter: "+posthoc)
 		}
@@ -428,7 +377,7 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 
 	// Album tier beats artist and genre; exclude beats include at the same tier.
 	if albumExclude {
-		over := append([]string{}, artistGenreMatches...)
+		over := artistGenreMatches()
 		if albumInclude {
 			over = append(over, "album include: "+albumReason)
 		}
@@ -439,7 +388,7 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 	}
 	if albumInclude {
 		if posthoc != "" {
-			over := append(append([]string{}, artistGenreMatches...), "album include: "+albumReason)
+			over := append(artistGenreMatches(), "album include: "+albumReason)
 			return Decision{
 				Plays: false, Winner: "filter", Action: "exclude", Reason: posthoc,
 				Overridden: over,
@@ -447,25 +396,22 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 		}
 		return Decision{
 			Plays: true, Winner: "album", Action: "include",
-			Reason: "album include: " + albumReason, Overridden: artistGenreMatches,
+			Reason: "album include: " + albumReason, Overridden: artistGenreMatches(),
 		}
 	}
 
 	// Artist tier beats genre tier; exclude beats include at the same tier.
 	if artistExclude != "" {
-		over := make([]string, 0, 3)
-		over = appendIf(over, prefixReason("artist include", artistInclude))
-		over = appendIf(over, prefixReason("genre exclude", genreExclude))
-		over = appendIf(over, prefixReason("genre include", genreInclude))
+		matches := artistGenreMatches()
+		over := append([]string{}, matches[1:]...)
 		return Decision{
 			Plays: false, Winner: "artist", Action: "exclude",
 			Reason: "artist exclude: " + artistExclude, Overridden: over,
 		}
 	}
 	if artistInclude != "" {
-		over := make([]string, 0, 2)
-		over = appendIf(over, prefixReason("genre exclude", genreExclude))
-		over = appendIf(over, prefixReason("genre include", genreInclude))
+		matches := artistGenreMatches()
+		over := append([]string{}, matches[1:]...)
 		if posthoc != "" {
 			return Decision{
 				Plays: false, Winner: "filter", Action: "exclude", Reason: posthoc,
@@ -478,8 +424,8 @@ func (e *Evaluator) Decide(row *model.Track) Decision {
 		}
 	}
 	if genreExclude != "" {
-		over := make([]string, 0, 1)
-		over = appendIf(over, prefixReason("genre include", genreInclude))
+		matches := artistGenreMatches()
+		over := append([]string{}, matches[1:]...)
 		return Decision{
 			Plays: false, Winner: "genre", Action: "exclude",
 			Reason: "genre exclude: " + genreExclude, Overridden: over,
@@ -553,22 +499,25 @@ func LoadData(db *sql.DB, labels map[string][]string) (Data, error) {
 	return Data{Labels: labels, Pops: pops, Tags: loadCurrentTags()}, nil
 }
 
-var currentTags = func() (string, map[string][]float32) {
-	if TaggerModelID == nil {
-		return "", nil
-	}
-	id, err := TaggerModelID(config.TaggerDir)
-	if err != nil || id == "" {
-		return "", nil
-	}
+const currentTagsTTL = time.Minute
+
+var (
+	currentTagsMu     sync.Mutex
+	currentTagsID     string
+	currentTagsLoaded bool
+	currentTagsAt     time.Time
+	cachedCurrentTags map[string][]float32
+)
+
+func tagsForModel(id string) map[string][]float32 {
 	conn, err := features.Connect("", false, true)
 	if err != nil || conn == nil {
-		return id, nil
+		return nil
 	}
 	defer conn.Close()
 	raw, err := features.TagsByTrack(conn, features.TagVersion(id))
 	if err != nil {
-		return id, nil
+		return nil
 	}
 	out := make(map[string][]float32, len(raw))
 	for trackID, vals := range raw {
@@ -576,11 +525,37 @@ var currentTags = func() (string, map[string][]float32) {
 		copy(slice, vals[:])
 		out[trackID] = slice
 	}
-	return id, out
+	return out
 }
 
+// loadCurrentTags returns the installed tagger's tag vectors, cached briefly so
+// repeated rule evaluations do not reopen and reread the feature store.
 func loadCurrentTags() map[string][]float32 {
-	_, data := currentTags()
+	if TaggerModelID == nil {
+		return nil
+	}
+	id, err := TaggerModelID(config.TaggerDir)
+	if err != nil || id == "" {
+		return nil
+	}
+	currentTagsMu.Lock()
+	if currentTagsLoaded && currentTagsID == id && time.Since(currentTagsAt) <= currentTagsTTL {
+		data := cachedCurrentTags
+		currentTagsMu.Unlock()
+		return data
+	}
+	currentTagsMu.Unlock()
+	data := tagsForModel(id)
+	currentTagsMu.Lock()
+	if currentTagsLoaded && currentTagsID == id && time.Since(currentTagsAt) <= currentTagsTTL {
+		data = cachedCurrentTags
+	} else {
+		currentTagsID = id
+		currentTagsLoaded = true
+		currentTagsAt = time.Now()
+		cachedCurrentTags = data
+	}
+	currentTagsMu.Unlock()
 	return data
 }
 
@@ -598,15 +573,6 @@ func StationMatcherWith(db *sql.DB, st *config.Station, byTrack ...map[string][]
 	}
 	evaluator := NewEvaluator(st, data)
 	return func(row *model.Track) bool { return evaluator.Decide(row).Plays }, nil
-}
-
-// StationMatcher is StationMatcherWith without the error return.
-func StationMatcher(db *sql.DB, st *config.Station, byTrack ...map[string][]string) Matcher {
-	matcher, err := StationMatcherWith(db, st, byTrack...)
-	if err != nil {
-		return func(*model.Track) bool { return false }
-	}
-	return matcher
 }
 
 // StationMatchWith returns the station's playable rows and whether its rules

@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -30,7 +31,6 @@ var (
 )
 
 type rowCacheEntry struct {
-	stamp    string
 	at       time.Time
 	rows     []*model.Track
 	fallback bool
@@ -84,29 +84,24 @@ func (l *Library) indexStamp() string {
 	if err != nil {
 		return ""
 	}
-	return time.Unix(0, info.ModTime().UnixNano()).Format(time.RFC3339Nano) + ":" + itoa64(info.Size())
+	return info.ModTime().Format(time.RFC3339Nano) + ":" + strconv.FormatInt(info.Size(), 10)
 }
 
-func itoa64(n int64) string {
-	if n == 0 {
-		return "0"
+// syncStampLocked clears the index-derived caches when the index changes. It
+// keeps the cached data keyed only by station, so old index revisions cannot
+// accumulate in the maps.
+func (l *Library) syncStampLocked(stamp string) {
+	if l.stampCache == stamp {
+		return
 	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [24]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
+	l.stampCache = stamp
+	l.labelsCache = nil
+	l.rowsCache = map[string]rowCacheEntry{}
+	l.shapeCache = map[string]Shape{}
+	l.eraCache = map[string]EraBuckets{}
+	l.durCache = map[string]DurationCDF{}
+	l.transCache = map[string]TransitionScale{}
+	l.transAt = map[string]time.Time{}
 }
 
 func (l *Library) currentAliasStamp() int64 {
@@ -120,7 +115,8 @@ func (l *Library) currentAliasStamp() int64 {
 func (l *Library) LabelsByTrack() map[string][]string {
 	stamp := l.indexStamp()
 	l.mu.Lock()
-	if l.labelsCache != nil && l.stampCache == stamp {
+	l.syncStampLocked(stamp)
+	if l.labelsCache != nil {
 		out := l.labelsCache
 		l.mu.Unlock()
 		return out
@@ -131,8 +127,9 @@ func (l *Library) LabelsByTrack() map[string][]string {
 		data = map[string][]string{}
 	}
 	l.mu.Lock()
-	l.labelsCache = data
-	l.stampCache = stamp
+	if l.stampCache == stamp {
+		l.labelsCache = data
+	}
 	l.mu.Unlock()
 	return data
 }
@@ -165,8 +162,9 @@ func (l *Library) StationRows(station *config.Station) []*model.Track {
 	stamp := l.indexStamp()
 	key := stationKey(station)
 	l.mu.Lock()
+	l.syncStampLocked(stamp)
 	entry, ok := l.rowsCache[key]
-	if ok && entry.stamp == stamp && time.Since(entry.at) < 5*time.Second {
+	if ok && time.Since(entry.at) < 5*time.Second {
 		rows := entry.rows
 		l.mu.Unlock()
 		return rows
@@ -183,7 +181,9 @@ func (l *Library) StationRows(station *config.Station) []*model.Track {
 		return nil
 	}
 	l.mu.Lock()
-	l.rowsCache[key] = rowCacheEntry{stamp: stamp, at: time.Now(), rows: rows, fallback: fallback}
+	if l.stampCache == stamp {
+		l.rowsCache[key] = rowCacheEntry{at: time.Now(), rows: rows, fallback: fallback}
+	}
 	l.mu.Unlock()
 	return rows
 }
@@ -205,8 +205,10 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 		rows, _ := l.PlayableTracks()
 		return ShapeOf(rows)
 	}
-	key := stationKey(station) + "|" + l.indexStamp()
+	stamp := l.indexStamp()
+	key := stationKey(station)
 	l.mu.Lock()
+	l.syncStampLocked(stamp)
 	if v, ok := l.shapeCache[key]; ok {
 		l.mu.Unlock()
 		return v
@@ -218,17 +220,21 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 	}
 	v := ShapeOf(rows)
 	l.mu.Lock()
-	l.shapeCache[key] = v
+	if l.stampCache == stamp {
+		l.shapeCache[key] = v
+	}
 	l.mu.Unlock()
 	return v
 }
 
 func (l *Library) EraBuckets(station *config.Station) EraBuckets {
-	key := "nil|" + l.indexStamp()
+	stamp := l.indexStamp()
+	key := "nil"
 	if station != nil {
-		key = stationKey(station) + "|" + l.indexStamp()
+		key = stationKey(station)
 	}
 	l.mu.Lock()
+	l.syncStampLocked(stamp)
 	if v, ok := l.eraCache[key]; ok {
 		l.mu.Unlock()
 		return v
@@ -236,17 +242,21 @@ func (l *Library) EraBuckets(station *config.Station) EraBuckets {
 	l.mu.Unlock()
 	v := EraBucketsOf(l.StationRows(station), Buckets)
 	l.mu.Lock()
-	l.eraCache[key] = v
+	if l.stampCache == stamp {
+		l.eraCache[key] = v
+	}
 	l.mu.Unlock()
 	return v
 }
 
 func (l *Library) DurationCDF(station *config.Station) DurationCDF {
-	key := "nil|" + l.indexStamp()
+	stamp := l.indexStamp()
+	key := "nil"
 	if station != nil {
-		key = stationKey(station) + "|" + l.indexStamp()
+		key = stationKey(station)
 	}
 	l.mu.Lock()
+	l.syncStampLocked(stamp)
 	if v, ok := l.durCache[key]; ok {
 		l.mu.Unlock()
 		return v
@@ -258,7 +268,9 @@ func (l *Library) DurationCDF(station *config.Station) DurationCDF {
 	}
 	v := DurationCDFOf(rows)
 	l.mu.Lock()
-	l.durCache[key] = v
+	if l.stampCache == stamp {
+		l.durCache[key] = v
+	}
 	l.mu.Unlock()
 	return v
 }
@@ -417,11 +429,13 @@ func (l *Library) BPM() map[string]float64 {
 }
 
 func (l *Library) TransitionScale(station *config.Station) TransitionScale {
-	key := "nil|" + l.indexStamp()
+	stamp := l.indexStamp()
+	key := "nil"
 	if station != nil {
-		key = stationKey(station) + "|" + l.indexStamp()
+		key = stationKey(station)
 	}
 	l.mu.Lock()
+	l.syncStampLocked(stamp)
 	if v, ok := l.transCache[key]; ok && time.Since(l.transAt[key]) < time.Minute {
 		l.mu.Unlock()
 		return v
@@ -433,8 +447,10 @@ func (l *Library) TransitionScale(station *config.Station) TransitionScale {
 	}
 	v := TransitionScaleOf(rows, l.Tags(), l.BPM())
 	l.mu.Lock()
-	l.transCache[key] = v
-	l.transAt[key] = time.Now()
+	if l.stampCache == stamp {
+		l.transCache[key] = v
+		l.transAt[key] = time.Now()
+	}
 	l.mu.Unlock()
 	return v
 }

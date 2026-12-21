@@ -14,7 +14,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode"
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
@@ -97,34 +96,27 @@ func Command(line string, timeouts ...float64) (string, error) {
 	}
 	sessionMu.Lock()
 	defer sessionMu.Unlock()
-	for attempt := 0; attempt < 2; attempt++ {
-		reused := sessionConn != nil && sessionAddr == addr
-		var previous error
-		if !reused {
-			dropSession()
-			conn, derr := net.DialTimeout("tcp",
-				net.JoinHostPort(addr.host, strconv.Itoa(addr.port)),
-				time.Duration(timeout*float64(time.Second)))
-			if derr != nil {
-				previous = derr
-			} else {
-				sessionConn = conn
-				sessionAddr = addr
-			}
-		}
-		if previous == nil {
-			reply, xerr := exchange(sessionConn, line, timeout)
-			if xerr == nil {
-				return reply, nil
-			}
-			previous = xerr
-		}
-		dropSession()
-		if !reused || attempt == 1 {
-			return "", previous
+	if sessionConn != nil && sessionAddr == addr {
+		reply, err := exchange(sessionConn, line, timeout)
+		if err == nil {
+			return reply, nil
 		}
 	}
-	return "", fmt.Errorf("unreachable")
+	dropSession()
+	conn, err := net.DialTimeout("tcp",
+		net.JoinHostPort(addr.host, strconv.Itoa(addr.port)),
+		time.Duration(timeout*float64(time.Second)))
+	if err != nil {
+		return "", err
+	}
+	sessionConn = conn
+	sessionAddr = addr
+	reply, err := exchange(conn, line, timeout)
+	if err != nil {
+		dropSession()
+		return "", err
+	}
+	return reply, nil
 }
 
 func switches(station *config.Station, codec, verb string) bool {
@@ -373,13 +365,8 @@ func isDigits(s string) bool {
 	if s == "" {
 		return false
 	}
-	for _, r := range s {
-		if !unicode.IsDigit(r) {
-			return false
-		}
-	}
-	for _, r := range s {
-		if r < '0' || r > '9' {
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
 			return false
 		}
 	}
