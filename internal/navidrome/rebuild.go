@@ -36,16 +36,6 @@ type trackMeta struct {
 	Artist string
 }
 
-func containsFold(list []string, value string) bool {
-	key := foldCaser.String(value)
-	for _, item := range list {
-		if foldCaser.String(item) == key {
-			return true
-		}
-	}
-	return false
-}
-
 // inheritedLabels fills a track's missing genre from the level above, but only
 // when that level agrees strongly: the label must cover at least half the tagged
 // tracks of the album (preferred) or the artist, and at most three labels are
@@ -276,15 +266,21 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 			albumArtistID := orString(own["id"], song["artistId"])
 
 			canon := make([]string, 0)
-			seenRaw := make([]string, 0)
+			seenRaw := map[string]bool{}
+			seenCanon := map[string]bool{}
 			for _, raw := range subsonic.SongGenres(song) {
 				name := strings.TrimSpace(raw)
-				if name != "" && !containsFold(seenRaw, name) {
-					seenRaw = append(seenRaw, name)
-					raws = append(raws, store.RawGenre{TrackID: trackID, Raw: name})
+				if name != "" {
+					key := foldCaser.String(name)
+					if !seenRaw[key] {
+						seenRaw[key] = true
+						raws = append(raws, store.RawGenre{TrackID: trackID, Raw: name})
+					}
 				}
 				for _, label := range genres.LabelsOf(raw, false) {
-					if !containsFold(canon, label) {
+					key := foldCaser.String(label)
+					if !seenCanon[key] {
+						seenCanon[key] = true
 						canon = append(canon, label)
 					}
 				}
@@ -324,11 +320,7 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 				Suffix:         orString(song["suffix"]),
 			}
 			rows = append(rows, row)
-			if canon == nil {
-				native[trackID] = []string{}
-			} else {
-				native[trackID] = canon
-			}
+			native[trackID] = canon
 			meta = append(meta, trackMeta{
 				ID:     trackID,
 				Album:  orString(song["albumId"], album["id"]),

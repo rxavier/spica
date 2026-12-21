@@ -21,8 +21,6 @@ func env(key, def string) string {
 	return def
 }
 
-func envTrim(key, def string) string { return strings.TrimSpace(env(key, def)) }
-
 // envTruthy mirrors Python's `value.strip().lower() not in ("0","false","no","off")`;
 // empty is false only for fields whose Python expression includes "" (INDEXABLE).
 func envTruthy(key, def string, emptyBool bool) bool {
@@ -629,12 +627,6 @@ func StationFromMap(item map[string]any) (*Station, error) {
 	st.PenalizeYearVal = boolField(item, "penalize_year", true)
 	st.PenalizeArtistVal = boolField(item, "penalize_artist", true)
 	st.StreamSet = st.Streams
-	if len(st.Streams) == 0 {
-		st.Streams = append([]string(nil), DefaultCodecs...)
-	}
-	if len(st.StreamSet) == 0 {
-		st.StreamSet = append([]string(nil), DefaultCodecs...)
-	}
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("station %s: %w", st.ID, err)
 	}
