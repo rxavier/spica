@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -206,32 +207,9 @@ func pyString(v any) string {
 
 func formatNumber(f float64) string {
 	if f == float64(int64(f)) {
-		return itoa(int64(f))
+		return strconv.FormatInt(int64(f), 10)
 	}
 	return jsonNumberString(f)
-}
-
-func itoa(n int64) string {
-	// Small local helper to avoid pulling fmt into the hot path.
-	if n == 0 {
-		return "0"
-	}
-	neg := n < 0
-	if neg {
-		n = -n
-	}
-	var buf [20]byte
-	i := len(buf)
-	for n > 0 {
-		i--
-		buf[i] = byte('0' + n%10)
-		n /= 10
-	}
-	if neg {
-		i--
-		buf[i] = '-'
-	}
-	return string(buf[i:])
 }
 
 func jsonNumberString(f float64) string {
@@ -686,12 +664,21 @@ func AddAlias(source, target string) error {
 }
 
 // RemoveAlias forgets the operator rule for source, matching the folded key it
-// was stored under.
+// was stored under. It reports only whether a rule was removed; callers that
+// need to distinguish a missing rule from a write failure should use RemoveAliasE.
 func RemoveAlias(source string) bool {
+	removed, _ := RemoveAliasE(source)
+	return removed
+}
+
+// RemoveAliasE forgets the operator rule for source. It returns changed=false
+// with a nil error when no matching rule exists, and a non-nil error when the
+// alias file could not be written.
+func RemoveAliasE(source string) (bool, error) {
 	path := AliasPath()
 	raw, ok := readAliasRaw(path)
 	if !ok {
-		return false
+		return false, nil
 	}
 	key := Fold(source)
 	current, _ := raw["aliases"].([]any)
@@ -705,14 +692,14 @@ func RemoveAlias(source string) bool {
 		aliases = append(aliases, item)
 	}
 	if len(aliases) == len(current) {
-		return false
+		return false, nil
 	}
 	raw["aliases"] = aliases
 	if err := writeAliasFile(path, raw); err != nil {
-		return false
+		return false, err
 	}
 	ResetCache()
-	return true
+	return true, nil
 }
 
 // Merge folds any number of labels (raw tags or canonical names) into one

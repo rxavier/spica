@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -126,10 +127,10 @@ func stationTagRuleViews(st *config.Station) []tagRuleView {
 // stationRuleOptions returns one option per canonical genre rollup, counting
 // distinct tracks that carry any raw label mapped to it. The station selects
 // the canonical name; track-side matching applies the same mapping.
-func stationRuleOptions(conn *sql.DB) []map[string]any {
+func stationRuleOptions(conn *sql.DB) ([]map[string]any, error) {
 	labels, err := store.AllLabelRows(conn)
 	if err != nil {
-		return []map[string]any{}
+		return nil, fmt.Errorf("label rows: %w", err)
 	}
 	type group struct {
 		tracks  map[string]bool
@@ -187,10 +188,10 @@ func stationRuleOptions(conn *sql.DB) []map[string]any {
 			"members": strings.Join(entry.members, ", "),
 		})
 	}
-	return out
+	return out, nil
 }
 
-func stationFormContext(item map[string]any, st *config.Station) map[string]any {
+func stationFormContext(item map[string]any, st *config.Station) (map[string]any, error) {
 	copied := make(map[string]any, len(item)+2)
 	for k, v := range item {
 		copied[k] = v
@@ -202,9 +203,18 @@ func stationFormContext(item map[string]any, st *config.Station) map[string]any 
 	// canonical option checked so saving keeps the rule.
 	itemWith["include_genres"] = canonicalGenreLabels(anyStringSlice(item["include_genres"]))
 	itemWith["exclude_genres"] = canonicalGenreLabels(anyStringSlice(item["exclude_genres"]))
-	conn, _ := state.Conn()
-	allLabels := stationRuleOptions(conn)
-	view := buildLibrary(conn, st.ID, st, sets, url.Values{})
+	conn, err := state.Conn()
+	if err != nil {
+		return nil, fmt.Errorf("index unavailable: %w", err)
+	}
+	allLabels, err := stationRuleOptions(conn)
+	if err != nil {
+		return nil, err
+	}
+	view, err := buildLibrary(conn, st.ID, st, sets, url.Values{})
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"item":       itemWith,
 		"station":    stationToMap(st),
@@ -216,7 +226,7 @@ func stationFormContext(item map[string]any, st *config.Station) map[string]any 
 		"codecs":     config.Codecs,
 		"labels":     config.CodecLabel,
 		"extensions": config.CodecExt,
-	}
+	}, nil
 }
 
 func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
@@ -236,7 +246,11 @@ func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ctx := stationFormContext(item, st)
+	ctx, err := stationFormContext(item, st)
+	if err != nil {
+		serverError(w, r, "could not load station form", err)
+		return
+	}
 	ctx["base"] = PublicBase(r)
 	logo := strings.TrimSpace(pyStr(item["logo"]))
 	last := logo
@@ -467,20 +481,6 @@ func intValueOrNil(v *int) any {
 	return *v
 }
 
-func cleanArtistList(values []string) []string {
-	seen := map[string]bool{}
-	out := make([]string, 0, len(values))
-	for _, a := range values {
-		a = strings.TrimSpace(a)
-		if a == "" || seen[strings.ToLower(a)] {
-			continue
-		}
-		seen[strings.ToLower(a)] = true
-		out = append(out, a)
-	}
-	return out
-}
-
 func tagRangesToMap(ranges map[string]config.TagRange) map[string]any {
 	out := map[string]any{}
 	for _, spec := range libTagSpecs {
@@ -694,12 +694,12 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if err := writeStations(raw); err != nil {
-		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not save stations", err)
 		return
 	}
 	counts, err := rebuildPools()
 	if err != nil {
-		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not rebuild pools", err)
 		return
 	}
 	if note != "" || scriptChanged {
@@ -722,17 +722,24 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	var libraryCtx map[string]any
 	if savedSt != nil {
 		preview = poolPreview(savedSt)
-		if conn, err := state.Conn(); err == nil {
-			itemCtx := copyItemMap(baseItem)
-			itemCtx["id"] = stationID
-			itemCtx = itemWithLineup(itemCtx, sets)
-			view := buildLibrary(conn, stationID, savedSt, sets, requestParams(r))
-			libraryCtx = map[string]any{
-				"item":    itemCtx,
-				"library": view,
-				"lineup":  lineupSummaryFor(sets),
-				"oob":     false,
-			}
+		conn, err := state.Conn()
+		if err != nil {
+			serverError(w, r, "index unavailable", err)
+			return
+		}
+		itemCtx := copyItemMap(baseItem)
+		itemCtx["id"] = stationID
+		itemCtx = itemWithLineup(itemCtx, sets)
+		view, err := buildLibrary(conn, stationID, savedSt, sets, requestParams(r))
+		if err != nil {
+			serverError(w, r, "could not build station library", err)
+			return
+		}
+		libraryCtx = map[string]any{
+			"item":    itemCtx,
+			"library": view,
+			"lineup":  lineupSummaryFor(sets),
+			"oob":     false,
 		}
 	}
 	renderFragment(w, r, "_saved.html", map[string]any{
@@ -801,11 +808,11 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"max_popularity":      nil,
 	})
 	if err := writeStations(raw); err != nil {
-		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not save stations", err)
 		return
 	}
 	if _, err := rebuildPools(); err != nil {
-		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not rebuild pools", err)
 		return
 	}
 	applyStationScript()
@@ -880,19 +887,22 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		sum := sha256.Sum256(data)
 		name := hex.EncodeToString(sum[:])[:16] + "." + ext
 		if err := writeLogo(filepath.Join(config.ConfigDir, "logos", name), data); err != nil {
-			logoBack(w, stationID, "Could not save that image: "+err.Error(), true)
+			log.Printf("web: save station logo failed: %v", err)
+			logoBack(w, stationID, "Could not save that image.", true)
 			return
 		}
 		target["logo"] = "logos/" + name
 		note = "Logo updated."
 	}
 	if err := writeStations(raw); err != nil {
-		logoBack(w, stationID, "Could not save stations: "+err.Error(), true)
+		log.Printf("web: save stations failed: %v", err)
+		logoBack(w, stationID, "Could not save stations.", true)
 		return
 	}
 	pruneLogos(raw)
 	if _, err := state.ReloadStations(); err != nil {
-		logoBack(w, stationID, "Could not reload stations: "+err.Error(), true)
+		log.Printf("web: reload stations failed: %v", err)
+		logoBack(w, stationID, "Could not reload stations.", true)
 		return
 	}
 	logoBack(w, stationID, note, false)
@@ -918,7 +928,7 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := writeStations(raw); err != nil {
-		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not save stations", err)
 		return
 	}
 	pruneLogos(raw)
@@ -927,11 +937,11 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 		filepath.Join(config.StateDir, "queue", stationID+".txt"),
 	} {
 		if err := os.Remove(stray); err != nil && !os.IsNotExist(err) {
-			// A stray file that cannot be removed does not block the delete.
+			log.Printf("web: could not remove stray file %s: %v", stray, err)
 		}
 	}
 	if _, err := rebuildPools(); err != nil {
-		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not rebuild pools", err)
 		return
 	}
 	applyStationScript()

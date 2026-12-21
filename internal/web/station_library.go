@@ -497,22 +497,13 @@ func buildRange(params url.Values, key, label, unit, format string, min, max, st
 	}
 }
 
-func rangeByKey(ranges []*libRange, key string) *libRange {
-	for _, r := range ranges {
-		if r.Key == key {
-			return r
-		}
-	}
-	return nil
-}
-
 func sortOptions(options []libOption) {
 	sort.SliceStable(options, func(i, j int) bool {
 		return names.NameKey(options[i].Label) < names.NameKey(options[j].Label)
 	})
 }
 
-func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineupSets, params url.Values) *libView {
+func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineupSets, params url.Values) (*libView, error) {
 	view := strings.ToLower(strings.TrimSpace(params.Get("view")))
 	if view != "artist" && view != "album" {
 		view = "track"
@@ -547,7 +538,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		dir = "asc"
 	}
 
-	labelsByTrack, _ := store.LabelsByTrack(conn)
+	labelsByTrack, err := store.LabelsByTrack(conn)
+	if err != nil {
+		return nil, fmt.Errorf("labels by track: %w", err)
+	}
 	tagsByTrack := currentTagMap()
 	tagData := make(map[string][]float32, len(tagsByTrack))
 	for id, vals := range tagsByTrack {
@@ -555,7 +549,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		copy(slice, vals[:])
 		tagData[id] = slice
 	}
-	pops, _ := popularity.Profiles(conn)
+	pops, err := popularity.Profiles(conn)
+	if err != nil {
+		return nil, fmt.Errorf("popularity profiles: %w", err)
+	}
 	evalStation := config.Station{}
 	if st != nil {
 		evalStation = *st
@@ -573,7 +570,7 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 
 	rawRows, err := store.PlayableTracks(conn)
 	if err != nil {
-		rawRows = nil
+		return nil, fmt.Errorf("playable tracks: %w", err)
 	}
 	artistLabels := map[string]string{}
 	albumLabels := map[string]string{}
@@ -1205,10 +1202,45 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 		TagPercent: tagPercent, TagsEnabled: taggedCount > 0,
 		Stale: stale, FacetJSON: string(facetsJSON),
 		matchingIDs: matchingIDs, matchingKeys: matchingKeys,
-	}
+	}, nil
 }
 
-func applyLibraryAction(conn *sql.DB, stationID string, st *config.Station, params url.Values, sets lineupSets) lineupSets {
+func applyBulkLineup(inc, exc, keys []string, mode string) ([]string, []string) {
+	if len(keys) == 0 {
+		return inc, exc
+	}
+	keyset := make(map[string]bool, len(keys))
+	cleanKeys := make([]string, 0, len(keys))
+	for _, key := range keys {
+		if key == "" || keyset[key] {
+			continue
+		}
+		keyset[key] = true
+		cleanKeys = append(cleanKeys, key)
+	}
+	if len(cleanKeys) == 0 {
+		return inc, exc
+	}
+	filter := func(list []string) []string {
+		out := make([]string, 0, len(list))
+		for _, item := range list {
+			if !keyset[item] {
+				out = append(out, item)
+			}
+		}
+		return out
+	}
+	inc, exc = filter(inc), filter(exc)
+	switch mode {
+	case "include":
+		inc = append(inc, cleanKeys...)
+	case "exclude":
+		exc = append(exc, cleanKeys...)
+	}
+	return config.NormalizeLineup(inc, exc)
+}
+
+func applyLibraryAction(view *libView, params url.Values, sets lineupSets) lineupSets {
 	action := strings.ToLower(strings.TrimSpace(params.Get("action")))
 	key := strings.TrimSpace(params.Get("key"))
 	applyOne := func(inc, exc []string, itemKey, mode string) ([]string, []string) {
@@ -1241,26 +1273,23 @@ func applyLibraryAction(conn *sql.DB, stationID string, st *config.Station, para
 	case "clear_all":
 		return lineupSets{}
 	case "include_all", "exclude_all":
+		if view == nil {
+			return sets
+		}
 		mode := "include"
 		if action == "exclude_all" {
 			mode = "exclude"
 		}
-		view := buildLibrary(conn, stationID, st, sets, params)
 		switch view.View {
 		case "artist":
-			for _, entityKey := range view.matchingKeys {
-				sets.IncludeArtists, sets.ExcludeArtists = applyOne(
-					sets.IncludeArtists, sets.ExcludeArtists, entityKey, mode)
-			}
+			sets.IncludeArtists, sets.ExcludeArtists = applyBulkLineup(
+				sets.IncludeArtists, sets.ExcludeArtists, view.matchingKeys, mode)
 		case "album":
-			for _, entityKey := range view.matchingKeys {
-				sets.IncludeAlbums, sets.ExcludeAlbums = applyOne(
-					sets.IncludeAlbums, sets.ExcludeAlbums, entityKey, mode)
-			}
+			sets.IncludeAlbums, sets.ExcludeAlbums = applyBulkLineup(
+				sets.IncludeAlbums, sets.ExcludeAlbums, view.matchingKeys, mode)
 		default:
-			for _, id := range view.matchingIDs {
-				sets.Include, sets.Exclude = applyOne(sets.Include, sets.Exclude, id, mode)
-			}
+			sets.Include, sets.Exclude = applyBulkLineup(
+				sets.Include, sets.Exclude, view.matchingIDs, mode)
 		}
 		return sets
 	}
@@ -1298,16 +1327,28 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 	sets := lineupFromRequest(r, item)
 	conn, err := state.Conn()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "index unavailable", err)
 		return
 	}
-	if action := strings.TrimSpace(params.Get("action")); action != "" {
-		st := stationFromRequest(r, item, sets)
-		sets = applyLibraryAction(conn, stationID, st, params, sets)
-	}
 	st := stationFromRequest(r, item, sets)
+	action := strings.ToLower(strings.TrimSpace(params.Get("action")))
+	var actionView *libView
+	if action == "include_all" || action == "exclude_all" {
+		actionView, err = buildLibrary(conn, stationID, st, sets, params)
+		if err != nil {
+			serverError(w, r, "could not build station library", err)
+			return
+		}
+	}
+	if action != "" {
+		sets = applyLibraryAction(actionView, params, sets)
+	}
+	view, err := buildLibrary(conn, stationID, st, sets, params)
+	if err != nil {
+		serverError(w, r, "could not build station library", err)
+		return
+	}
 	itemWith := itemWithLineup(item, sets)
-	view := buildLibrary(conn, stationID, st, sets, params)
 	ctx := map[string]any{
 		"item":    itemWith,
 		"library": view,
@@ -1315,6 +1356,39 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 		"oob":     true,
 	}
 	renderFragment(w, r, "_station_library.html", ctx)
+}
+
+func buildTrackOptions(conn *sql.DB) ([]libOption, error) {
+	rawRows, err := store.PlayableTracks(conn)
+	if err != nil {
+		return nil, fmt.Errorf("playable tracks: %w", err)
+	}
+	options := make([]libOption, 0, len(rawRows))
+	for i := range rawRows {
+		t := &rawRows[i]
+		if !rules.Usable(t) {
+			continue
+		}
+		artist := strings.TrimSpace(t.AlbumArtist)
+		if artist == "" {
+			artist = strings.TrimSpace(t.Artist)
+		}
+		if artist == "" {
+			artist = "?"
+		}
+		album := strings.TrimSpace(t.Album)
+		if album == "" {
+			album = "?"
+		}
+		options = append(options, libOption{
+			Value: t.ID,
+			Label: artist + " — " + t.Title + " (" + album + ")",
+		})
+	}
+	sort.SliceStable(options, func(i, j int) bool {
+		return names.NameKey(options[i].Label) < names.NameKey(options[j].Label)
+	})
+	return options, nil
 }
 
 // handleAdminStationLibraryOptions returns the full track option list under the
@@ -1340,15 +1414,16 @@ func handleAdminStationLibraryOptions(w http.ResponseWriter, r *http.Request) {
 	}
 	params := requestParams(r)
 	selected := selectedList(params, "track")
-	sets := lineupFromRequest(r, item)
 	conn, err := state.Conn()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "index unavailable", err)
 		return
 	}
-	st := stationFromRequest(r, item, sets)
-	full := buildLibrary(conn, stationID, st, sets, url.Values{})
-	options := full.TrackOptions
+	options, err := buildTrackOptions(conn)
+	if err != nil {
+		serverError(w, r, "could not load track options", err)
+		return
+	}
 	have := make(map[string]bool, len(options))
 	for _, opt := range options {
 		have[opt.Value] = true
@@ -1385,14 +1460,19 @@ func handleAdminStationLibraryGet(w http.ResponseWriter, r *http.Request) {
 	sets := lineupFromItem(item)
 	conn, err := state.Conn()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "index unavailable", err)
 		return
 	}
 	st, err := config.StationFromMap(item)
 	if err != nil {
-		st = &config.Station{ID: stationID}
+		serverError(w, r, "could not parse station configuration", err)
+		return
 	}
-	view := buildLibrary(conn, stationID, st, sets, params)
+	view, err := buildLibrary(conn, stationID, st, sets, params)
+	if err != nil {
+		serverError(w, r, "could not build station library", err)
+		return
+	}
 	itemWith := itemWithLineup(item, sets)
 	ctx := map[string]any{
 		"item":    itemWith,

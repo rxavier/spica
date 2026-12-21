@@ -19,6 +19,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
@@ -94,6 +95,18 @@ func fastAPIError(w http.ResponseWriter, status int, detail any) {
 	fastAPIErrorHeaders(w, status, detail, nil)
 }
 
+// serverError logs the underlying failure and writes a stable message to the
+// client instead of leaking filesystem or SQLite details.
+func serverError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	log.Printf("web: %s %s: %s: %v", r.Method, r.URL.Path, msg, err)
+	http.Error(w, msg, http.StatusInternalServerError)
+}
+
+func apiServerError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	log.Printf("web: %s %s: %s: %v", r.Method, r.URL.Path, msg, err)
+	fastAPIError(w, http.StatusInternalServerError, msg)
+}
+
 func fastAPIErrorHeaders(w http.ResponseWriter, status int, detail any, headers map[string]string) {
 	for k, v := range headers {
 		w.Header().Set(k, v)
@@ -130,7 +143,8 @@ func redirectTo(w http.ResponseWriter, location string, status int) {
 func StationOr404(w http.ResponseWriter, stationID string) (*config.Station, bool) {
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		log.Printf("web: load stations failed: %v", err)
+		fastAPIError(w, http.StatusInternalServerError, "could not load stations")
 		return nil, false
 	}
 	for _, st := range stations {
@@ -246,27 +260,7 @@ func NowTiming(st *config.Station, now map[string]any) map[string]any {
 }
 
 // HistoryItems returns recent airings, newest first, shaped for an API.
-// Optional arguments after limit: currentTrackID string, currentStarted *float64.
-func HistoryItems(st *config.Station, limit int, opts ...any) []map[string]any {
-	var currentTrackID string
-	var currentStarted *float64
-	if len(opts) > 0 {
-		if s, ok := opts[0].(string); ok {
-			currentTrackID = s
-		}
-	}
-	if len(opts) > 1 && opts[1] != nil {
-		switch v := opts[1].(type) {
-		case *float64:
-			currentStarted = v
-		case float64:
-			c := v
-			currentStarted = &c
-		case int:
-			c := float64(v)
-			currentStarted = &c
-		}
-	}
+func HistoryItems(st *config.Station, limit int, currentTrackID string, currentStarted *float64) []map[string]any {
 	if limit < 1 {
 		limit = 1
 	}
@@ -281,20 +275,22 @@ func HistoryItems(st *config.Station, limit int, opts ...any) []map[string]any {
 			ids = append(ids, id)
 		}
 	}
+	conn, connErr := state.Conn()
 	known := map[string]*trackBrief{}
-	if len(ids) > 0 {
-		if conn, err := state.Conn(); err == nil {
-			if tracks, err := store.TracksByIDs(conn, ids); err == nil {
-				for _, tr := range tracks {
-					row := tr
-					known[row.ID] = &trackBrief{
-						ID: row.ID, Album: row.Album, AlbumID: row.AlbumID, Duration: row.Duration,
-					}
+	if len(ids) > 0 && connErr == nil {
+		if tracks, err := store.TracksByIDs(conn, ids); err == nil {
+			for i := range tracks {
+				tr := &tracks[i]
+				known[tr.ID] = &trackBrief{
+					ID: tr.ID, Album: tr.Album, AlbumID: tr.AlbumID, Duration: tr.Duration,
 				}
 			}
+		} else {
+			log.Printf("web: history tracks lookup failed: %v", err)
 		}
 	}
 	out := make([]map[string]any, 0, len(rows))
+	missingAlbums := map[string]bool{}
 	for _, row := range rows {
 		id := pyStr(row["id"])
 		data := known[id]
@@ -318,17 +314,9 @@ func HistoryItems(st *config.Station, limit int, opts ...any) []map[string]any {
 			}
 		}
 		if album == "" && albumID != "" {
-			if conn, err := state.Conn(); err == nil {
-				album, _ = store.AlbumName(conn, albumID)
-			}
+			missingAlbums[albumID] = true
 		}
-		if duration == 0 && id != "" {
-			if conn, err := state.Conn(); err == nil {
-				duration, _ = store.TrackDurationByID(conn, id)
-			}
-		}
-		var playedAt *float64
-		playedAt = ledger.ParseStamp(pyStr(row["t"]))
+		playedAt := ledger.ParseStamp(pyStr(row["t"]))
 		if data != nil && data.ID == currentTrackID && currentStarted != nil {
 			v := *currentStarted
 			playedAt = &v
@@ -355,6 +343,20 @@ func HistoryItems(st *config.Station, limit int, opts ...any) []map[string]any {
 			"source_label":  sourceLabel(src),
 		})
 	}
+	if len(missingAlbums) > 0 && connErr == nil {
+		albumIDs := make([]string, 0, len(missingAlbums))
+		for id := range missingAlbums {
+			albumIDs = append(albumIDs, id)
+		}
+		names := batchAlbumNames(conn, albumIDs)
+		for _, row := range out {
+			if pyStr(row["album"]) == "" {
+				if name := names[pyStr(row["album_id"])]; name != "" {
+					row["album"] = name
+				}
+			}
+		}
+	}
 	albumIDs := make([]string, 0, len(out))
 	for _, row := range out {
 		albumIDs = append(albumIDs, pyStr(row["album_id"]))
@@ -367,6 +369,34 @@ func HistoryItems(st *config.Station, limit int, opts ...any) []map[string]any {
 			tag = "0"
 		}
 		row["cover_tag"] = tag
+	}
+	return out
+}
+
+func batchAlbumNames(conn *sql.DB, albumIDs []string) map[string]string {
+	out := map[string]string{}
+	for start := 0; start < len(albumIDs); start += 400 {
+		end := start + 400
+		if end > len(albumIDs) {
+			end = len(albumIDs)
+		}
+		where, args := db.WhereIn("album_id", albumIDs[start:end])
+		rows, err := conn.Query("SELECT DISTINCT album_id, album FROM tracks WHERE "+where, args...)
+		if err != nil {
+			log.Printf("web: album name lookup failed: %v", err)
+			continue
+		}
+		for rows.Next() {
+			var albumID, album sql.NullString
+			if err := rows.Scan(&albumID, &album); err != nil {
+				log.Printf("web: album name scan failed: %v", err)
+				break
+			}
+			if albumID.Valid && album.Valid && out[albumID.String] == "" {
+				out[albumID.String] = album.String
+			}
+		}
+		_ = rows.Close()
 	}
 	return out
 }
@@ -695,63 +725,59 @@ func packCounts(known, total int) map[string]any {
 	}
 }
 
-var (
-	coverageMu    sync.Mutex
-	coverageCache = map[*sql.DB]struct {
-		at   time.Time
-		data map[string]any
-	}{}
-)
+var coverageCache struct {
+	sync.Mutex
+	conn *sql.DB
+	at   time.Time
+	data map[string]any
+}
 
 // CoverageContext combines genre, feature and embedding coverage for both the
-// API and the library page. The SQL counts are cached for five seconds per
-// connection, as in the Python process.
-func CoverageContext(conn *sql.DB) map[string]any {
+// API and the library page. The SQL counts are cached for five seconds for the
+// current connection; replacing the connection invalidates the entry.
+func CoverageContext(conn *sql.DB) (map[string]any, error) {
 	now := time.Now()
-	coverageMu.Lock()
-	entry, ok := coverageCache[conn]
-	if ok && now.Sub(entry.at) < 5*time.Second {
-		base := entry.data
-		coverageMu.Unlock()
+	coverageCache.Lock()
+	if coverageCache.conn == conn && coverageCache.data != nil &&
+		now.Sub(coverageCache.at) < 5*time.Second {
+		base := coverageCache.data
+		coverageCache.Unlock()
 		out := make(map[string]any, len(base)+1)
 		for k, v := range base {
 			out[k] = v
 		}
 		addAnalysisCoverage(conn, out)
-		return out
+		return out, nil
 	}
-	coverageMu.Unlock()
+	coverageCache.Unlock()
 
 	counts, err := store.CoverageCounts(conn)
 	if err != nil {
-		counts = store.CoverageCount{}
+		return nil, fmt.Errorf("coverage counts: %w", err)
 	}
 	out := map[string]any{
 		"genres":     packCounts(counts.GenreKnown, counts.Total),
 		"popularity": packCounts(counts.PopularityKnown, counts.Total),
 	}
-	yearsOut := map[string]any{
-		"known": 0, "fallback": 0, "unknown": 0, "total": 0, "percent": 0.0, "pending": 0,
+	ys, err := years.Status(conn)
+	if err != nil {
+		return nil, fmt.Errorf("year coverage: %w", err)
 	}
-	if ys, err := years.Status(conn); err == nil {
-		yearsOut = map[string]any{
-			"known": ys.Known, "fallback": ys.Fallback, "unknown": ys.Unknown,
-			"total": ys.Total, "percent": ys.Percent, "pending": ys.Pending,
-		}
+	out["years"] = map[string]any{
+		"known": ys.Known, "fallback": ys.Fallback, "unknown": ys.Unknown,
+		"total": ys.Total, "percent": ys.Percent, "pending": ys.Pending,
 	}
-	out["years"] = yearsOut
-	coverageMu.Lock()
-	coverageCache[conn] = struct {
-		at   time.Time
-		data map[string]any
-	}{now, out}
-	coverageMu.Unlock()
+	coverageCache.Lock()
+	coverageCache.conn = conn
+	coverageCache.at = now
+	coverageCache.data = out
+	coverageCache.Unlock()
 	result := make(map[string]any, len(out)+1)
 	for k, v := range out {
 		result[k] = v
 	}
 	addAnalysisCoverage(conn, result)
-	return result
+	return result, nil
 }
 
 func addAnalysisCoverage(conn *sql.DB, out map[string]any) {
@@ -836,11 +862,13 @@ func moveState(oldID, newID string) []string {
 func applyStationScript() string {
 	stations, err := state.ReloadStations()
 	if err != nil {
-		return fmt.Sprintf("mixer restart failed: %v", err)
+		log.Printf("web: reload stations for script failed: %v", err)
+		return "mixer restart failed"
 	}
 	password := os.Getenv("ICECAST_SOURCE_PASSWORD")
 	if _, err := liqgen.Write(stations, password); err != nil {
-		return fmt.Sprintf("mixer restart failed: %v", err)
+		log.Printf("web: write liquidsoap script failed: %v", err)
+		return "mixer restart failed"
 	}
 	return restartMixer()
 }
@@ -953,8 +981,11 @@ func rebuildPools() (map[string]int, error) {
 	return pool.WritePools(conn, stations, func(s string) { log.Print(s) })
 }
 
-func genreCounts(conn *sql.DB) []map[string]any {
-	counts, _ := store.LabelCounts(conn)
+func genreCounts(conn *sql.DB) ([]map[string]any, error) {
+	counts, err := store.LabelCounts(conn)
+	if err != nil {
+		return nil, fmt.Errorf("label counts: %w", err)
+	}
 	type entry struct {
 		tracks  int
 		members map[string]int
@@ -972,18 +1003,20 @@ func genreCounts(conn *sql.DB) []map[string]any {
 	}
 	albums := map[string]map[string]bool{}
 	sources := map[string]map[string]bool{}
-	if rows, err := store.AlbumGenreSources(conn); err == nil {
-		for _, row := range rows {
-			name := genres.Pretty(genres.Canonical(row.Label, true))
-			if albums[name] == nil {
-				albums[name] = map[string]bool{}
-			}
-			albums[name][row.AlbumID] = true
-			if sources[name] == nil {
-				sources[name] = map[string]bool{}
-			}
-			sources[name][row.Source] = true
+	sourceRows, err := store.AlbumGenreSources(conn)
+	if err != nil {
+		return nil, fmt.Errorf("album genre sources: %w", err)
+	}
+	for _, row := range sourceRows {
+		name := genres.Pretty(genres.Canonical(row.Label, true))
+		if albums[name] == nil {
+			albums[name] = map[string]bool{}
 		}
+		albums[name][row.AlbumID] = true
+		if sources[name] == nil {
+			sources[name] = map[string]bool{}
+		}
+		sources[name][row.Source] = true
 	}
 	names := make([]string, 0, len(rolled))
 	for name := range rolled {
@@ -1030,5 +1063,5 @@ func genreCounts(conn *sql.DB) []map[string]any {
 			"members": members,
 		})
 	}
-	return out
+	return out, nil
 }

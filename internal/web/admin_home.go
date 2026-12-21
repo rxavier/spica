@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -25,7 +27,10 @@ func renderJobs(w http.ResponseWriter, r *http.Request, errMsg string) {
 	conn, err := state.Conn()
 	var recent []map[string]any
 	if err == nil {
-		recent, _ = jobs.Recent(conn, 10)
+		recent, err = jobs.Recent(conn, 10)
+	}
+	if err != nil {
+		log.Printf("web: load jobs failed: %v", err)
 	}
 	data := map[string]any{"jobs": recent}
 	if errMsg != "" {
@@ -45,12 +50,18 @@ func handleAdminJobsCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := state.Conn()
 	if err != nil {
-		renderJobs(w, r, err.Error())
+		log.Printf("web: jobs index unavailable: %v", err)
+		renderJobs(w, r, "index unavailable")
 		return
 	}
 	kind := postValue(r, "kind")
+	if _, ok := jobs.KindLabels[kind]; !ok {
+		renderJobs(w, r, fmt.Sprintf("unknown job kind %q", kind))
+		return
+	}
 	if _, err := jobs.Create(conn, kind); err != nil {
-		renderJobs(w, r, err.Error())
+		log.Printf("web: queue job %q failed: %v", kind, err)
+		renderJobs(w, r, "could not queue job")
 		return
 	}
 	renderJobs(w, r, "")
@@ -67,20 +78,31 @@ func libraryContext() (map[string]any, error) {
 	status, scanErr := subsonic.ScanStatus(context.Background())
 	if scanErr != nil {
 		libraryTracks = nil
-		libraryError = "Navidrome did not answer: " + scanErr.Error()
+		log.Printf("web: Navidrome scan status failed: %v", scanErr)
+		libraryError = "Navidrome did not answer."
 	} else {
 		lastScan := truncRunes(pyStr(status["lastScan"]), 16)
 		scan = strings.ReplaceAll(lastScan, "T", " ")
 		libraryTracks = status["count"]
 	}
-	recent, _ := jobs.Recent(conn, 10)
-	indexTracks, _ := store.LibrarySize(conn, true)
+	recent, err := jobs.Recent(conn, 10)
+	if err != nil {
+		log.Printf("web: load jobs failed: %v", err)
+	}
+	indexTracks, err := store.LibrarySize(conn, true)
+	if err != nil {
+		return nil, err
+	}
+	coverage, err := CoverageContext(conn)
+	if err != nil {
+		return nil, err
+	}
 	checkMinutes := config.RefreshCheckS / 60
 	if checkMinutes < 1 {
 		checkMinutes = 1
 	}
 	return map[string]any{
-		"coverage":         CoverageContext(conn),
+		"coverage":         coverage,
 		"coverage_floor":   int(config.AnalysisCoverageFloor * 100),
 		"analysis_enabled": config.Analysis,
 		"jobs":             recent,
@@ -95,7 +117,7 @@ func libraryContext() (map[string]any, error) {
 func handleAdminLibrary(w http.ResponseWriter, r *http.Request) {
 	ctx, err := libraryContext()
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
+		serverError(w, r, "could not load library overview", err)
 		return
 	}
 	renderPage(w, r, http.StatusOK, "admin_library.html", ctx)
@@ -139,33 +161,46 @@ func rebuildMessage(indexed navidrome.IndexResult, counts map[string]int, pruned
 	return message
 }
 
-func handleAdminRebuild(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
+// runRebuild is the shared rebuild pipeline for the admin form and the JSON
+// operator API: re-index, invalidate cached tracks, and when the index changed
+// cleanly, prune analysis rows and rebuild every station rotation.
+func runRebuild(ctx context.Context, conn *sql.DB, logf func(string)) (navidrome.IndexResult, map[string]int, int, error) {
+	indexed, err := navidrome.RebuildIndex(ctx, conn, logf, true)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-	indexed, err := navidrome.RebuildIndex(context.Background(), conn, func(string) {}, true)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+		return indexed, nil, 0, err
 	}
 	state.ForgetTracks()
 	safe := indexed.Changed && indexed.Failed == 0
 	pruned := 0
 	counts := map[string]int{}
 	if safe {
-		pruned, _ = features.PruneLibrary(conn, func(string) {})
+		pruned, err = features.PruneLibrary(conn, logf)
+		if err != nil {
+			return indexed, nil, 0, fmt.Errorf("prune library: %w", err)
+		}
 		stations, err := state.ReloadStations()
 		if err != nil {
-			http.Error(w, "could not load stations: "+err.Error(), http.StatusInternalServerError)
-			return
+			return indexed, nil, 0, fmt.Errorf("load stations: %w", err)
 		}
-		counts, err = pool.WritePools(conn, stations, func(string) {})
+		counts, err = pool.WritePools(conn, stations, logf)
 		if err != nil {
-			http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
-			return
+			return indexed, nil, 0, fmt.Errorf("rebuild pools: %w", err)
 		}
+	}
+	return indexed, counts, pruned, nil
+}
+
+func handleAdminRebuild(w http.ResponseWriter, r *http.Request) {
+	conn, err := state.Conn()
+	if err != nil {
+		serverError(w, r, "index unavailable", err)
+		return
+	}
+	logf := func(msg string) { log.Printf("rebuild: %s", msg) }
+	indexed, counts, pruned, err := runRebuild(r.Context(), conn, logf)
+	if err != nil {
+		serverError(w, r, "could not rebuild library", err)
+		return
 	}
 	message := rebuildMessage(indexed, counts, pruned)
 	renderFragment(w, r, "_saved.html", map[string]any{

@@ -1,7 +1,6 @@
 package web
 
 import (
-	"context"
 	"encoding/json"
 	"log"
 	"math"
@@ -13,14 +12,12 @@ import (
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/enrich"
-	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/liqgen"
 	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/picker"
-	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -29,7 +26,7 @@ import (
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load stations", err)
 		return
 	}
 	ids := make([]string, 0, len(stations))
@@ -46,7 +43,7 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 func handleStatus(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load stations", err)
 		return
 	}
 	states := icecast.ListenStates()
@@ -143,13 +140,13 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	}
 	lib, err := state.Library()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	p, err := picker.PickNext(lib, st, rng, nil, nil, nil, true, nil)
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not pick a track", err)
 		return
 	}
 	if p == nil {
@@ -173,30 +170,14 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 func handleRebuild(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	logf := func(msg string) { log.Printf("rebuild: %s", msg) }
-	indexed, err := navidrome.RebuildIndex(context.Background(), conn, logf, true)
+	indexed, counts, pruned, err := runRebuild(r.Context(), conn, logf)
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not rebuild library", err)
 		return
-	}
-	safe := indexed.Changed && indexed.Failed == 0
-	pruned := 0
-	counts := map[string]int{}
-	if safe {
-		pruned, _ = features.PruneLibrary(conn, logf)
-		stations, err := state.Stations()
-		if err != nil {
-			fastAPIError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		counts, err = pool.WritePools(conn, stations, logf)
-		if err != nil {
-			fastAPIError(w, http.StatusInternalServerError, err.Error())
-			return
-		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"tracks":  indexed.Tracks,
@@ -215,12 +196,12 @@ func handleLiq(w http.ResponseWriter, r *http.Request) {
 	}
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load stations", err)
 		return
 	}
 	path, err := liqgen.Write(stations, password)
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not write the Liquidsoap script", err)
 		return
 	}
 	ids := make([]string, 0, len(stations))
@@ -237,29 +218,46 @@ func handleLiq(w http.ResponseWriter, r *http.Request) {
 func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	limit := queryInt(r, "limit", 0)
-	outstanding, _ := store.ArtistsMissingMBID(conn)
+	outstanding, err := store.ArtistsMissingMBID(conn)
+	if err != nil {
+		apiServerError(w, r, "could not look up artists", err)
+		return
+	}
 	if limit > 0 && len(outstanding) > limit {
 		outstanding = outstanding[:limit]
 	}
 	resolved := 0
+	failed := 0
 	for _, row := range outstanding {
 		if mbid := enrich.NavidromeArtistMBID(row.ArtistID); mbid != "" {
-			_ = enrich.RememberMBID(conn, row.Artist, mbid, "navidrome")
+			if err := enrich.RememberMBID(conn, row.Artist, mbid, "navidrome"); err != nil {
+				log.Printf("web: remember MBID for %q failed: %v", row.Artist, err)
+				failed++
+				continue
+			}
 			resolved++
 		}
 	}
-	todo, _ := store.ArtistsMissingMBIDWithAlbum(conn)
+	todo, err := store.ArtistsMissingMBIDWithAlbum(conn)
+	if err != nil {
+		apiServerError(w, r, "could not look up album artists", err)
+		return
+	}
 	if limit > 0 && len(todo) > limit {
 		todo = todo[:limit]
 	}
 	ok := 0
 	for _, row := range todo {
 		if mbid, _ := enrich.MBReleaseArtist(row.Album); mbid != "" {
-			_ = enrich.RememberMBID(conn, row.Artist, mbid, "musicbrainz-release")
+			if err := enrich.RememberMBID(conn, row.Artist, mbid, "musicbrainz-release"); err != nil {
+				log.Printf("web: remember release artist MBID for %q failed: %v", row.Artist, err)
+				failed++
+				continue
+			}
 			ok++
 		}
 	}
@@ -267,18 +265,19 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 		"from_navidrome":       resolved,
 		"musicbrainz_resolved": ok,
 		"requested":            len(todo),
+		"failed":               failed,
 	})
 }
 
 func handleGenresAPI(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	report, err := navidrome.GenreReport(conn)
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load genre report", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, report)
@@ -295,31 +294,44 @@ func handleAliases(w http.ResponseWriter, r *http.Request) {
 func handleCoverage(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, CoverageContext(conn))
+	coverage, err := CoverageContext(conn)
+	if err != nil {
+		apiServerError(w, r, "could not load coverage", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, coverage)
 }
 
 func handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&body); err != nil {
-		fastAPIError(w, http.StatusUnprocessableEntity, err.Error())
+		log.Printf("web: decode job request failed: %v", err)
+		fastAPIError(w, http.StatusUnprocessableEntity, "invalid request body")
 		return
 	}
 	conn, err := state.Conn()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	kind := pyStr(body["kind"])
-	jobID, err := jobs.Create(conn, kind)
-	if err != nil {
-		fastAPIError(w, http.StatusBadRequest, err.Error())
+	if _, ok := jobs.KindLabels[kind]; !ok {
+		fastAPIError(w, http.StatusBadRequest, "invalid job kind")
 		return
 	}
-	job, _ := jobs.Get(conn, jobID)
+	jobID, err := jobs.Create(conn, kind)
+	if err != nil {
+		apiServerError(w, r, "could not queue job", err)
+		return
+	}
+	job, err := jobs.Get(conn, jobID)
+	if err != nil {
+		log.Printf("web: load queued job %d failed: %v", jobID, err)
+	}
 	var jobVal any
 	if job != nil {
 		jobVal = job
@@ -334,13 +346,13 @@ func handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 func handleJobsList(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	limit := queryInt(r, "limit", 10)
 	recent, err := jobs.Recent(conn, limit)
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load jobs", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"jobs": recent})

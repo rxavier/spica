@@ -179,10 +179,6 @@ func parseURLForm(r *http.Request) error {
 	return r.ParseForm()
 }
 
-func parseMultipartForm(r *http.Request) error {
-	return r.ParseMultipartForm(8 << 20)
-}
-
 // postValues returns body form values (never query parameters), matching
 // FastAPI's Form(...). Multipart values are read from MultipartForm.Value.
 func postValues(r *http.Request, key string) []string {
@@ -203,12 +199,4 @@ func postValue(r *http.Request, key string) string {
 		return ""
 	}
 	return vals[0]
-}
-
-// jsonValue is a small helper for maps stored in JSON-decoded form.
-func jsonMap(v any) map[string]any {
-	if m, ok := v.(map[string]any); ok {
-		return m
-	}
-	return map[string]any{}
 }

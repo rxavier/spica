@@ -15,7 +15,6 @@
   }
 
   document.querySelectorAll("[data-multiselect]").forEach(function (box) {
-    const details = box.querySelector("details");
     const filter = box.querySelector(".ms-filter");
 
     box.addEventListener("change", function () { refresh(box); });
@@ -44,10 +43,15 @@
       });
     }
 
-    document.addEventListener("click", function (event) {
-      if (details && details.open && !box.contains(event.target)) details.open = false;
-    });
-
     refresh(box);
+  });
+
+  // One delegated outside-click handler closes any open multiselect instead of
+  // installing a permanent document listener per widget.
+  document.addEventListener("click", function (event) {
+    document.querySelectorAll("[data-multiselect] details[open]").forEach(function (details) {
+      const box = details.closest("[data-multiselect]");
+      if (box && !box.contains(event.target)) details.open = false;
+    });
   });
 })();
