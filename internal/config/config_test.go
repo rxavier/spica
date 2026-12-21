@@ -120,3 +120,16 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 		t.Fatalf("empty stream set Mount()=%q", got)
 	}
 }
+
+func TestStationIDValidation(t *testing.T) {
+	for _, id := range []string{"example", "a", "main", "synthetic-test", "a_b", "A1"} {
+		if _, err := StationFromMap(map[string]any{"id": id}); err != nil {
+			t.Errorf("valid station id %q rejected: %v", id, err)
+		}
+	}
+	for _, id := range []string{"", "bad id", "x\"", "x\n", "../x", "x/y"} {
+		if _, err := StationFromMap(map[string]any{"id": id}); err == nil {
+			t.Errorf("unsafe station id %q accepted", id)
+		}
+	}
+}
