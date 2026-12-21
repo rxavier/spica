@@ -353,8 +353,12 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	pool.ApplyCues(stations)
-	pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) })
+	if err := pool.ApplyCues(stations, func(s string) { log.Print(s) }); err != nil {
+		log.Printf("pool: %v", err)
+	}
+	if err := pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) }); err != nil {
+		log.Printf("pool: %v", err)
+	}
 	synthetic.Startup(stations, states, confirmed)
 	go loop(ctx)
 	go syntheticLoop(ctx)

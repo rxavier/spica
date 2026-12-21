@@ -267,7 +267,9 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 		_ = queue.RecordPick(st, track.ID, track.Title, track.Artist, chosen.Reason,
 			presence.Reason(st.ID, 0), chosen.Detail())
 	}
-	pool.SkipPast([]*config.Station{st}, track.ID, func(s string) { Logf("%s", s) })
+	if err := pool.SkipPast([]*config.Station{st}, track.ID, func(s string) { Logf("%s", s) }); err != nil {
+		Logf("%v", err)
+	}
 	for _, line := range mixer.NowLines(st) {
 		plays.Record(st, line)
 	}

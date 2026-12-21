@@ -51,7 +51,10 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	}
 	counts := map[string]int{}
 	if safe {
-		counts = pool.WritePools(conn, stations, log)
+		counts, err = pool.WritePools(conn, stations, log)
+		if err != nil {
+			return nil, err
+		}
 	}
 	_ = jobs.Progress(conn, jobID, 2, 2)
 	pools := map[string]int{}

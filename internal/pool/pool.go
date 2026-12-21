@@ -6,9 +6,9 @@ import (
 	"crypto/rand"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 
@@ -199,10 +199,13 @@ func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtist
 	return out
 }
 
-func readPool(st *config.Station) []string {
+func readPool(st *config.Station) ([]string, error) {
 	data, err := os.ReadFile(st.PoolFile())
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	lines := strings.Split(string(data), "\n")
 	out := make([]string, 0, len(lines))
@@ -211,7 +214,7 @@ func readPool(st *config.Station) []string {
 			out = append(out, line)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func indexOf(lines []string, trackID string) int {
@@ -259,35 +262,45 @@ func rewrite(st *config.Station, lines []string) error {
 	return atomic.Write(st.PoolFile(), strings.Join(lines, "\n")+"\n", nil)
 }
 
-func rotateAfter(st *config.Station, trackID string) bool {
-	lines := readPool(st)
+func rotateAfter(st *config.Station, trackID string) (bool, error) {
+	lines, err := readPool(st)
+	if err != nil {
+		return false, err
+	}
 	if len(lines) < 2 {
-		return false
+		return false, nil
 	}
 	at := indexOf(lines, trackID)
 	if at < 0 {
-		return false
+		return false, nil
 	}
 	rotated := append(append([]string{}, lines[at+1:]...), lines[:at+1]...)
 	if equalStrings(rotated, lines) {
-		return false
+		return false, nil
 	}
-	_ = rewrite(st, rotated)
-	return true
+	if err := rewrite(st, rotated); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
-func rotateTo(st *config.Station, trackID string) bool {
-	lines := readPool(st)
+func rotateTo(st *config.Station, trackID string) (bool, error) {
+	lines, err := readPool(st)
+	if err != nil {
+		return false, err
+	}
 	if len(lines) < 2 {
-		return false
+		return false, nil
 	}
 	at := indexOf(lines, trackID)
 	if at <= 0 {
-		return false
+		return false, nil
 	}
 	rotated := append(append([]string{}, lines[at:]...), lines[:at]...)
-	_ = rewrite(st, rotated)
-	return true
+	if err := rewrite(st, rotated); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 func equalStrings(a, b []string) bool {
@@ -302,22 +315,36 @@ func equalStrings(a, b []string) bool {
 	return true
 }
 
-func SkipPast(stations []*config.Station, trackID string, log func(string)) {
+func SkipPast(stations []*config.Station, trackID string, log func(string)) error {
 	if trackID == "" {
-		return
+		return nil
 	}
+	var errs []error
 	for _, st := range stations {
-		if rotateAfter(st, trackID) && log != nil {
+		rotated, err := rotateAfter(st, trackID)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pool %s: skip past %s: %w", st.ID, trackID, err))
+			continue
+		}
+		if rotated && log != nil {
 			log("pool " + st.ID + ": skipped past " + trackID)
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func RewindTo(st *config.Station, trackID string, log func(string)) bool {
 	if trackID == "" {
 		return false
 	}
-	if rotateTo(st, trackID) {
+	rotated, err := rotateTo(st, trackID)
+	if err != nil {
+		if log != nil {
+			log("pool " + st.ID + ": rewind to " + trackID + ": " + err.Error())
+		}
+		return false
+	}
+	if rotated {
 		if log != nil {
 			log("pool " + st.ID + ": " + trackID + " is back at the head")
 		}
@@ -367,10 +394,15 @@ func poolLine(st *config.Station, id, raw string, row *store.LoudnessRow) string
 // the current loudness scan, gain and station cue policy, dropping any stale
 // annotations from an older build or policy. Unscanned tracks stay on the
 // fixed crossfade with no gain.
-func ApplyCues(stations []*config.Station) {
+func ApplyCues(stations []*config.Station, log func(string)) error {
 	rows := loadLoudnessRows()
+	var errs []error
 	for _, st := range stations {
-		lines := readPool(st)
+		lines, err := readPool(st)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pool %s: read: %w", st.ID, err))
+			continue
+		}
 		if len(lines) == 0 {
 			continue
 		}
@@ -393,18 +425,31 @@ func ApplyCues(stations []*config.Station) {
 			}
 		}
 		if changed {
-			_ = rewrite(st, lines)
+			if err := rewrite(st, lines); err != nil {
+				errs = append(errs, fmt.Errorf("pool %s: write: %w", st.ID, err))
+				continue
+			}
+			if log != nil {
+				log("pool " + st.ID + ": rebuilt cue annotations")
+			}
 		}
 	}
+	return errors.Join(errs...)
 }
 
 // ResumeAfterNowPlaying rotates each pool so its head follows the track on air.
-func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(string)) {
+func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(string)) error {
+	var errs []error
 	for _, st := range stations {
 		rows := rules.RowsForStation(conn, st)
 		current := onAirID(st, rows)
 		if current != "" {
-			if rotateAfter(st, current) && log != nil {
+			rotated, err := rotateAfter(st, current)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("pool %s: resume after %s: %w", st.ID, current, err))
+				continue
+			}
+			if rotated && log != nil {
 				log("pool " + st.ID + ": resumes after the track on air")
 			}
 			continue
@@ -413,11 +458,19 @@ func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(st
 		if len(played) > 0 {
 			last := played[len(played)-1]
 			id := entryString(last, "id")
-			if id != "" && rotateAfter(st, id) && log != nil {
-				log("pool " + st.ID + ": resumed after " + entryString(last, "artist") + " — " + entryString(last, "title"))
+			if id != "" {
+				rotated, err := rotateAfter(st, id)
+				if err != nil {
+					errs = append(errs, fmt.Errorf("pool %s: resume after %s: %w", st.ID, id, err))
+					continue
+				}
+				if rotated && log != nil {
+					log("pool " + st.ID + ": resumed after " + entryString(last, "artist") + " — " + entryString(last, "title"))
+				}
 			}
 		}
 	}
+	return errors.Join(errs...)
 }
 
 func entryString(e map[string]any, key string) string {
@@ -479,11 +532,12 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 }
 
 // WritePools rebuilds every station's fallback rotation.
-func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[string]int {
+func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map[string]int, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	counts := map[string]int{}
+	var errs []error
 	loudness := loadLoudnessRows()
 	for _, st := range stations {
 		rows := rules.RowsForStation(conn, st)
@@ -506,7 +560,6 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 			}
 		}
 		ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape.ArtistWindow)
-		_ = os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755)
 		pairs := make([][2]string, 0, len(ordered))
 		seen := map[string]bool{}
 		for _, r := range ordered {
@@ -535,9 +588,14 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		for i, p := range pairs {
 			uris[i] = p[1]
 		}
-		_ = atomic.Write(st.PoolFile(), strings.Join(uris, "\n")+"\n", nil)
+		if err := atomic.Write(st.PoolFile(), strings.Join(uris, "\n")+"\n", nil); err != nil {
+			err = fmt.Errorf("pool %s: write: %w", st.ID, err)
+			log(err.Error())
+			errs = append(errs, err)
+			continue
+		}
 		counts[st.ID] = len(pairs)
 		log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(pairs)))
 	}
-	return counts
+	return counts, errors.Join(errs...)
 }

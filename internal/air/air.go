@@ -129,8 +129,8 @@ func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string))
 		}
 		if displaced != "" {
 			pool.RewindTo(st, displaced, logf)
-		} else {
-			pool.SkipPast([]*config.Station{st}, track.ID, logf)
+		} else if err := pool.SkipPast([]*config.Station{st}, track.ID, logf); err != nil {
+			logf(err.Error())
 		}
 	} else {
 		pushed, err := queue.Push(st, uri, line)
@@ -140,7 +140,9 @@ func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string))
 		if !pushed {
 			return Aired{OK: false, Why: "one already waiting — pick dropped"}
 		}
-		pool.SkipPast([]*config.Station{st}, track.ID, logf)
+		if err := pool.SkipPast([]*config.Station{st}, track.ID, logf); err != nil {
+			logf(err.Error())
+		}
 	}
 
 	states := icecast.ListenStates()

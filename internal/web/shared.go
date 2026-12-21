@@ -941,16 +941,16 @@ func KnownLabels(names []string) []string {
 	return out
 }
 
-func rebuildPools() map[string]int {
+func rebuildPools() (map[string]int, error) {
 	stations, err := state.ReloadStations()
 	if err != nil {
-		return map[string]int{}
+		return nil, err
 	}
 	conn, err := state.Conn()
 	if err != nil {
-		return map[string]int{}
+		return nil, err
 	}
-	return pool.WritePools(conn, stations, func(string) {})
+	return pool.WritePools(conn, stations, func(s string) { log.Print(s) })
 }
 
 func genreCounts(conn *sql.DB) []map[string]any {

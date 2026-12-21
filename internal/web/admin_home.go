@@ -154,8 +154,14 @@ func handleAdminRebuild(w http.ResponseWriter, r *http.Request) {
 	if safe {
 		pruned, _ = features.PruneLibrary(conn, func(string) {})
 		stations, err := state.ReloadStations()
-		if err == nil {
-			counts = pool.WritePools(conn, stations, func(string) {})
+		if err != nil {
+			http.Error(w, "could not load stations: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+		counts, err = pool.WritePools(conn, stations, func(string) {})
+		if err != nil {
+			http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+			return
 		}
 	}
 	message := rebuildMessage(indexed, counts, pruned)

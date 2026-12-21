@@ -695,7 +695,11 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	counts := rebuildPools()
+	counts, err := rebuildPools()
+	if err != nil {
+		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	if note != "" || scriptChanged {
 		note += " " + applyStationScript()
 	}
@@ -795,7 +799,10 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "could not save stations: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	rebuildPools()
+	if _, err := rebuildPools(); err != nil {
+		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	applyStationScript()
 	redirectTo(w, "/admin/stations/"+stationID+"?made=1", http.StatusSeeOther)
 }
@@ -918,7 +925,10 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 			// A stray file that cannot be removed does not block the delete.
 		}
 	}
-	rebuildPools()
+	if _, err := rebuildPools(); err != nil {
+		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
 	applyStationScript()
 	redirectTo(w, "/admin/stations?deleted="+stationID, http.StatusSeeOther)
 }

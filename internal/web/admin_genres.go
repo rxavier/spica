@@ -63,6 +63,19 @@ func handleAdminGenres(w http.ResponseWriter, r *http.Request) {
 	renderPage(w, r, http.StatusOK, "admin_genres.html", adminGenresContext(conn, msg))
 }
 
+func rebuildPoolsAfterGenreChange(w http.ResponseWriter, conn *sql.DB) bool {
+	stations, err := state.Stations()
+	if err != nil {
+		http.Error(w, "could not load stations: "+err.Error(), http.StatusInternalServerError)
+		return false
+	}
+	if _, err := pool.WritePools(conn, stations, func(string) {}); err != nil {
+		http.Error(w, "could not rebuild pools: "+err.Error(), http.StatusInternalServerError)
+		return false
+	}
+	return true
+}
+
 func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 	conn, err := state.Conn()
 	if err != nil {
@@ -79,10 +92,8 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not update genres: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if covered > 0 {
-			if stations, err := state.Stations(); err == nil {
-				pool.WritePools(conn, stations, func(string) {})
-			}
+		if covered > 0 && !rebuildPoolsAfterGenreChange(w, conn) {
+			return
 		}
 	}
 	msg := ""
@@ -126,10 +137,8 @@ func handleAdminGenresDelete(w http.ResponseWriter, r *http.Request) {
 	parseURLForm(r)
 	source := postValue(r, "source")
 	removed := genres.RemoveAlias(source)
-	if removed {
-		if stations, err := state.Stations(); err == nil {
-			pool.WritePools(conn, stations, func(string) {})
-		}
+	if removed && !rebuildPoolsAfterGenreChange(w, conn) {
+		return
 	}
 	note := ""
 	if !removed {
@@ -194,8 +203,8 @@ func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not assign label: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if stations, err := state.Stations(); err == nil {
-			pool.WritePools(conn, stations, func(string) {})
+		if !rebuildPoolsAfterGenreChange(w, conn) {
+			return
 		}
 	}
 	renderFragment(w, r, "_genre_tracks.html", genreTracksContext(conn, labels))
@@ -226,8 +235,8 @@ func handleAdminGenresUnassign(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "could not remove label: "+err.Error(), http.StatusInternalServerError)
 			return
 		}
-		if stations, err := state.Stations(); err == nil {
-			pool.WritePools(conn, stations, func(string) {})
+		if !rebuildPoolsAfterGenreChange(w, conn) {
+			return
 		}
 	}
 	renderFragment(w, r, "_genre_tracks.html", genreTracksContext(conn, labels))
