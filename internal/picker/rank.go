@@ -63,13 +63,6 @@ func (e *EmbeddingsView) Vector(id string) []float32 {
 // Round3 rounds a value to three decimal places, matching Python's ties-to-even.
 func Round3(v float64) float64 { return math.RoundToEven(v*1000) / 1000 }
 
-func firstOr(values []string, def string) string {
-	if len(values) > 0 {
-		return values[0]
-	}
-	return def
-}
-
 type ladderRung struct {
 	trackPicks  int
 	artistPicks int

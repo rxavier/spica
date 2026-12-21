@@ -3,11 +3,13 @@ package features
 import (
 	"database/sql"
 	"fmt"
+	"os"
 	"strconv"
+	"sync"
+	"syscall"
 	"time"
 
 	"github.com/rxavier/spica/internal/store"
-	"github.com/rxavier/spica/internal/tags"
 )
 
 // TagVersion is the tag table version for an installed tagger model id.
@@ -21,12 +23,81 @@ func SaveTags(conn *sql.DB, trackID string, values [9]float32, version string) e
 	})
 }
 
-func TagsForTrack(conn *sql.DB, trackID, version string) (*[9]float32, error) {
-	return store.TagForTrack(conn, trackID, version)
-}
-
 func TagsByTrack(conn *sql.DB, version string) (map[string][9]float32, error) {
 	return store.TagsByTrack(conn, version)
+}
+
+const currentTagsTTL = time.Minute
+
+var currentTagsCache struct {
+	sync.Mutex
+	loaded bool
+	key    string
+	at     time.Time
+	data   map[string][]float32
+}
+
+func featureStoreStamp() string {
+	path := StorePath()
+	info, err := os.Stat(path)
+	if err != nil {
+		return path + "|missing"
+	}
+	stamp := path + "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10)
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		stamp += ":" + strconv.FormatUint(st.Ino, 10) + ":" +
+			strconv.FormatInt(st.Ctim.Sec, 10) + ":" + strconv.FormatInt(st.Ctim.Nsec, 10)
+	}
+	return stamp
+}
+
+// CurrentTags returns every track's tag vector for the installed tagger model
+// id. The result is cached for a minute and keyed by the feature-store file
+// stamp and model id. The map and its slices are shared; callers must treat
+// them as read-only.
+func CurrentTags(modelID string) map[string][]float32 {
+	if modelID == "" {
+		return nil
+	}
+	key := featureStoreStamp() + "|" + modelID
+	now := time.Now()
+	currentTagsCache.Lock()
+	if currentTagsCache.loaded && currentTagsCache.key == key && now.Sub(currentTagsCache.at) <= currentTagsTTL {
+		data := currentTagsCache.data
+		currentTagsCache.Unlock()
+		return data
+	}
+	currentTagsCache.Unlock()
+
+	var out map[string][]float32
+	conn, err := Connect("", false, true)
+	if err == nil && conn != nil {
+		raw, qerr := TagsByTrack(conn, TagVersion(modelID))
+		_ = conn.Close()
+		if qerr == nil {
+			out = make(map[string][]float32, len(raw))
+			for trackID, vals := range raw {
+				slice := make([]float32, len(vals))
+				copy(slice, vals[:])
+				out[trackID] = slice
+			}
+		}
+	}
+
+	if featureStoreStamp()+"|"+modelID != key {
+		return out
+	}
+	currentTagsCache.Lock()
+	if currentTagsCache.loaded && currentTagsCache.key == key && time.Since(currentTagsCache.at) <= currentTagsTTL {
+		out = currentTagsCache.data
+	} else {
+		currentTagsCache.loaded = true
+		currentTagsCache.key = key
+		currentTagsCache.at = time.Now()
+		currentTagsCache.data = out
+	}
+	currentTagsCache.Unlock()
+	return out
 }
 
 func PendingTags(conn *sql.DB, version string) (int, error) {
@@ -67,9 +138,8 @@ func EnsureTags(conn *sql.DB, version string, limit int, log func(string), score
 			end = len(rows)
 		}
 		batch := rows[start:end]
-		// Select each row's columns by calling a small selector closure from the
-		// caller-provided scorer; to keep this package model-free, we use the
-		// tagger's Select via the callback shape below.
+		// selectBatch maps each row's columns through the package-level
+		// SelectRows hook; score then receives the already-selected rows.
 		selected, err := selectBatch(batch, dims, vecDims)
 		if err != nil {
 			return done, err
@@ -98,9 +168,8 @@ func EnsureTags(conn *sql.DB, version string, limit int, log func(string), score
 	return done, nil
 }
 
-// selectBatch needs the tagger's column mapping, which lives in the model
-// package. Rather than duplicating it, callers pre-select via SelectRows; this
-// default hook is wired by the worker.
+// SelectRows maps a feature row's low-level and vector columns to the tagger
+// inputs. The worker wires it to the active tagger's Select.
 var SelectRows func(lowlevel []float32, dims []string, vectors []float32, vectorDims []string) ([]float32, error)
 
 func selectBatch(batch []store.PendingTagRow, dims, vecDims []string) ([][]float32, error) {
@@ -118,12 +187,4 @@ func selectBatch(batch []store.PendingTagRow, dims, vecDims []string) ([][]float
 		out = append(out, selected)
 	}
 	return out, nil
-}
-
-func IsInstrumental(values *[9]float32) bool {
-	if values == nil {
-		return false
-	}
-	slice := values[:]
-	return tags.Instrumental(slice)
 }
