@@ -6,7 +6,6 @@ package ledger
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/names"
 )
 
@@ -179,7 +179,7 @@ func PickFor(station *config.Station, trackID, title string, within ...float64) 
 	entries := RecentPicks(station, 40)
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
-		at := ParseStamp(stringValue(entry["t"]))
+		at := ParseStamp(jsonval.String(entry["t"]))
 		if at == nil {
 			continue
 		}
@@ -205,46 +205,9 @@ func ReasonFor(station *config.Station, trackID, title string) string {
 	return orString(PickFor(station, trackID, title)["reason"])
 }
 
-func anyString(v any) string {
-	switch x := v.(type) {
-	case nil:
-		return ""
-	case string:
-		return x
-	default:
-		return fmt.Sprint(x)
-	}
-}
-
 func orString(v any) string {
-	if !truthy(v) {
+	if !jsonval.Truthy(v) {
 		return ""
 	}
-	return anyString(v)
-}
-
-func stringValue(v any) string { return anyString(v) }
-
-func truthy(v any) bool {
-	switch x := v.(type) {
-	case nil:
-		return false
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case float64:
-		return x != 0
-	case float32:
-		return x != 0
-	case int:
-		return x != 0
-	case int64:
-		return x != 0
-	case json.Number:
-		f, err := x.Float64()
-		return err == nil && f != 0
-	default:
-		return true
-	}
+	return jsonval.String(v)
 }

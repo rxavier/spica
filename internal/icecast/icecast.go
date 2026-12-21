@@ -6,7 +6,6 @@ package icecast
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -16,6 +15,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/jsonval"
 )
 
 // MountState is one mount's listeners and current title.
@@ -99,8 +99,8 @@ func Refresh() map[string]MountState {
 				continue
 			}
 			listenURL := ""
-			if v := src["listenurl"]; truthy(v) {
-				listenURL = anyString(v)
+			if v := src["listenurl"]; jsonval.Truthy(v) {
+				listenURL = jsonval.String(v)
 			}
 			mount := ""
 			if listenURL != "" {
@@ -115,10 +115,10 @@ func Refresh() map[string]MountState {
 			}
 			listeners := parseListeners(src["listeners"])
 			title := ""
-			if v := src["title"]; truthy(v) {
-				title = anyString(v)
-			} else if v := src["yp_currently_playing"]; truthy(v) {
-				title = anyString(v)
+			if v := src["title"]; jsonval.Truthy(v) {
+				title = jsonval.String(v)
+			} else if v := src["yp_currently_playing"]; jsonval.Truthy(v) {
+				title = jsonval.String(v)
 			}
 			out[mount] = MountState{Mount: mount, Listeners: listeners, Title: title}
 		}
@@ -131,7 +131,7 @@ func Refresh() map[string]MountState {
 }
 
 func parseListeners(v any) int {
-	if !truthy(v) {
+	if !jsonval.Truthy(v) {
 		return 0
 	}
 	switch x := v.(type) {
@@ -244,39 +244,4 @@ func TotalListeners(states map[string]MountState, station *config.Station) int {
 		}
 	}
 	return total
-}
-
-func truthy(v any) bool {
-	if v == nil {
-		return false
-	}
-	switch x := v.(type) {
-	case bool:
-		return x
-	case string:
-		return x != ""
-	case float64:
-		return x != 0
-	case float32:
-		return x != 0
-	case int:
-		return x != 0
-	case int64:
-		return x != 0
-	case json.Number:
-		f, err := x.Float64()
-		return err == nil && f != 0
-	default:
-		return true
-	}
-}
-
-func anyString(v any) string {
-	if v == nil {
-		return ""
-	}
-	if s, ok := v.(string); ok {
-		return s
-	}
-	return fmt.Sprint(v)
 }

@@ -60,12 +60,8 @@ func (e *EmbeddingsView) Vector(id string) []float32 {
 	return e.Vectors[idx*e.Width : (idx+1)*e.Width]
 }
 
-func roundN(v float64, n int) float64 {
-	scale := math.Pow(10, float64(n))
-	return math.RoundToEven(v*scale) / scale
-}
-
-func round3(v float64) float64 { return roundN(v, 3) }
+// Round3 rounds a value to three decimal places, matching Python's ties-to-even.
+func Round3(v float64) float64 { return math.RoundToEven(v*1000) / 1000 }
 
 func firstOr(values []string, def string) string {
 	if len(values) > 0 {
@@ -260,7 +256,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	randomPick := func(choice []*model.Track, strategy, reason string) *Pick {
 		row := choice[rng.Intn(len(choice))]
 		yr := EffectiveYear(row)
-		cov := round3(coverage)
+		cov := Round3(coverage)
 		return &Pick{
 			Track: lib.Full(row), Reason: reason, Strategy: strategy,
 			Coverage: &cov, Year: &yr, YearEscape: escapeFired,
@@ -381,7 +377,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		if hasAxis(axes, "genre") {
 			genre := GenreKey(row)
 			if genre != "" {
-				penaltyDetail["genre"] = round3(AxisPenalty("genre", counts.Genre[genre], stationShape.RepeatWindow))
+				penaltyDetail["genre"] = Round3(AxisPenalty("genre", counts.Genre[genre], stationShape.RepeatWindow))
 			} else {
 				penaltyDetail["genre"] = 0
 			}
@@ -389,7 +385,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		if hasAxis(axes, "year") {
 			era := buckets.Of(EffectiveYear(row))
 			if era >= 0 {
-				penaltyDetail["year"] = round3(AxisPenalty("year", counts.Year[era], stationShape.RepeatWindow))
+				penaltyDetail["year"] = Round3(AxisPenalty("year", counts.Year[era], stationShape.RepeatWindow))
 			} else {
 				penaltyDetail["year"] = 0
 			}
@@ -397,7 +393,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		if hasAxis(axes, "artist") {
 			artist := EffectiveArtist(row)
 			if artist != "" {
-				penaltyDetail["artist"] = round3(AxisPenalty("artist", counts.Artist[artist], stationShape.RepeatWindow))
+				penaltyDetail["artist"] = Round3(AxisPenalty("artist", counts.Artist[artist], stationShape.RepeatWindow))
 			} else {
 				penaltyDetail["artist"] = 0
 			}
@@ -405,14 +401,14 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	}
 	if station.PenalizeTransitionVal() && (len(tagMap) > 0 || len(bpmMap) > 0) {
 		pen := TransitionPenalty([]*model.Track{row}, tagMap, bpmMap, transitionScale, currentIDs, 0, 0, nil)
-		penaltyDetail["transition"] = round3(pen[0])
+		penaltyDetail["transition"] = Round3(pen[0])
 	}
 	if chainActive {
-		penaltyDetail["fragment chain"] = round3(chainScores[index])
+		penaltyDetail["fragment chain"] = Round3(chainScores[index])
 	}
 	trackCost := AxisPenalty("track", trackSeen[row.ID], stationShape.TrackRepeatWindow)
 	if trackCost != 0 {
-		penaltyDetail["track"] = round3(trackCost)
+		penaltyDetail["track"] = Round3(trackCost)
 	}
 
 	var shown []int
@@ -434,7 +430,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		top = append(top, map[string]any{
 			"id": cand.ID, "artist": cand.Artist, "title": cand.Title,
 			"year": EffectiveYear(cand),
-			"raw":  round3(float64(raw[i])), "score": round3(float64(scores[i])),
+			"raw":  Round3(float64(raw[i])), "score": Round3(float64(scores[i])),
 		})
 	}
 	found := false
@@ -448,7 +444,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		entry := map[string]any{
 			"id": row.ID, "artist": row.Artist, "title": row.Title,
 			"year": EffectiveYear(row),
-			"raw":  round3(float64(raw[index])), "score": round3(float64(scores[index])),
+			"raw":  Round3(float64(raw[index])), "score": Round3(float64(scores[index])),
 		}
 		if len(top) > 0 {
 			top[len(top)-1] = entry
@@ -456,10 +452,10 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 			top = append(top, entry)
 		}
 	}
-	cov := round3(coverage)
-	score := round3(float64(raw[index]))
-	post := round3(float64(scores[index]))
-	ceil := round3(float64(ceiling))
+	cov := Round3(coverage)
+	score := Round3(float64(raw[index]))
+	post := Round3(float64(scores[index]))
+	ceil := Round3(float64(ceiling))
 	year := EffectiveYear(row)
 	return &Pick{
 		Track: lib.Full(row), Reason: "Ranker", Strategy: station.PickMode,

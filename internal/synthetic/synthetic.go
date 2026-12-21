@@ -6,6 +6,7 @@ import (
 	"log"
 	"math/rand"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -218,20 +219,11 @@ func pickFromPool(st *config.Station, lib *picker.Library) *picker.Pick {
 }
 
 func splitLines(s string) []string {
-	out := []string{}
-	cur := ""
-	for _, r := range s {
-		if r == '\n' {
-			out = append(out, cur)
-			cur = ""
-		} else if r != '\r' {
-			cur += string(r)
-		}
+	lines := strings.Split(strings.ReplaceAll(s, "\r", ""), "\n")
+	if n := len(lines); n > 0 && lines[n-1] == "" {
+		lines = lines[:n-1]
 	}
-	if cur != "" {
-		out = append(out, cur)
-	}
-	return out
+	return lines
 }
 
 func choose(st *config.Station, lib *picker.Library) *picker.Pick {
@@ -467,9 +459,6 @@ func GoLive(st *config.Station, codec string) bool {
 	defer op.Unlock()
 	e := entryFor(st)
 	if e.Mode != "synth" {
-		if codec == "" {
-			return mixer.Start(st)
-		}
 		return mixer.Start(st, codec)
 	}
 	lib, err := state.Library()
@@ -510,8 +499,10 @@ func GoLive(st *config.Station, codec string) bool {
 		mixer.ClearWaiting(st)
 	}
 	before := mixer.AllRIDs()
-	if ok, _ := queue.Push(st, uri, e.Line); !ok {
-		_, _ = queue.Replace(st, uri, e.Line)
+	if _, err := queue.Replace(st, uri, e.Line); err != nil {
+		Logf("[%s] synthetic handoff could not queue: %v", st.ID, err)
+		discardHandoff(st)
+		return false
 	}
 	rid, ok := mixer.WaitNewRequest(before, uri)
 	if !ok {
@@ -540,19 +531,9 @@ func GoLive(st *config.Station, codec string) bool {
 		return false
 	}
 	mixer.StopStage(st)
-	var started bool
-	if codec == "" {
-		started = mixer.Start(st)
-	} else {
-		started = mixer.Start(st, codec)
-	}
-	if !started {
+	if !mixer.Start(st, codec) {
 		Logf("[%s] synthetic handoff could not start the encoder", st.ID)
-		if codec == "" {
-			mixer.Stop(st)
-		} else {
-			mixer.Stop(st, codec)
-		}
+		mixer.Stop(st, codec)
 		discardHandoff(st)
 		return false
 	}

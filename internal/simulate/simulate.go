@@ -119,8 +119,6 @@ func meanWindow(values []float64, lo, hi int) *float64 {
 	return &v
 }
 
-func round3(v float64) float64 { return math.Round(v*1000) / 1000 }
-
 type options struct {
 	steps  int
 	seed   int64
@@ -169,40 +167,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 				return picker.Diverse(scores, rows, k, rng, artists)
 			},
 			Draw: func(scores []float32, top []int, st *config.Station, rng *rand.Rand) int {
-				if len(top) <= 1 {
-					return top[0]
-				}
-				maxScore := scores[top[0]]
-				for _, idx := range top[1:] {
-					if scores[idx] > maxScore {
-						maxScore = scores[idx]
-					}
-				}
-				temp := st.PickTemperature
-				if temp < 0.05 {
-					temp = 0.05
-				}
-				weights := make([]float64, len(top))
-				maxW := 0.0
-				for i, idx := range top {
-					w := math.Exp((float64(scores[idx]) - float64(maxScore)) / temp)
-					weights[i] = w
-					if w > maxW {
-						maxW = w
-					}
-				}
-				filtered := top[:0]
-				kept := make([]float64, 0, len(top))
-				for i := range top {
-					if weights[i] >= opts.minP*maxW {
-						filtered = append(filtered, top[i])
-						kept = append(kept, weights[i])
-					}
-				}
-				if len(filtered) == 0 {
-					return top[0]
-				}
-				return picker.Draw(scores, filtered, st, rng)
+				return picker.DrawWithMinP(scores, top, st, rng, opts.minP)
 			},
 		}
 	}
@@ -350,7 +315,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	}
 	coverage := 0.0
 	if len(picks) > 0 {
-		coverage = round3(covSum / float64(len(picks)))
+		coverage = picker.Round3(covSum / float64(len(picks)))
 	}
 	var scoreRatio any
 	if len(ratios) > 0 {
@@ -358,7 +323,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		for _, r := range ratios {
 			s += r
 		}
-		scoreRatio = round3(s / float64(len(ratios)))
+		scoreRatio = picker.Round3(s / float64(len(ratios)))
 	}
 	penaltyLabels := picker.Enabled(station)
 	if station.PenalizeTransitionVal() {
@@ -386,8 +351,8 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		"artist_min_gap": nullableInt(artistGap), "artist_repeats": artistRepeats,
 		"track_min_gap": nullableInt(trackGap), "track_repeats": trackRepeats,
 		"longest_label_streak":  best,
-		"pick_label_entropy":    round3(entropy(pickLabels)),
-		"station_label_entropy": round3(entropy(stationLabels)),
+		"pick_label_entropy":    picker.Round3(entropy(pickLabels)),
+		"station_label_entropy": picker.Round3(entropy(stationLabels)),
 		"top_pick_labels":       countRowsToPairs(topCounts(pickLabels, 8)),
 		"top_station_labels":    countRowsToPairs(topCounts(stationLabels, 8)),
 		"cosine_consecutive":    meanWindow(consecutive, 0, len(consecutive)),
@@ -402,7 +367,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		"score_ratio": scoreRatio, "seats": seats, "picks": ids,
 	}
 	if len(toFirst) > 0 {
-		out["cosine_to_first_last"] = round3(toFirst[len(toFirst)-1])
+		out["cosine_to_first_last"] = picker.Round3(toFirst[len(toFirst)-1])
 	}
 	return out, nil
 }

@@ -214,6 +214,11 @@ func TopCandidates(scores []float32, station *config.Station, rows []*model.Trac
 }
 
 func Draw(scores []float32, top []int, station *config.Station, rng *rand.Rand) int {
+	return DrawWithMinP(scores, top, station, rng, 0)
+}
+
+// DrawWithMinP is Draw with an optional min-p filter applied before sampling.
+func DrawWithMinP(scores []float32, top []int, station *config.Station, rng *rand.Rand, minP float64) int {
 	if len(top) == 1 {
 		return top[0]
 	}
@@ -228,10 +233,29 @@ func Draw(scores []float32, top []int, station *config.Station, rng *rand.Rand) 
 		temp = 0.05
 	}
 	weights := make([]float64, len(top))
-	sum := 0.0
 	for i, idx := range top {
-		w := math.Exp((float64(scores[idx]) - float64(maxScore)) / temp)
-		weights[i] = w
+		weights[i] = math.Exp((float64(scores[idx]) - float64(maxScore)) / temp)
+	}
+	if minP > 0 {
+		maxW := 0.0
+		for _, w := range weights {
+			if w > maxW {
+				maxW = w
+			}
+		}
+		filtered := make([]int, 0, len(top))
+		for i, idx := range top {
+			if weights[i] >= minP*maxW {
+				filtered = append(filtered, idx)
+			}
+		}
+		if len(filtered) == 0 {
+			return top[0]
+		}
+		return Draw(scores, filtered, station, rng)
+	}
+	sum := 0.0
+	for _, w := range weights {
 		sum += w
 	}
 	if sum <= 0 {
