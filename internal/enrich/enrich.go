@@ -636,15 +636,44 @@ type ArtistGenres struct {
 	Genres []GenreVote `json:"genres"`
 }
 
+var (
+	overridesMu    sync.Mutex
+	overridesPath  string
+	overridesMtime int64
+	overridesSize  int64
+	overridesCache map[string]string
+)
+
+func cloneOverrides(src map[string]string) map[string]string {
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 // ArtistOverrides reads operator pins ($SPICA_CONFIG/artist-mbids.json):
-// folded artist name -> MusicBrainz id.
+// folded artist name -> MusicBrainz id. The parsed map is cached by file
+// identity so lookups do not reread the file per artist.
 func ArtistOverrides() map[string]string {
-	out := map[string]string{}
 	path := filepath.Join(config.ConfigDir, artistIDsFile)
-	data, err := os.ReadFile(path)
+	info, err := os.Stat(path)
 	if err != nil {
+		return map[string]string{}
+	}
+	overridesMu.Lock()
+	if overridesCache != nil && overridesPath == path &&
+		overridesMtime == info.ModTime().UnixNano() && overridesSize == info.Size() {
+		out := cloneOverrides(overridesCache)
+		overridesMu.Unlock()
 		return out
 	}
+	overridesMu.Unlock()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return map[string]string{}
+	}
+	out := map[string]string{}
 	var raw any
 	if err := json.Unmarshal(data, &raw); err != nil {
 		return out
@@ -659,27 +688,30 @@ func ArtistOverrides() map[string]string {
 		}
 		out[genres.Fold(k)] = strings.TrimSpace(pyString(v))
 	}
+	overridesMu.Lock()
+	overridesPath = path
+	overridesMtime = info.ModTime().UnixNano()
+	overridesSize = info.Size()
+	overridesCache = cloneOverrides(out)
+	overridesMu.Unlock()
 	return out
 }
 
-func releaseTitles(mbid string, attempts int) map[string]bool {
-	for attempt := 0; attempt < attempts; attempt++ {
-		rawURL := fmt.Sprintf("%s/artist/%s?inc=release-groups&limit=100&fmt=json", MBBaseURL, mbid)
-		data, err := MBGet(rawURL)
-		if err == nil {
-			out := map[string]bool{}
-			for _, item := range asSlice(asMap(data)["release-groups"]) {
-				group := asMap(item)
-				title := group["title"]
-				if pyTruthy(title) {
-					out[genres.Fold(pyString(title))] = true
-				}
-			}
-			return out
-		}
-		Sleep(time.Duration(1.5 * float64(attempt+1) * float64(time.Second)))
+func releaseTitles(mbid string) map[string]bool {
+	rawURL := fmt.Sprintf("%s/artist/%s?inc=release-groups&limit=100&fmt=json", MBBaseURL, mbid)
+	data, err := MBGet(rawURL)
+	if err != nil {
+		return map[string]bool{}
 	}
-	return map[string]bool{}
+	out := map[string]bool{}
+	for _, item := range asSlice(asMap(data)["release-groups"]) {
+		group := asMap(item)
+		title := group["title"]
+		if pyTruthy(title) {
+			out[genres.Fold(pyString(title))] = true
+		}
+	}
+	return out
 }
 
 // MBArtistGenres returns MusicBrainz genres for an artist, most voted first.
@@ -695,12 +727,12 @@ func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres,
 	name := artist
 	if override != "" {
 		mbid = override
-		Sleep(ArtistPause)
-	} else if mbid != "" {
+	}
+	if mbid != "" {
 		Sleep(ArtistPause)
 	} else {
 		query := encodeOrdered(
-			"query", fmt.Sprintf(`artist:"%s"`, artist),
+			"query", fmt.Sprintf(`artist:"%s"`, phrase(artist)),
 			"fmt", "json", "limit", "5",
 		)
 		data, err := MBGet(fmt.Sprintf("%s/artist?%s", MBBaseURL, query))
@@ -732,7 +764,7 @@ func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres,
 			bestOverlap := 0
 			for _, hit := range hits {
 				Sleep(ArtistPause)
-				titles := releaseTitles(strOrEmpty(hit["id"]), 3)
+				titles := releaseTitles(strOrEmpty(hit["id"]))
 				overlap := 0
 				for title := range wanted {
 					if titles[title] {

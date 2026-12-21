@@ -163,6 +163,55 @@ func TestSyncDownloadsPinnedRevisionAndLinksIt(t *testing.T) {
 	}
 }
 
+func TestSyncCachesVerifiedWeightsUntilChanged(t *testing.T) {
+	m := newTestManager(t)
+	setPin(t, m, KindRanker, "v1", []byte("weights-v1"), "")
+	server := &fakeServer{files: map[string][]byte{
+		"v1/config.json":       supportedRankerConfig,
+		"v1/model.safetensors": []byte("weights-v1"),
+	}}
+	m.Open = server.open
+	live := m.Current(KindRanker)
+	opts := SyncOptions{Repo: "r/x", Files: []string{ConfigFile, WeightsFile}}
+	if _, err := m.Sync(KindRanker, live, opts); err != nil {
+		t.Fatalf("first Sync: %v", err)
+	}
+	calls := 0
+	oldHash := sha256File
+	sha256File = func(path string) (string, error) {
+		calls++
+		return oldHash(path)
+	}
+	defer func() { sha256File = oldHash }()
+	server.clearCalls()
+	if _, err := m.Sync(KindRanker, live, opts); err != nil {
+		t.Fatalf("second Sync: %v", err)
+	}
+	if calls != 0 {
+		t.Fatalf("ready revision rehashed weights %d time(s), want 0", calls)
+	}
+	if server.callCount() != 0 {
+		t.Fatalf("second Sync downloaded %d file(s), want 0", server.callCount())
+	}
+	targetWeights := filepath.Join(m.revisionsRoot(), KindRanker, "v1", WeightsFile)
+	if err := os.WriteFile(targetWeights, []byte("weights-v2"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Sync(KindRanker, live, opts); err != nil {
+		t.Fatalf("Sync after tampering: %v", err)
+	}
+	if calls == 0 {
+		t.Fatal("changed weights were not rehashed")
+	}
+	if got := server.callCount(); got != 2 {
+		t.Fatalf("re-download calls = %d, want 2", got)
+	}
+	if data, err := os.ReadFile(filepath.Join(live, WeightsFile)); err != nil ||
+		string(data) != "weights-v1" {
+		t.Fatalf("live weights = %q, %v", data, err)
+	}
+}
+
 func TestFailedHashLeavesLiveUntouched(t *testing.T) {
 	m := newTestManager(t)
 	live := filepath.Join(m.ModelsDir, "live")

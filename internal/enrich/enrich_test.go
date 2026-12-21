@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -431,6 +432,30 @@ func TestMBArtistGenresPaths(t *testing.T) {
 		}
 		_ = looked
 	})
+	t.Run("escapes artist name in search query", func(t *testing.T) {
+		isolate(t)
+		var captured string
+		MBGet = func(rawURL string) (any, error) {
+			if strings.Contains(rawURL, "/artist?") {
+				captured = rawURL
+				return map[string]any{"artists": []any{}}, nil
+			}
+			return nil, errors.New("unexpected " + rawURL)
+		}
+		if _, err := MBArtistGenres(`A\B"C`, nil, ""); err != nil {
+			t.Fatalf("MBArtistGenres: %v", err)
+		}
+		if captured == "" {
+			t.Fatal("artist search was not issued")
+		}
+		parsed, err := url.Parse(captured)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, want := parsed.Query().Get("query"), `artist:"A\\B\"C"`; got != want {
+			t.Fatalf("query = %q, want %q", got, want)
+		}
+	})
 	t.Run("operator pin beats provided mbid", func(t *testing.T) {
 		isolate(t)
 		pins := `{"Frost*":"frost-id","AC/DC":"acdc-id"}`
@@ -459,6 +484,21 @@ func TestMBArtistGenresPaths(t *testing.T) {
 			t.Fatalf("urls = %v", urls)
 		}
 	})
+}
+
+func TestReleaseTitlesDoesNotRetryAtopMBGet(t *testing.T) {
+	isolate(t)
+	calls := 0
+	MBGet = func(string) (any, error) {
+		calls++
+		return nil, errors.New("down")
+	}
+	if got := releaseTitles("artist-id"); len(got) != 0 {
+		t.Fatalf("releaseTitles = %v", got)
+	}
+	if calls != 1 {
+		t.Fatalf("releaseTitles made %d calls, want 1", calls)
+	}
 }
 
 func TestNavidromeArtistMBID(t *testing.T) {

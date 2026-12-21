@@ -3,7 +3,6 @@ package store
 import (
 	"database/sql"
 	"errors"
-	"fmt"
 	"path/filepath"
 	"sync"
 
@@ -237,70 +236,7 @@ func migrateIndexSchema(conn *sql.DB) error {
 // MusicBrainz years for ids that survive the rebuild.
 func ReplaceTracks(conn *sql.DB, rows []model.Track) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		// The MusicBrainz year is knowledge about the recording, fetched a request at
-		// a time; a projection of the library must not throw it away.
-		years := make([]struct {
-			year int64
-			id   string
-		}, 0)
-		yearRows, err := tx.Query("SELECT id, mbz_year FROM tracks WHERE mbz_year != 0")
-		if err != nil {
-			return err
-		}
-		for yearRows.Next() {
-			var (
-				id   string
-				year int64
-			)
-			if err := yearRows.Scan(&id, &year); err != nil {
-				yearRows.Close()
-				return err
-			}
-			years = append(years, struct {
-				year int64
-				id   string
-			}{year, id})
-		}
-		if err := yearRows.Err(); err != nil {
-			yearRows.Close()
-			return err
-		}
-		yearRows.Close()
-
-		if _, err := tx.Exec("DELETE FROM tracks"); err != nil {
-			return err
-		}
-		insert, err := tx.Prepare(
-			"INSERT INTO tracks (" + TrackColumns +
-				") VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
-		if err != nil {
-			return err
-		}
-		defer insert.Close()
-		for _, row := range rows {
-			if _, err := insert.Exec(
-				row.ID, row.URI, row.Title, row.Artist, row.Album, row.AlbumID,
-				row.TrackNo, row.Year, row.Genre, row.Duration, row.FetchedAt,
-				row.MbzAlbum, row.MbzRecording, row.ArtistID, row.AlbumArtist,
-				row.AlbumArtistID, row.AlbumArtistKey, nullableFloat(row.ReplayGainGain),
-				nullableFloat(row.ReplayGainPeak), row.Suffix,
-			); err != nil {
-				return err
-			}
-		}
-		if len(years) > 0 {
-			update, err := tx.Prepare("UPDATE tracks SET mbz_year = ? WHERE id = ?")
-			if err != nil {
-				return err
-			}
-			defer update.Close()
-			for _, y := range years {
-				if _, err := update.Exec(y.year, y.id); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
+		return ReplaceTracksTx(tx, rows)
 	})
 }
 
@@ -308,97 +244,32 @@ func ReplaceTracks(conn *sql.DB, rows []model.Track) error {
 // manual vetoes.
 func ReplaceFileLabels(conn *sql.DB, labels []GenreLabel) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(
-			"DELETE FROM track_genres WHERE source IN ('tag', 'artist', 'album')"); err != nil {
-			return err
-		}
-		if len(labels) == 0 {
-			return nil
-		}
-		stmt, err := tx.Prepare(
-			"INSERT OR IGNORE INTO track_genres (track_id, label, source) VALUES (?,?,?)")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, label := range labels {
-			if _, err := stmt.Exec(label.TrackID, label.Label, label.Source); err != nil {
-				return err
-			}
-		}
-		return nil
+		return ReplaceFileLabelsTx(tx, labels)
 	})
 }
 
 // ReplaceAlbumArt replaces the album cover-id projection.
 func ReplaceAlbumArt(conn *sql.DB, rows []AlbumArtEntry) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("DELETE FROM album_art"); err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		stmt, err := tx.Prepare("INSERT OR REPLACE INTO album_art (album_id, cover_id) VALUES (?,?)")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, row := range rows {
-			if _, err := stmt.Exec(row.AlbumID, row.CoverID); err != nil {
-				return err
-			}
-		}
-		return nil
+		return ReplaceAlbumArtTx(tx, rows)
 	})
 }
 
 // ReplaceRawGenres replaces the raw genre spellings projection.
 func ReplaceRawGenres(conn *sql.DB, rows []RawGenre) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec("DELETE FROM track_raw_genres"); err != nil {
-			return err
-		}
-		if len(rows) == 0 {
-			return nil
-		}
-		stmt, err := tx.Prepare("INSERT OR IGNORE INTO track_raw_genres (track_id, raw) VALUES (?,?)")
-		if err != nil {
-			return err
-		}
-		defer stmt.Close()
-		for _, row := range rows {
-			if _, err := stmt.Exec(row.TrackID, row.Raw); err != nil {
-				return err
-			}
-		}
-		return nil
+		return ReplaceRawGenresTx(tx, rows)
 	})
 }
 
 // DeleteOrphanTrackRows drops track-keyed rows whose track is no longer in the
 // rebuilt library, returning the deleted count per table.
 func DeleteOrphanTrackRows(conn *sql.DB) (map[string]int, error) {
-	counts := map[string]int{}
+	var counts map[string]int
 	err := withTx(conn, func(tx *sql.Tx) error {
-		for _, table := range []string{
-			"track_genres", "track_raw_genres", "track_popularity", "track_genre_veto",
-		} {
-			res, err := tx.Exec(fmt.Sprintf(
-				"DELETE FROM %s WHERE track_id NOT IN (SELECT id FROM tracks)", table))
-			if err != nil {
-				return err
-			}
-			n, err := res.RowsAffected()
-			if err != nil {
-				return err
-			}
-			if n < 0 {
-				n = 0
-			}
-			counts[table] = int(n)
-		}
-		return nil
+		var err error
+		counts, err = DeleteOrphanTrackRowsTx(tx)
+		return err
 	})
 	if err != nil {
 		return nil, err
@@ -419,12 +290,9 @@ func Meta(conn *sql.DB, key, def string) (string, error) {
 	return value, nil
 }
 
-// SetMeta writes one index_meta fact. The caller owns any surrounding transaction
-// it needs across several facts.
+// SetMeta writes one index_meta fact in its own transaction.
 func SetMeta(conn *sql.DB, key, value string) error {
-	_, err := conn.Exec(
-		"INSERT INTO index_meta (key, value) VALUES (?, ?)"+
-			" ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-		key, value)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		return SetMetaTx(tx, key, value)
+	})
 }

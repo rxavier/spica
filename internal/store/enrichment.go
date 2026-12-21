@@ -92,23 +92,16 @@ func RememberMBID(conn *sql.DB, name, mbid, source string, fetchedAt int64) erro
 
 // MBGenreRows returns every cached artist genre payload.
 func MBGenreRows(conn *sql.DB) ([]MBGenreRow, error) {
-	rows, err := conn.Query("SELECT artist_key, genres FROM mb_artist_genres")
+	var rows []MBGenreRow
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		rows, err = MBGenreRowsTx(tx)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := make([]MBGenreRow, 0)
-	for rows.Next() {
-		var key, genres sql.NullString
-		if err := rows.Scan(&key, &genres); err != nil {
-			return nil, err
-		}
-		out = append(out, MBGenreRow{
-			ArtistKey: textValue(key),
-			Genres:    textValue(genres),
-		})
-	}
-	return out, rows.Err()
+	return rows, nil
 }
 
 // RememberMBGenres caches an artist's MusicBrainz genre answer.
@@ -179,12 +172,9 @@ func ReleaseGenresByID(conn *sql.DB) (map[string][]map[string]any, error) {
 
 // RememberReleaseGenres caches a release group's genre answer.
 func RememberReleaseGenres(conn *sql.DB, releaseID, genres string, fetchedAt int64) error {
-	_, err := conn.Exec(
-		"INSERT INTO mb_release_genres (release_id, genres, fetched_at) VALUES (?,?,?)"+
-			" ON CONFLICT(release_id) DO UPDATE SET genres=excluded.genres,"+
-			" fetched_at=excluded.fetched_at",
-		releaseID, genres, fetchedAt)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		return RememberReleaseGenresTx(tx, releaseID, genres, fetchedAt)
+	})
 }
 
 // FreshReleaseGenreIDs returns releases looked up at or after cutoff.
@@ -227,12 +217,9 @@ func FreshMBGenreKeys(conn *sql.DB, cutoff int64) (map[string]struct{}, error) {
 
 // RememberYear caches one release/recording year lookup.
 func RememberYear(conn *sql.DB, key, mbid string, year int, fetchedAt int64) error {
-	_, err := conn.Exec(
-		"INSERT INTO year_lookups (key, mbid, year, fetched_at) VALUES (?,?,?,?)"+
-			" ON CONFLICT(key) DO UPDATE SET mbid=excluded.mbid, year=excluded.year,"+
-			" fetched_at=excluded.fetched_at",
-		key, mbid, year, fetchedAt)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		return RememberYearTx(tx, key, mbid, year, fetchedAt)
+	})
 }
 
 // FreshYearKeys returns lookup keys checked at or after cutoff.

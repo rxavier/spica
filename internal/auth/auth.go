@@ -9,8 +9,10 @@ import (
 	"encoding/hex"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
@@ -18,45 +20,83 @@ import (
 
 const Cookie = "radio_admin"
 
+var (
+	secretMu          sync.Mutex
+	cachedSecretPath  string
+	cachedSecretMtime int64
+	cachedSecretSize  int64
+	cachedSecretKey   []byte
+)
+
 func secret() ([]byte, error) {
 	path := config.SessionSecretFile
-	if err := os.MkdirAll(dirOf(path), 0o755); err != nil {
-		return nil, err
+	info, statErr := os.Stat(path)
+	secretMu.Lock()
+	defer secretMu.Unlock()
+	if statErr == nil && cachedSecretKey != nil && cachedSecretPath == path &&
+		cachedSecretMtime == info.ModTime().UnixNano() &&
+		cachedSecretSize == info.Size() {
+		return cachedSecretKey, nil
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err == nil {
-		buf := make([]byte, 32)
-		if _, rerr := rand.Read(buf); rerr != nil {
-			f.Close()
-			return nil, rerr
+	if statErr != nil {
+		if !os.IsNotExist(statErr) {
+			cachedSecretKey = nil
+			return nil, statErr
 		}
-		if _, werr := f.WriteString(hex.EncodeToString(buf) + "\n"); werr != nil {
-			f.Close()
-			return nil, werr
+		if err := createSecret(path); err != nil {
+			cachedSecretKey = nil
+			return nil, err
 		}
-		if cerr := f.Close(); cerr != nil {
-			return nil, cerr
+		info, statErr = os.Stat(path)
+		if statErr != nil {
+			cachedSecretKey = nil
+			return nil, statErr
 		}
-	} else if !os.IsExist(err) {
-		return nil, err
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
+		cachedSecretKey = nil
 		return nil, err
 	}
 	key := []byte(strings.TrimSpace(string(data)))
 	if len(key) == 0 {
+		cachedSecretKey = nil
 		return nil, os.ErrInvalid
 	}
+	cachedSecretPath = path
+	cachedSecretMtime = info.ModTime().UnixNano()
+	cachedSecretSize = info.Size()
+	cachedSecretKey = key
 	return key, nil
 }
 
-func dirOf(path string) string {
-	idx := strings.LastIndex(path, "/")
-	if idx <= 0 {
-		return "."
+func createSecret(path string) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
 	}
-	return path[:idx]
+	buf := make([]byte, 32)
+	if _, err := rand.Read(buf); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".session-secret-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if _, err := tmp.WriteString(hex.EncodeToString(buf) + "\n"); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmpPath, path)
 }
 
 func sign(payload string) (string, error) {

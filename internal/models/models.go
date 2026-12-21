@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -457,17 +458,82 @@ func FilesForKind(kind string) []string {
 	return nil
 }
 
-func sha256File(path string) (string, error) {
-	handle, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer handle.Close()
+var sha256File = func(path string) (string, error) {
 	digest := sha256.New()
-	if _, err := io.Copy(digest, handle); err != nil {
+	if err := sha256Into(digest, path); err != nil {
 		return "", err
 	}
 	return hex.EncodeToString(digest.Sum(nil)), nil
+}
+
+func sha256Into(digest io.Writer, path string) error {
+	handle, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(digest, handle)
+	closeErr := handle.Close()
+	if copyErr != nil {
+		return copyErr
+	}
+	return closeErr
+}
+
+type verifiedWeights struct {
+	sha   string
+	stamp string
+}
+
+var (
+	verifiedMu     sync.Mutex
+	verifiedSHA256 = map[string]verifiedWeights{}
+)
+
+func weightsStamp(info os.FileInfo) string {
+	return fmt.Sprintf("%d:%d", info.ModTime().UnixNano(), info.Size())
+}
+
+func rememberVerified(path, sha string) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return
+	}
+	verifiedMu.Lock()
+	verifiedSHA256[path] = verifiedWeights{sha: sha, stamp: weightsStamp(info)}
+	verifiedMu.Unlock()
+}
+
+func fileMatchesSHA(path, expected string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			verifiedMu.Lock()
+			delete(verifiedSHA256, path)
+			verifiedMu.Unlock()
+			return false, nil
+		}
+		return false, err
+	}
+	stamp := weightsStamp(info)
+	verifiedMu.Lock()
+	if cached, ok := verifiedSHA256[path]; ok && cached.sha == expected && cached.stamp == stamp {
+		verifiedMu.Unlock()
+		return true, nil
+	}
+	verifiedMu.Unlock()
+	got, err := sha256File(path)
+	if err != nil {
+		return false, err
+	}
+	matches := got == expected
+	verifiedMu.Lock()
+	if matches {
+		verifiedSHA256[path] = verifiedWeights{sha: expected, stamp: stamp}
+	} else {
+		delete(verifiedSHA256, path)
+	}
+	verifiedMu.Unlock()
+	return matches, nil
 }
 
 func (m *Manager) withLock(log func(string), fn func() error) error {
@@ -524,11 +590,7 @@ func (m *Manager) revisionReady(target string, files []string, sha *string) (boo
 	if sha == nil || *sha == "" {
 		return true, nil
 	}
-	got, err := sha256File(filepath.Join(target, WeightsFile))
-	if err != nil {
-		return false, err
-	}
-	return got == *sha, nil
+	return fileMatchesSHA(filepath.Join(target, WeightsFile), *sha)
 }
 
 func (m *Manager) stance(kind, target string, files []string, sha *string,
@@ -579,6 +641,9 @@ func (m *Manager) stance(kind, target string, files []string, sha *string,
 	}
 	if err := os.Rename(staging, target); err != nil {
 		return err
+	}
+	if sha != nil && *sha != "" {
+		rememberVerified(filepath.Join(target, WeightsFile), *sha)
 	}
 	success = true
 	return nil
@@ -740,11 +805,11 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 						linfo.Mode()&os.ModeSymlink == 0 {
 						weightsPath := filepath.Join(directory, WeightsFile)
 						if isRegularFile(weightsPath) {
-							got, err := sha256File(weightsPath)
+							ok, err := fileMatchesSHA(weightsPath, *sha)
 							if err != nil {
 								return err
 							}
-							if got == *sha {
+							if ok {
 								liveMatches = true
 							}
 						}
@@ -766,6 +831,7 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 				if err := os.Rename(directory, target); err != nil {
 					return err
 				}
+				rememberVerified(filepath.Join(target, WeightsFile), *sha)
 				emitLog(log, fmt.Sprintf("%s: adopted the installed revision %s", kind, revision))
 			} else {
 				if err := m.stance(kind, target, opts.Files, sha, repo, timeout, log); err != nil {
