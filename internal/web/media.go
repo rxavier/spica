@@ -98,7 +98,7 @@ func xspfBody(base string, stations []*config.Station) string {
 func handleAllPlaylist(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load stations", err)
 		return
 	}
 	writeMedia(w, "audio/x-mpegurl", "public, max-age=60",
@@ -108,7 +108,7 @@ func handleAllPlaylist(w http.ResponseWriter, r *http.Request) {
 func handleAllPlaylistXSPF(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load stations", err)
 		return
 	}
 	writeMedia(w, "application/xspf+xml", "public, max-age=60",
@@ -259,7 +259,7 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 	}
 	dir := artDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not serve cover art", err)
 		return
 	}
 	cached := filepath.Join(dir, fmt.Sprintf("%s-%d.jpg", albumID, px))
@@ -286,9 +286,6 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 
 	cover := state.CoverFor(albumID)
 	data, err := subsonic.CoverArt(r.Context(), cover, px)
-	if err == nil && len(data) == 0 {
-		data, err = subsonic.CoverArt(r.Context(), cover, px)
-	}
 	if err != nil {
 		fastAPIErrorHeaders(w, http.StatusServiceUnavailable, "cover art unavailable",
 			map[string]string{"Retry-After": "30"})
@@ -302,7 +299,7 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := os.WriteFile(cached, data, 0o644); err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not cache cover art", err)
 		return
 	}
 	_ = os.Remove(missing)

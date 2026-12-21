@@ -165,7 +165,7 @@ func compatStation(st *config.Station, states map[string]icecast.MountState, bas
 func handleNowPlayingAll(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
 	if err != nil {
-		fastAPIError(w, http.StatusInternalServerError, err.Error())
+		apiServerError(w, r, "could not load stations", err)
 		return
 	}
 	states := icecast.ListenStates()

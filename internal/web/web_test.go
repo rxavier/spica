@@ -781,8 +781,11 @@ func TestStationLibraryFiltersAndActions(t *testing.T) {
 	// Facets are scoped by the other active filters: selecting an artist narrows
 	// album/track/genre options, while the artist list still lets another artist
 	// be added (its own filter is ignored).
-	view := buildLibrary(conn, "example", &config.Station{ID: "example", Name: "Example"},
+	view, err := buildLibrary(conn, "example", &config.Station{ID: "example", Name: "Example"},
 		lineupSets{}, url.Values{"artist": {"alpha"}})
+	if err != nil {
+		t.Fatal(err)
+	}
 	albumVals := []string{}
 	for _, o := range view.AlbumOptions {
 		albumVals = append(albumVals, o.Value)
@@ -1218,6 +1221,40 @@ func TestAdminGenresMergeSwapsFragment(t *testing.T) {
 		!strings.Contains(out, "2 labels now answer Rock") ||
 		strings.Contains(out, "<html") || strings.Contains(out, "<!doctype") {
 		t.Fatalf("htmx merge swap => %d %s", rec.Code, out)
+	}
+}
+
+func TestAdminGenresBlankInputsAreRejected(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Title", "Band", "Record", 2000, 200)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Indie','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	post := func(path string, form url.Values) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("HX-Request", "true")
+		req.AddCookie(cookie)
+		rec := httptest.NewRecorder()
+		e.h.ServeHTTP(rec, req)
+		return rec
+	}
+	rec := post("/admin/genres/merge", url.Values{"labels": {"Indie"}, "into": {"  "}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Enter a genre to merge into") {
+		t.Fatalf("blank merge => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = post("/admin/genres/add", url.Values{"source": {" "}, "target": {"Rock"}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Enter both a source and a target") {
+		t.Fatalf("blank add => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = post("/admin/genres/delete", url.Values{"source": {""}})
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Enter a genre rule to delete") {
+		t.Fatalf("blank delete => %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "genre-aliases.json")); !os.IsNotExist(err) {
+		t.Fatalf("blank genre input changed the alias file: %v", err)
 	}
 }
 

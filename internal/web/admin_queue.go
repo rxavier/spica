@@ -51,13 +51,6 @@ func macroTruthy(v any) bool {
 	}
 }
 
-func mapValueOrNil(m map[string]any, key string) any {
-	if v, ok := m[key]; ok {
-		return v
-	}
-	return nil
-}
-
 func queueNextTrack(station *config.Station) map[string]any {
 	uris := mixer.PendingURIs(station)
 	trackID := ""
@@ -131,9 +124,9 @@ func pickRows(station *config.Station) []map[string]any {
 			"year":           yearVal,
 			"why":            pyStr(entry["reason"]),
 			"strategy":       pyStr(entry["strategy"]),
-			"score":          mapValueOrNil(entry, "score"),
-			"post":           mapValueOrNil(entry, "post"),
-			"ceiling":        mapValueOrNil(entry, "ceiling"),
+			"score":          entry["score"],
+			"post":           entry["post"],
+			"ceiling":        entry["ceiling"],
 			"penalty_detail": penaltyDetail,
 			"year_escape":    macroTruthy(entry["year_escape"]),
 			"artist_rank":    artistRank,

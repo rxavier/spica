@@ -196,15 +196,34 @@ func handleListenOptions(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func waitForMount(r *http.Request, mount string) {
+	for i := 0; i < 40; i++ {
+		states := icecast.ListenStates()
+		if !icecast.SnapshotIsCurrent() {
+			states = icecast.Refresh()
+		}
+		if _, ok := states[mount]; ok {
+			return
+		}
+		if i == 39 {
+			return
+		}
+		timer := time.NewTimer(250 * time.Millisecond)
+		select {
+		case <-r.Context().Done():
+			timer.Stop()
+			return
+		case <-timer.C:
+		}
+	}
+}
+
 func relay(w http.ResponseWriter, r *http.Request, st *config.Station, codec string) {
 	mount := st.MountFor(codec)
 	synthetic.GoLive(st, codec)
-	for i := 0; i < 40; i++ {
-		states := icecast.Refresh()
-		if _, ok := states[mount]; ok {
-			break
-		}
-		time.Sleep(250 * time.Millisecond)
+	waitForMount(r, mount)
+	if r.Context().Err() != nil {
+		return
 	}
 
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, config.IcecastURL+mount, nil)

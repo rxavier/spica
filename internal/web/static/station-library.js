@@ -225,7 +225,6 @@
       });
     });
   }
-  document.addEventListener("htmx:after:swap", applyFacets);
   document.addEventListener("htmx:after:settle", applyFacets);
   applyFacets();
 
