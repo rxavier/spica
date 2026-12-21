@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"sort"
 	"testing"
+	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/db"
@@ -229,7 +230,10 @@ func TestAliasEditingAndMerge(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	covered := Merge(conn, []string{"Indie"}, "rock")
+	covered, err := MergeE(conn, []string{"Indie"}, "rock")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if covered != 2 { // distinct label rows matching the old canon or new alias
 		t.Fatalf("covered = %d", covered)
 	}
@@ -256,29 +260,43 @@ func TestAliasEditingAndMerge(t *testing.T) {
 	}
 
 	// Merge only records the alias; stored rows stay as the library spelled them.
-	Merge(conn, []string{"Indie"}, "Rock")
+	if _, err := MergeE(conn, []string{"Indie"}, "Rock"); err != nil {
+		t.Fatal(err)
+	}
 	if !hasLabel(t, conn, "t1", "Indie") || !hasLabel(t, conn, "t2", "Indie") {
 		t.Fatal("merge rewrote stored labels")
 	}
 
 	// Merging into the same name records no rule.
 	before := OperatorAliases()
-	if got := Merge(conn, []string{"Rock"}, "Rock"); got != 0 {
-		t.Fatalf("same-name merge covered %d", got)
+	same, err := MergeE(conn, []string{"Rock"}, "Rock")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if same != 0 {
+		t.Fatalf("same-name merge covered %d", same)
 	}
 	if !reflect.DeepEqual(before, OperatorAliases()) {
 		t.Fatal("same-name merge changed aliases")
 	}
 
-	// RemoveAlias folds the source typed by the operator.
-	if !RemoveAlias(" INDIE ") {
-		t.Fatal("RemoveAlias reported no rule")
+	// RemoveAliasE folds the source typed by the operator.
+	removed, err := RemoveAliasE(" INDIE ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !removed {
+		t.Fatal("RemoveAliasE reported no rule")
 	}
 	if _, err := os.Stat(path); err != nil {
 		t.Fatal(err)
 	}
-	if RemoveAlias("indie") {
-		t.Fatal("second RemoveAlias should find nothing")
+	removed, err = RemoveAliasE("indie")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed {
+		t.Fatal("second RemoveAliasE should find nothing")
 	}
 	if got := OperatorAliases(); len(got) != 0 {
 		t.Fatalf("aliases after delete = %v", got)
@@ -332,7 +350,10 @@ func TestUnifySpellings(t *testing.T) {
 	}, "tag"); err != nil {
 		t.Fatal(err)
 	}
-	merged := UnifySpellings(conn)
+	merged, err := UnifySpellings(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if merged != 2 {
 		t.Fatalf("merged = %d, want 2", merged)
 	}
@@ -349,8 +370,44 @@ func TestUnifySpellings(t *testing.T) {
 	if !reflect.DeepEqual(labels, want) {
 		t.Fatalf("labels = %v, want %v", labels, want)
 	}
-	if got := UnifySpellings(conn); got != 0 {
-		t.Fatalf("second unify = %d", got)
+	merged, err = UnifySpellings(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if merged != 0 {
+		t.Fatalf("second unify = %d", merged)
+	}
+}
+
+func TestAliasStampCacheRefreshesAfterInterval(t *testing.T) {
+	dir := withStateDir(t)
+	oldInterval := aliasCheckInterval
+	defer func() {
+		aliasCheckInterval = oldInterval
+		ResetCache()
+	}()
+	aliasCheckInterval = time.Hour
+	path := filepath.Join(dir, "genre-aliases.json")
+	if err := os.WriteFile(path, []byte(`{"aliases":[{"from":"Post Rock","to":"Art Rock"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Canonical("Post Rock", true); got != "Art Rock" {
+		t.Fatalf("initial alias = %q", got)
+	}
+	if err := os.WriteFile(path, []byte(`{"aliases":[{"from":"Post Rock","to":"Shoegaze"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stamp := time.Now().Add(2 * time.Second)
+	if err := os.Chtimes(path, stamp, stamp); err != nil {
+		t.Fatal(err)
+	}
+	// Within the check interval the cached alias is used without a stat.
+	if got := Canonical("Post Rock", true); got != "Art Rock" {
+		t.Fatalf("cached alias = %q, want Art Rock", got)
+	}
+	aliasCheckInterval = 0
+	if got := Canonical("Post Rock", true); got != "Shoegaze" {
+		t.Fatalf("refreshed alias = %q", got)
 	}
 }
 

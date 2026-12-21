@@ -107,6 +107,7 @@ var aliasCache = struct {
 	loaded   bool
 	exists   bool
 	mtime    time.Time
+	checked  time.Time
 	gen      uint64
 	aliases  map[string]string
 	resolved map[resolveKey]resolveResult
@@ -115,6 +116,11 @@ var aliasCache = struct {
 	aliases:  map[string]string{},
 	resolved: map[resolveKey]resolveResult{},
 }
+
+// aliasCheckInterval bounds how often resolution re-stats the alias file.
+// Operator edits through this package call ResetCache immediately; a direct
+// external edit becomes visible within this window.
+var aliasCheckInterval = time.Second
 
 // ResetCache forgets the cached aliases and resolutions. Tests move the file
 // between temporary states.
@@ -125,6 +131,7 @@ func ResetCache() {
 	aliasCache.loaded = false
 	aliasCache.exists = false
 	aliasCache.mtime = time.Time{}
+	aliasCache.checked = time.Time{}
 	aliasCache.gen++
 	aliasCache.aliases = map[string]string{}
 	aliasCache.resolved = map[resolveKey]resolveResult{}
@@ -133,7 +140,12 @@ func ResetCache() {
 // aliasesLocked refreshes the cached alias map when the file changed. The
 // caller holds aliasCache.Lock().
 func aliasesLocked(path string) (map[string]string, uint64) {
+	if aliasCache.loaded && aliasCache.path == path &&
+		time.Since(aliasCache.checked) < aliasCheckInterval {
+		return aliasCache.aliases, aliasCache.gen
+	}
 	info, err := os.Stat(path)
+	aliasCache.checked = time.Now()
 	if err != nil {
 		if !aliasCache.loaded || aliasCache.path != path || aliasCache.exists {
 			aliasCache.path = path
@@ -553,16 +565,16 @@ func isWordSeparator(r rune) bool {
 // ---------------------------------------------------------------- spellings
 
 // UnifySpellings collapses case and spacing variants to the spelling the
-// library uses most. It runs without a transaction of its own because Python
-// calls it inside the rebuild's transaction; store.Relabel manages each move.
-func UnifySpellings(db *sql.DB) int {
+// library uses most. It runs in a transaction of its own; callers already
+// inside a transaction should use UnifySpellingsTx.
+func UnifySpellings(db *sql.DB) (int, error) {
 	var merged int
-	_ = store.WithTx(db, func(tx *sql.Tx) error {
+	err := store.WithTx(db, func(tx *sql.Tx) error {
 		var err error
 		merged, err = UnifySpellingsTx(tx)
 		return err
 	})
-	return merged
+	return merged, err
 }
 
 // UnifySpellingsTx collapses spelling variants inside the caller's transaction.
@@ -663,14 +675,6 @@ func AddAlias(source, target string) error {
 	return nil
 }
 
-// RemoveAlias forgets the operator rule for source, matching the folded key it
-// was stored under. It reports only whether a rule was removed; callers that
-// need to distinguish a missing rule from a write failure should use RemoveAliasE.
-func RemoveAlias(source string) bool {
-	removed, _ := RemoveAliasE(source)
-	return removed
-}
-
 // RemoveAliasE forgets the operator rule for source. It returns changed=false
 // with a nil error when no matching rule exists, and a non-nil error when the
 // alias file could not be written.
@@ -702,18 +706,12 @@ func RemoveAliasE(source string) (bool, error) {
 	return true, nil
 }
 
-// Merge folds any number of labels (raw tags or canonical names) into one
+// MergeE folds any number of labels (raw tags or canonical names) into one
 // canonical name by recording operator alias rules. Stored labels are not
 // rewritten: station selection, rule matching, the genre penalty and display
 // all follow the canonical rollup, and a rebuild reuses the same rule.
 //
 // Returns how many stored labels the rule now covers.
-func Merge(db *sql.DB, labels []string, into string) int {
-	n, _ := MergeE(db, labels, into)
-	return n
-}
-
-// MergeE is Merge with an error result for caller transactions/handlers.
 func MergeE(db *sql.DB, labels []string, into string) (int, error) {
 	target := Pretty(strings.TrimSpace(into))
 	if target == "" {

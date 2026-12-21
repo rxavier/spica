@@ -11,7 +11,6 @@ import (
 	"os"
 	"sort"
 	"strings"
-	"sync"
 
 	"golang.org/x/crypto/blake2b"
 
@@ -59,15 +58,6 @@ func (h *minHeapByKey) Pop() any {
 	item := old[n-1]
 	*h = old[:n-1]
 	return item
-}
-
-var poolLocks sync.Map // map[string]*sync.Mutex keyed by pool file path
-
-func lockPool(st *config.Station) func() {
-	value, _ := poolLocks.LoadOrStore(st.PoolFile(), &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
 }
 
 func randomSalt() uint64 {
@@ -254,7 +244,10 @@ func rewrite(st *config.Station, lines []string) error {
 }
 
 func rotateAfter(st *config.Station, trackID string) (bool, error) {
-	unlock := lockPool(st)
+	unlock, err := lockPool(st)
+	if err != nil {
+		return false, err
+	}
 	defer unlock()
 	lines, err := readPool(st)
 	if err != nil {
@@ -278,7 +271,10 @@ func rotateAfter(st *config.Station, trackID string) (bool, error) {
 }
 
 func rotateTo(st *config.Station, trackID string) (bool, error) {
-	unlock := lockPool(st)
+	unlock, err := lockPool(st)
+	if err != nil {
+		return false, err
+	}
 	defer unlock()
 	lines, err := readPool(st)
 	if err != nil {
@@ -394,7 +390,10 @@ func ApplyCues(stations []*config.Station, log func(string)) error {
 	var errs []error
 	for _, st := range stations {
 		if err := func() error {
-			unlock := lockPool(st)
+			unlock, err := lockPool(st)
+			if err != nil {
+				return fmt.Errorf("pool %s: %w", st.ID, err)
+			}
 			defer unlock()
 			lines, err := readPool(st)
 			if err != nil {
@@ -442,7 +441,11 @@ func ApplyCues(stations []*config.Station, log func(string)) error {
 func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(string)) error {
 	var errs []error
 	for _, st := range stations {
-		rows := rules.RowsForStation(conn, st)
+		rows, _, err := rules.StationMatchWith(conn, st)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pool %s: load rows: %w", st.ID, err))
+			continue
+		}
 		current := onAirID(st, rows)
 		if current != "" {
 			rotated, err := rotateAfter(st, current)
@@ -542,9 +545,15 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 	loudness := loadLoudnessRows()
 	for _, st := range stations {
 		count, err := func() (int, error) {
-			unlock := lockPool(st)
+			unlock, err := lockPool(st)
+			if err != nil {
+				return 0, fmt.Errorf("pool %s: %w", st.ID, err)
+			}
 			defer unlock()
-			rows := rules.RowsForStation(conn, st)
+			rows, _, err := rules.StationMatchWith(conn, st)
+			if err != nil {
+				return 0, fmt.Errorf("pool %s: load rows: %w", st.ID, err)
+			}
 			known := rows
 			stShape := picker.ShapeOf(known)
 			avoid, recentArtists, lastAlbum := recentContext(conn, st, stShape)

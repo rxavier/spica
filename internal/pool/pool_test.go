@@ -5,11 +5,13 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
+	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/store"
@@ -131,22 +133,31 @@ func TestApplyCuesRebuildsStalePoolAnnotations(t *testing.T) {
 }
 
 func TestPoolWriteErrorsAreReturned(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("running as root: read-only directory does not block writes")
+	}
 	oldState := config.StateDir
 	config.StateDir = t.TempDir()
 	defer func() { config.StateDir = oldState }()
 
 	st := &config.Station{ID: "s", Name: "S"}
-	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+	dir := filepath.Dir(st.PoolFile())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(st.PoolFile(), []byte(
 		"http://n/rest/stream?id=one\nhttp://n/rest/stream?id=two\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	// A non-empty directory at the atomic temp path makes the write fail.
-	if err := os.MkdirAll(filepath.Join(st.PoolFile()+".tmp", "block"), 0o755); err != nil {
+	// Pre-create the lock file, then make the directory read-only so the pool
+	// can still be read and locked but the atomic rewrite cannot create a temp.
+	if err := os.WriteFile(lockPath(st), nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o755) })
 	if rotated, err := rotateAfter(st, "one"); err == nil || rotated {
 		t.Fatalf("rotateAfter = %v, %v; want false, error", rotated, err)
 	}
@@ -168,6 +179,140 @@ func TestPoolWriteErrorsAreReturned(t *testing.T) {
 		if strings.Contains(line, "skipped past") || strings.Contains(line, "back at the head") {
 			t.Fatalf("logged success after failed write: %q", line)
 		}
+	}
+}
+
+func TestPoolQueryErrorsPreserveExistingPool(t *testing.T) {
+	oldState, oldAnalysis := config.StateDir, config.Analysis
+	config.StateDir = t.TempDir()
+	config.Analysis = false
+	defer func() { config.StateDir, config.Analysis = oldState, oldAnalysis }()
+
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "http://n/rest/stream?id=one\nhttp://n/rest/stream?id=two\n"
+	if err := os.WriteFile(st.PoolFile(), []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.OpenDB(filepath.Join(t.TempDir(), "index.db"), false, 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var logs []string
+	logf := func(s string) { logs = append(logs, s) }
+	counts, err := WritePools(conn, []*config.Station{st}, logf)
+	if err == nil {
+		t.Fatal("WritePools reported success on a query failure")
+	}
+	if len(counts) != 0 {
+		t.Fatalf("WritePools counts = %v on query failure", counts)
+	}
+	data, readErr := os.ReadFile(st.PoolFile())
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(data) != initial {
+		t.Fatalf("failed query rewrote pool: %q", data)
+	}
+	if err := ResumeAfterNowPlaying(conn, []*config.Station{st}, logf); err == nil {
+		t.Fatal("ResumeAfterNowPlaying reported success on a query failure")
+	}
+	data, readErr = os.ReadFile(st.PoolFile())
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(data) != initial {
+		t.Fatalf("failed resume rewrote pool: %q", data)
+	}
+	for _, line := range logs {
+		if strings.Contains(line, "tracks") || strings.Contains(line, "resumed") {
+			t.Fatalf("logged pool success after query failure: %q", line)
+		}
+	}
+}
+
+func TestPoolLockFailurePreservesPool(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	defer func() { config.StateDir = oldState }()
+
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "http://n/rest/stream?id=one\nhttp://n/rest/stream?id=two\n"
+	if err := os.WriteFile(st.PoolFile(), []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(lockPath(st), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rotated, err := rotateAfter(st, "one"); err == nil || rotated {
+		t.Fatalf("rotateAfter = %v, %v; want lock error", rotated, err)
+	}
+	data, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != initial {
+		t.Fatalf("lock failure rewrote pool: %q", data)
+	}
+}
+
+func TestPoolFlockSerializesAcrossFileDescriptions(t *testing.T) {
+	oldState, oldAnalysis := config.StateDir, config.Analysis
+	config.StateDir = t.TempDir()
+	config.Analysis = false
+	defer func() { config.StateDir, config.Analysis = oldState, oldAnalysis }()
+
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := "http://n/rest/stream?id=one\nhttp://n/rest/stream?id=two\n"
+	if err := os.WriteFile(st.PoolFile(), []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.OpenFile(lockPath(st), os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := rotateAfter(st, "one")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("rotateAfter did not wait for the file lock: %v", err)
+	case <-time.After(250 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("rotateAfter did not proceed after the file lock was released")
+	}
+	lines, err := readPool(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 2 || subsonic.SongID(lines[0]) != "two" || subsonic.SongID(lines[1]) != "one" {
+		t.Fatalf("rotated pool = %v", lines)
 	}
 }
 
@@ -243,5 +388,13 @@ func TestConcurrentPoolMutationsSerialize(t *testing.T) {
 	}
 	if _, err := os.Stat(st.PoolFile() + ".tmp"); !os.IsNotExist(err) {
 		t.Fatalf("temporary pool file left behind: %v", err)
+	}
+	temps, err := filepath.Glob(filepath.Join(filepath.Dir(st.PoolFile()),
+		"."+filepath.Base(st.PoolFile())+".tmp-*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(temps) != 0 {
+		t.Fatalf("temporary pool files left behind: %v", temps)
 	}
 }

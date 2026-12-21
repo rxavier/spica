@@ -287,8 +287,8 @@ func ClearWaiting(station *config.Station) bool {
 }
 
 // Skip skips the station's current (possibly paused) track using the staging
-// clock. The codec argument is accepted for parity with callers and unused.
-func Skip(station *config.Station, codec ...string) bool {
+// clock.
+func Skip(station *config.Station) bool {
 	reply, err := Command(fmt.Sprintf("stage_%s.skip", station.ID))
 	if err != nil {
 		return false

@@ -33,6 +33,21 @@ func UTCStamp(when ...float64) string {
 	return t.Format(StampFormat)
 }
 
+var (
+	parseZoneLayouts = [...]string{
+		"2006-01-02T15:04:05.999999999Z07:00",
+		"2006-01-02T15:04:05.999999999Z0700",
+		"2006-01-02T15:04:05Z07:00",
+		"2006-01-02T15:04:05Z0700",
+	}
+	parseNaiveLayouts = [...]string{
+		"2006-01-02T15:04:05.999999999",
+		"2006-01-02T15:04:05",
+		"2006-01-02T15:04",
+		"2006-01-02",
+	}
+)
+
 // ParseStamp turns a ledger timestamp into epoch seconds, or nil when it is
 // unusable. It accepts the ISO-8601 forms datetime.fromisoformat accepts.
 func ParseStamp(raw string) *float64 {
@@ -44,24 +59,12 @@ func ParseStamp(raw string) *float64 {
 	if len(text) > 10 && (text[10] == ' ' || text[10] == 't') {
 		text = text[:10] + "T" + text[11:]
 	}
-	zoneLayouts := []string{
-		"2006-01-02T15:04:05.999999999Z07:00",
-		"2006-01-02T15:04:05.999999999Z0700",
-		"2006-01-02T15:04:05Z07:00",
-		"2006-01-02T15:04:05Z0700",
-	}
-	for _, layout := range zoneLayouts {
+	for _, layout := range parseZoneLayouts {
 		if t, err := time.Parse(layout, text); err == nil {
 			return epochPointer(t)
 		}
 	}
-	naiveLayouts := []string{
-		"2006-01-02T15:04:05.999999999",
-		"2006-01-02T15:04:05",
-		"2006-01-02T15:04",
-		"2006-01-02",
-	}
-	for _, layout := range naiveLayouts {
+	for _, layout := range parseNaiveLayouts {
 		if t, err := time.ParseInLocation(layout, text, time.Local); err == nil {
 			return epochPointer(t)
 		}
