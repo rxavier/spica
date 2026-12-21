@@ -27,19 +27,7 @@ func asFloat(v any) (float64, bool) {
 		return float64(x), true
 	case int:
 		return float64(x), true
-	case int8:
-		return float64(x), true
-	case int16:
-		return float64(x), true
-	case int32:
-		return float64(x), true
 	case int64:
-		return float64(x), true
-	case uint:
-		return float64(x), true
-	case uint32:
-		return float64(x), true
-	case uint64:
 		return float64(x), true
 	case json.Number:
 		f, err := x.Float64()
@@ -152,8 +140,12 @@ func queryInt(r *http.Request, key string, def int) int {
 	return n
 }
 
-func parseURLForm(r *http.Request) error {
-	return r.ParseForm()
+func parseURLFormOK(w http.ResponseWriter, r *http.Request) bool {
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 // postValues returns body form values (never query parameters), matching
