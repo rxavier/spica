@@ -2,14 +2,9 @@
 package names
 
 import (
-	"crypto/md5"
-	"crypto/sha256"
-	"encoding/hex"
-	"fmt"
 	"strings"
 	"unicode"
 
-	"golang.org/x/crypto/blake2b"
 	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
@@ -85,21 +80,4 @@ func WildcardMatch(mangled, candidate string) bool {
 		}
 	}
 	return true
-}
-
-// SeedKey is a stable sort key for key inside one pick's seed.
-func SeedKey(seed int64, key string) []byte {
-	h, _ := blake2b.New(8, nil)
-	fmt.Fprintf(h, "%d|%s", seed, key)
-	return h.Sum(nil)
-}
-
-func MD5Hex(s string) string {
-	sum := md5.Sum([]byte(s))
-	return hex.EncodeToString(sum[:])
-}
-
-func SHA256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }

@@ -73,7 +73,7 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		return map[string]any{"updated": 0, "embedded": 0, "note": "could not open the feature store"}, nil
 	}
 	defer featureStore.Close()
-	_ = jobs.Progress(conn, jobID, 0, 2)
+	reportProgress(conn, jobID, 0, 2, log)
 	updated, err := features.SyncYears(conn, featureStore, "")
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_ = jobs.Progress(conn, jobID, 2, 2)
+	reportProgress(conn, jobID, 2, 2, log)
 	remaining, err := features.CountEmbeddingTodo(featureStore, model, "")
 	if err != nil {
 		return nil, err
@@ -148,7 +148,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 		return nil, err
 	}
 	version := features.TagVersion(modelID)
-	_ = jobs.Progress(conn, jobID, 0, 2)
+	reportProgress(conn, jobID, 0, 2, log)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -159,7 +159,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	_ = jobs.Progress(conn, jobID, 1, 2)
+	reportProgress(conn, jobID, 1, 2, log)
 	remaining, err := features.PendingTags(featureStore, version)
 	if err != nil {
 		return nil, err
@@ -167,7 +167,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if remaining > 0 {
 		log("retag: " + strconv.Itoa(remaining) + " track(s) left")
 	}
-	_ = jobs.Progress(conn, jobID, 2, 2)
+	reportProgress(conn, jobID, 2, 2, log)
 	return map[string]any{"tagged": tagged, "version": version, "remaining": remaining}, nil
 }
 
@@ -233,6 +233,7 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return map[string]any{"tracks": 0, "note": "could not open the feature store"}, nil
 	}
 	defer featureStore.Close()
+	cuesReady := cues.Available()
 	tagged, err := tagPending(featureStore, tagger, taggerVersion, config.AnalysisSlice, log)
 	if err != nil {
 		return nil, err
@@ -282,7 +283,7 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 				defer wg.Done()
 				for idx := range taskCh {
 					task := tasks[idx]
-					err := safeAnalyzeOne(ctx, featureStore, analysis, task, log)
+					err := safeAnalyzeOne(ctx, featureStore, analysis, task, cuesReady, log)
 					var silent *analyzer.SilentAudioError
 					isSilent := err != nil && errors.As(err, &silent)
 					progressMu.Lock()
@@ -355,8 +356,8 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 	}, nil
 }
 
-func safeAnalyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, log func(string)) error {
-	return runTask(func() error { return analyzeOne(ctx, featureStore, analysis, task, log) })
+func safeAnalyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, cuesReady bool, log func(string)) error {
+	return runTask(func() error { return analyzeOne(ctx, featureStore, analysis, task, cuesReady, log) })
 }
 
 // runTask turns a panic in a per-track analysis goroutine into a normal error
@@ -370,7 +371,7 @@ func runTask(fn func() error) (err error) {
 	return fn()
 }
 
-func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, log func(string)) error {
+func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, cuesReady bool, log func(string)) error {
 	tmp, err := os.MkdirTemp("", "spica-analysis-*")
 	if err != nil {
 		return err
@@ -395,7 +396,7 @@ func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.An
 	}
 	// The loudness scan is cheap to take from the same downloaded file; a
 	// failure here must never fail the analysis itself.
-	if feature != nil && cues.Available() {
+	if feature != nil && cuesReady {
 		row, rerr := store.LoudnessRowByTrack(featureStore, task.TrackID)
 		if rerr != nil {
 			if log != nil {

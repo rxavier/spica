@@ -132,7 +132,7 @@ func loop(ctx context.Context) {
 
 func runLoopIteration() {
 	info, statErr := os.Stat(state.DBPath())
-	if statErr == nil && info.Size() >= 0 {
+	if statErr == nil {
 		stamp := info.ModTime().UnixNano()
 		indexMu.Lock()
 		if stamp != 0 && stamp != indexStamp {
@@ -289,13 +289,8 @@ func syntheticLoop(ctx context.Context) {
 }
 
 func syncModels() {
-	if path, err := models.FetchRanker(config.RankerDir, func(s string) { log.Print(s) }); err != nil {
-		log.Printf("model sync failed for ranker: %v", err)
-		_ = path
-	}
-	if path, err := models.FetchTagger(config.TaggerDir, func(s string) { log.Print(s) }); err != nil {
-		log.Printf("model sync failed for tagger: %v", err)
-		_ = path
+	if err := models.SyncPinned(func(s string) { log.Print(s) }); err != nil {
+		log.Printf("model sync failed: %v", err)
 	}
 }
 

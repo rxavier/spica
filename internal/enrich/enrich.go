@@ -18,6 +18,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -37,8 +38,6 @@ const (
 	MB = "https://musicbrainz.org/ws/2"
 	// LB is the ListenBrainz labs base.
 	LB = "https://labs.api.listenbrainz.org"
-	// LF is the Last.fm API base (kept for parity; not called here).
-	LF = "https://ws.audioscrobbler.com/2.0"
 
 	// NameMatchScore is the minimum MusicBrainz search score accepted as a
 	// match. A name search is a guess; below this it is probably somebody
@@ -62,10 +61,9 @@ var (
 	Now        = time.Now
 
 	// MBGet fetches one MusicBrainz JSON document with the standard three
-	// attempts. Tests may replace it.
-	MBGet = func(rawURL string) (any, error) {
-		return mbGet(rawURL, 3)
-	}
+	// attempts. Tests may replace it; context-aware callers still use the
+	// replacement when it differs from the default.
+	MBGet = defaultMBGet
 
 	// SubsonicGetArtist is the Navidrome lookup used for artist MBIDs.
 	SubsonicGetArtist = subsonic.GetArtist
@@ -80,18 +78,52 @@ var (
 	retryableSet = map[int]bool{429: true, 500: true, 502: true, 503: true, 504: true}
 )
 
-func throttle(bucket string, minInterval time.Duration) {
+// sleepCtx waits for d, returning early with the context error if it is
+// cancelled. Background contexts keep using the Sleep seam tests control.
+func sleepCtx(ctx context.Context, d time.Duration) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if d <= 0 {
+		return nil
+	}
+	if ctx.Done() == nil {
+		Sleep(d)
+		return nil
+	}
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+func throttleContext(ctx context.Context, bucket string, minInterval time.Duration) error {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
 	throttleMu.Lock()
 	now := Now()
 	if last, ok := lastCall[bucket]; ok {
 		if wait := minInterval - now.Sub(last); wait > 0 {
 			throttleMu.Unlock()
-			Sleep(wait)
+			if err := sleepCtx(ctx, wait); err != nil {
+				return err
+			}
 			throttleMu.Lock()
 		}
 	}
 	lastCall[bucket] = Now()
 	throttleMu.Unlock()
+	return nil
 }
 
 // ResetThrottle forgets the rate-limiter's last-call stamps. Tests move between
@@ -125,6 +157,15 @@ type RequestOptions struct {
 // give up with the last error. Throttling stays with the caller because each
 // provider has its own rate.
 func HTTPJSON(rawURL string, opts RequestOptions) (any, error) {
+	return HTTPJSONContext(context.Background(), rawURL, opts)
+}
+
+// HTTPJSONContext is HTTPJSON with the caller's context: cancellation stops an
+// in-flight request or retry wait promptly.
+func HTTPJSONContext(ctx context.Context, rawURL string, opts RequestOptions) (any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	timeout := opts.Timeout
 	if timeout <= 0 {
 		timeout = 20 * time.Second
@@ -141,7 +182,10 @@ func HTTPJSON(rawURL string, opts RequestOptions) (any, error) {
 	}
 	var last error
 	for attempt := 0; attempt < attempts; attempt++ {
-		reqCtx, cancel := context.WithTimeout(context.Background(), timeout)
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, timeout)
 		var reader io.Reader
 		if body != nil {
 			reader = bytes.NewReader(body)
@@ -157,12 +201,18 @@ func HTTPJSON(rawURL string, opts RequestOptions) (any, error) {
 		resp, err := HTTPClient.Do(req)
 		if err != nil {
 			cancel()
+			if ctxErr := ctx.Err(); ctxErr != nil {
+				return nil, ctxErr
+			}
 			last = err
 		} else {
 			data, readErr := io.ReadAll(resp.Body)
 			_ = resp.Body.Close()
 			cancel()
 			if readErr != nil {
+				if ctxErr := ctx.Err(); ctxErr != nil {
+					return nil, ctxErr
+				}
 				last = readErr
 			} else if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 				last = &HTTPError{StatusCode: resp.StatusCode, URL: rawURL}
@@ -181,7 +231,9 @@ func HTTPJSON(rawURL string, opts RequestOptions) (any, error) {
 			}
 		}
 		if attempt+1 < attempts {
-			Sleep(time.Duration(2+attempt*4) * time.Second)
+			if err := sleepCtx(ctx, time.Duration(2+attempt*4)*time.Second); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if last == nil {
@@ -190,15 +242,19 @@ func HTTPJSON(rawURL string, opts RequestOptions) (any, error) {
 	return nil, last
 }
 
-func httpJSONDefault(rawURL string, headers map[string]string, data []byte, timeout time.Duration) (any, error) {
-	return HTTPJSON(rawURL, RequestOptions{Headers: headers, Data: data, Timeout: timeout, Attempts: 1})
+func httpJSONDefaultContext(ctx context.Context, rawURL string, headers map[string]string, data []byte, timeout time.Duration) (any, error) {
+	return HTTPJSONContext(ctx, rawURL, RequestOptions{Headers: headers, Data: data, Timeout: timeout, Attempts: 1})
 }
 
 func getJSON(rawURL string, headers map[string]string, timeout time.Duration) (any, error) {
-	return httpJSONDefault(rawURL, headers, nil, timeout)
+	return httpJSONDefaultContext(context.Background(), rawURL, headers, nil, timeout)
 }
 
 func postJSON(rawURL string, payload any, headers map[string]string, timeout time.Duration) (any, error) {
+	return postJSONContext(context.Background(), rawURL, payload, headers, timeout)
+}
+
+func postJSONContext(ctx context.Context, rawURL string, payload any, headers map[string]string, timeout time.Duration) (any, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -207,15 +263,35 @@ func postJSON(rawURL string, payload any, headers map[string]string, timeout tim
 	for k, v := range headers {
 		merged[k] = v
 	}
-	return httpJSONDefault(rawURL, merged, data, timeout)
+	return httpJSONDefaultContext(ctx, rawURL, merged, data, timeout)
 }
 
-func mbGet(rawURL string, attempts int) (any, error) {
-	return HTTPJSON(rawURL, RequestOptions{
+func defaultMBGet(rawURL string) (any, error) {
+	return mbGetContext(context.Background(), rawURL, 3)
+}
+
+func isDefaultMBGet() bool {
+	return MBGet == nil || reflect.ValueOf(MBGet).Pointer() == reflect.ValueOf(defaultMBGet).Pointer()
+}
+
+func mbGetContext(ctx context.Context, rawURL string, attempts int) (any, error) {
+	return HTTPJSONContext(ctx, rawURL, RequestOptions{
 		Headers:  map[string]string{"User-Agent": config.MBUserAgent},
 		Timeout:  25 * time.Second,
 		Attempts: attempts,
 	})
+}
+
+func fetchMB(ctx context.Context, rawURL string) (any, error) {
+	if ctx != nil {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+	}
+	if !isDefaultMBGet() {
+		return MBGet(rawURL)
+	}
+	return mbGetContext(ctx, rawURL, 3)
 }
 
 // ---------------------------------------------------------------- JSON helpers
@@ -339,24 +415,39 @@ func encodeOrdered(pairs ...string) string {
 // MBReleaseArtist maps an album MBID to its (artist MBID, artist name). One
 // call per album, not per track. Returns empty strings on any failure.
 func MBReleaseArtist(mbzAlbumID string) (string, string) {
-	if mbzAlbumID == "" {
-		return "", ""
-	}
-	throttle("mb", 1100*time.Millisecond)
-	rawURL := fmt.Sprintf("%s/release/%s?inc=artist-credits&fmt=json", MBBaseURL, mbzAlbumID)
-	data, err := MBGet(rawURL)
+	id, name, err := MBReleaseArtistE(mbzAlbumID)
 	if err != nil {
 		return "", ""
+	}
+	return id, name
+}
+
+// MBReleaseArtistE is MBReleaseArtist with the provider error intact.
+func MBReleaseArtistE(mbzAlbumID string) (string, string, error) {
+	return mbReleaseArtistContext(context.Background(), mbzAlbumID)
+}
+
+func mbReleaseArtistContext(ctx context.Context, mbzAlbumID string) (string, string, error) {
+	if mbzAlbumID == "" {
+		return "", "", nil
+	}
+	if err := throttleContext(ctx, "mb", 1100*time.Millisecond); err != nil {
+		return "", "", err
+	}
+	rawURL := fmt.Sprintf("%s/release/%s?inc=artist-credits&fmt=json", MBBaseURL, mbzAlbumID)
+	data, err := fetchMB(ctx, rawURL)
+	if err != nil {
+		return "", "", err
 	}
 	credits := asSlice(asMap(data)["artist-credit"])
 	for _, item := range credits {
 		credit := asMap(item)
 		artist := asMap(credit["artist"])
 		if id := strOrEmpty(artist["id"]); id != "" {
-			return id, strOrEmpty(artist["name"])
+			return id, strOrEmpty(artist["name"]), nil
 		}
 	}
-	return "", ""
+	return "", "", nil
 }
 
 // MBRecordingYear returns the earliest official release year for a recording.
@@ -364,12 +455,18 @@ func MBReleaseArtist(mbzAlbumID string) (string, string) {
 // 0 means MusicBrainz has no release date for it; a non-nil error means the
 // request failed, which must not be cached as a miss.
 func MBRecordingYear(mbzRecordingID string) (int, error) {
+	return mbRecordingYearContext(context.Background(), mbzRecordingID)
+}
+
+func mbRecordingYearContext(ctx context.Context, mbzRecordingID string) (int, error) {
 	if mbzRecordingID == "" {
 		return 0, nil
 	}
-	throttle("mb", 1100*time.Millisecond)
+	if err := throttleContext(ctx, "mb", 1100*time.Millisecond); err != nil {
+		return 0, err
+	}
 	rawURL := fmt.Sprintf("%s/recording/%s?inc=releases&fmt=json", MBBaseURL, mbzRecordingID)
-	data, err := MBGet(rawURL)
+	data, err := fetchMB(ctx, rawURL)
 	if err != nil {
 		return 0, err
 	}
@@ -439,12 +536,18 @@ func phrase(text string) string {
 // first-release-date is the album's original year. ("", 0, nil) is a working
 // request with no date; a non-nil error is a failed request.
 func MBReleaseYear(releaseMBID string) (string, int, error) {
+	return mbReleaseYearContext(context.Background(), releaseMBID)
+}
+
+func mbReleaseYearContext(ctx context.Context, releaseMBID string) (string, int, error) {
 	if releaseMBID == "" {
 		return "", 0, nil
 	}
-	throttle("mb", 1100*time.Millisecond)
+	if err := throttleContext(ctx, "mb", 1100*time.Millisecond); err != nil {
+		return "", 0, err
+	}
 	rawURL := fmt.Sprintf("%s/release/%s?inc=release-groups&fmt=json", MBBaseURL, releaseMBID)
-	data, err := MBGet(rawURL)
+	data, err := fetchMB(ctx, rawURL)
 	if err != nil {
 		return "", 0, err
 	}
@@ -471,12 +574,19 @@ type GenreVote struct {
 // a non-nil error when unreachable. The group's own genres are preferred; tags
 // are used when nobody filed genres.
 func MBReleaseGenres(releaseMBID string) ([]GenreVote, error) {
+	return MBReleaseGenresContext(context.Background(), releaseMBID)
+}
+
+// MBReleaseGenresContext is MBReleaseGenres with caller cancellation.
+func MBReleaseGenresContext(ctx context.Context, releaseMBID string) ([]GenreVote, error) {
 	if releaseMBID == "" {
 		return []GenreVote{}, nil
 	}
-	throttle("mb", 1100*time.Millisecond)
+	if err := throttleContext(ctx, "mb", 1100*time.Millisecond); err != nil {
+		return nil, err
+	}
 	rawURL := fmt.Sprintf("%s/release/%s?inc=release-groups+genres+tags&fmt=json", MBBaseURL, releaseMBID)
-	data, err := MBGet(rawURL)
+	data, err := fetchMB(ctx, rawURL)
 	if err != nil {
 		return nil, err
 	}
@@ -505,22 +615,28 @@ func MBReleaseGenres(releaseMBID string) ([]GenreVote, error) {
 // year. (\"\", 0, nil) means a working search with no confident hit; an error
 // means a failed request.
 func MBSearchReleaseYear(artist, album string) (string, int, error) {
+	return mbSearchReleaseYearContext(context.Background(), artist, album)
+}
+
+func mbSearchReleaseYearContext(ctx context.Context, artist, album string) (string, int, error) {
 	if artist == "" || album == "" {
 		return "", 0, nil
 	}
-	throttle("mb", 1100*time.Millisecond)
+	if err := throttleContext(ctx, "mb", 1100*time.Millisecond); err != nil {
+		return "", 0, err
+	}
 	query := encodeOrdered(
 		"query", fmt.Sprintf(`release:"%s" AND artist:"%s"`, phrase(album), phrase(artist)),
 		"fmt", "json", "limit", "5",
 	)
-	data, err := MBGet(fmt.Sprintf("%s/release?%s", MBBaseURL, query))
+	data, err := fetchMB(ctx, fmt.Sprintf("%s/release?%s", MBBaseURL, query))
 	if err != nil {
 		return "", 0, err
 	}
 	for _, item := range asSlice(asMap(data)["releases"]) {
 		hit := asMap(item)
 		if intVal(hit["score"]) >= NameMatchScore {
-			return MBReleaseYear(strOrEmpty(hit["id"]))
+			return mbReleaseYearContext(ctx, strOrEmpty(hit["id"]))
 		}
 	}
 	return "", 0, nil
@@ -529,15 +645,21 @@ func MBSearchReleaseYear(artist, album string) (string, int, error) {
 // MBSearchRecordingYear finds a recording by artist and title, then takes its
 // earliest release year.
 func MBSearchRecordingYear(artist, title string) (string, int, error) {
+	return mbSearchRecordingYearContext(context.Background(), artist, title)
+}
+
+func mbSearchRecordingYearContext(ctx context.Context, artist, title string) (string, int, error) {
 	if artist == "" || title == "" {
 		return "", 0, nil
 	}
-	throttle("mb", 1100*time.Millisecond)
+	if err := throttleContext(ctx, "mb", 1100*time.Millisecond); err != nil {
+		return "", 0, err
+	}
 	query := encodeOrdered(
 		"query", fmt.Sprintf(`recording:"%s" AND artist:"%s"`, phrase(title), phrase(artist)),
 		"fmt", "json", "limit", "5",
 	)
-	data, err := MBGet(fmt.Sprintf("%s/recording?%s", MBBaseURL, query))
+	data, err := fetchMB(ctx, fmt.Sprintf("%s/recording?%s", MBBaseURL, query))
 	if err != nil {
 		return "", 0, err
 	}
@@ -545,7 +667,7 @@ func MBSearchRecordingYear(artist, title string) (string, int, error) {
 		hit := asMap(item)
 		if intVal(hit["score"]) >= NameMatchScore {
 			mbid := strOrEmpty(hit["id"])
-			year, err := MBRecordingYear(mbid)
+			year, err := mbRecordingYearContext(ctx, mbid)
 			if err != nil {
 				return "", 0, err
 			}
@@ -584,14 +706,23 @@ func RememberMBIDAt(conn *sql.DB, name, mbid, source string, fetchedAt int64) er
 // NavidromeArtistMBID returns the artist's MusicBrainz id straight out of
 // Navidrome, or "". Most libraries already carry this on getArtist.
 func NavidromeArtistMBID(artistID string) string {
-	if artistID == "" {
-		return ""
-	}
-	artist, err := SubsonicGetArtist(context.Background(), artistID)
+	mbid, err := NavidromeArtistMBIDContext(context.Background(), artistID)
 	if err != nil {
 		return ""
 	}
-	return strOrEmpty(artist["musicBrainzId"])
+	return mbid
+}
+
+// NavidromeArtistMBIDContext is NavidromeArtistMBID with caller cancellation.
+func NavidromeArtistMBIDContext(ctx context.Context, artistID string) (string, error) {
+	if artistID == "" {
+		return "", nil
+	}
+	artist, err := SubsonicGetArtist(ctx, artistID)
+	if err != nil {
+		return "", err
+	}
+	return strOrEmpty(artist["musicBrainzId"]), nil
 }
 
 // ListenCount is one recording's ListenBrainz popularity figures.
@@ -602,16 +733,22 @@ type ListenCount struct {
 }
 
 // LBPopularity returns ListenBrainz listen counts for a batch of recordings,
-// keyed by recording MBID. A failed request yields an empty map.
-func LBPopularity(mbids []string) map[string]ListenCount {
+// keyed by recording MBID. A failed request returns the provider error so the
+// caller retries the job instead of caching a batch with zero rows.
+func LBPopularity(mbids []string) (map[string]ListenCount, error) {
+	return LBPopularityContext(context.Background(), mbids)
+}
+
+// LBPopularityContext is LBPopularity with caller cancellation.
+func LBPopularityContext(ctx context.Context, mbids []string) (map[string]ListenCount, error) {
 	out := map[string]ListenCount{}
 	if len(mbids) == 0 {
-		return out
+		return out, nil
 	}
-	raw, err := postJSON(ListenBrainzPopularityURL,
+	raw, err := postJSONContext(ctx, ListenBrainzPopularityURL,
 		map[string]any{"recording_mbids": mbids}, nil, 40*time.Second)
 	if err != nil {
-		return out
+		return out, err
 	}
 	for _, item := range asSlice(raw) {
 		row := asMap(item)
@@ -625,7 +762,7 @@ func LBPopularity(mbids []string) map[string]ListenCount {
 			Source:    "listenbrainz",
 		}
 	}
-	return out
+	return out, nil
 }
 
 // ArtistGenres is one MusicBrainz artist answer. Genres is sorted most-voted
@@ -697,9 +834,9 @@ func ArtistOverrides() map[string]string {
 	return out
 }
 
-func releaseTitles(mbid string) map[string]bool {
+func releaseTitles(ctx context.Context, mbid string) map[string]bool {
 	rawURL := fmt.Sprintf("%s/artist/%s?inc=release-groups&limit=100&fmt=json", MBBaseURL, mbid)
-	data, err := MBGet(rawURL)
+	data, err := fetchMB(ctx, rawURL)
 	if err != nil {
 		return map[string]bool{}
 	}
@@ -720,6 +857,11 @@ func releaseTitles(mbid string) map[string]bool {
 // lookup instead of a search. nil result means the question could not be asked
 // (timeout, limiter outage); an empty Genres slice is a definitive answer.
 func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres, error) {
+	return MBArtistGenresContext(context.Background(), artist, albums, mbid)
+}
+
+// MBArtistGenresContext is MBArtistGenres with caller cancellation.
+func MBArtistGenresContext(ctx context.Context, artist string, albums []string, mbid string) (*ArtistGenres, error) {
 	if artist == "" {
 		return nil, nil
 	}
@@ -729,13 +871,15 @@ func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres,
 		mbid = override
 	}
 	if mbid != "" {
-		Sleep(ArtistPause)
+		if err := sleepCtx(ctx, ArtistPause); err != nil {
+			return nil, err
+		}
 	} else {
 		query := encodeOrdered(
 			"query", fmt.Sprintf(`artist:"%s"`, phrase(artist)),
 			"fmt", "json", "limit", "5",
 		)
-		data, err := MBGet(fmt.Sprintf("%s/artist?%s", MBBaseURL, query))
+		data, err := fetchMB(ctx, fmt.Sprintf("%s/artist?%s", MBBaseURL, query))
 		if err != nil {
 			return nil, err
 		}
@@ -763,8 +907,10 @@ func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres,
 			var best map[string]any
 			bestOverlap := 0
 			for _, hit := range hits {
-				Sleep(ArtistPause)
-				titles := releaseTitles(strOrEmpty(hit["id"]))
+				if err := sleepCtx(ctx, ArtistPause); err != nil {
+					return nil, err
+				}
+				titles := releaseTitles(ctx, strOrEmpty(hit["id"]))
 				overlap := 0
 				for title := range wanted {
 					if titles[title] {
@@ -789,11 +935,13 @@ func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres,
 		} else {
 			name = artist
 		}
-		Sleep(ArtistPause)
+		if err := sleepCtx(ctx, ArtistPause); err != nil {
+			return nil, err
+		}
 	}
 
 	rawURL := fmt.Sprintf("%s/artist/%s?inc=genres+tags&fmt=json", MBBaseURL, mbid)
-	data, err := MBGet(rawURL)
+	data, err := fetchMB(ctx, rawURL)
 	if err != nil {
 		return nil, err
 	}

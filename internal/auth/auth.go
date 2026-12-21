@@ -157,15 +157,6 @@ func IsAdmin(r *http.Request) bool {
 	return err == nil && Valid(c.Value)
 }
 
-// RequireAdmin returns true when authorized; otherwise it writes the refusal.
-func RequireAdmin(w http.ResponseWriter, r *http.Request) bool {
-	if IsAdmin(r) {
-		return true
-	}
-	http.Error(w, "admin login required", http.StatusUnauthorized)
-	return false
-}
-
 // RequireAdminPage guards read pages: GET redirects to login, writes get 401.
 func RequireAdminPage(w http.ResponseWriter, r *http.Request) bool {
 	if IsAdmin(r) {

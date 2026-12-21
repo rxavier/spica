@@ -7,7 +7,6 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/pool"
 )
@@ -19,13 +18,13 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if log == nil {
 		log = func(string) {}
 	}
-	_ = jobs.Progress(conn, jobID, 0, 2)
+	reportProgress(conn, jobID, 0, 2, log)
 	log("refresh: indexing the library")
 	indexed, err := navidrome.RebuildIndex(ctx, conn, log, true)
 	if err != nil {
 		return nil, err
 	}
-	_ = jobs.Progress(conn, jobID, 1, 2)
+	reportProgress(conn, jobID, 1, 2, log)
 	safe := indexed.Changed && indexed.Failed == 0
 	pruned := 0
 	if indexed.Failed != 0 {
@@ -57,13 +56,9 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 			return nil, err
 		}
 	}
-	_ = jobs.Progress(conn, jobID, 2, 2)
-	pools := map[string]int{}
-	for k, v := range counts {
-		pools[k] = v
-	}
+	reportProgress(conn, jobID, 2, 2, log)
 	return map[string]any{
-		"tracks": indexed.Tracks, "pools": pools, "pruned": pruned,
+		"tracks": indexed.Tracks, "pools": counts, "pruned": pruned,
 		"changed": indexed.Changed, "failed": indexed.Failed,
 	}, nil
 }

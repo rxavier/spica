@@ -100,9 +100,9 @@ func randomSalt() (string, error) {
 // across restarts.
 //
 // Cached in memory: it is read off disk on every API call and every stream URL
-// otherwise. Creation is exclusive, so the two processes that start together
-// agree on one salt instead of each writing its own and leaving the file holding
-// whichever finished last.
+// otherwise. Creation publishes a complete file atomically with a hard link, so
+// processes that start together agree on one salt instead of each writing its
+// own or reading a half-created empty file.
 func Salt() (string, error) {
 	saltMu.Lock()
 	defer saltMu.Unlock()
@@ -117,37 +117,83 @@ func Salt() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	fd, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	switch {
-	case errors.Is(err, fs.ErrExist):
-		// Somebody else won the creation; use theirs.
-		raw, rerr := os.ReadFile(path)
-		if rerr != nil {
-			return "", rerr
-		}
-		cachedSalt = strings.TrimSpace(string(raw))
-	case err != nil:
+	created, err := createSaltFile(path, salt)
+	if err != nil {
 		return "", err
-	default:
-		_, werr := fd.WriteString(salt + "\n")
-		cerr := fd.Close()
-		if werr != nil {
-			return "", werr
-		}
-		if cerr != nil {
-			return "", cerr
-		}
-		cachedSalt = salt
 	}
-	if cachedSalt == "" {
-		// The file exists but is empty: give it one and keep the mode tight.
+	if created {
 		cachedSalt = salt
-		mode := fs.FileMode(0o600)
-		if err := atomic.Write(path, salt+"\n", &mode); err != nil {
-			return "", err
-		}
+		return cachedSalt, nil
 	}
+	// Somebody else won the creation. A complete file is published by link;
+	// a short bounded read loop also covers an older writer mid-write.
+	existing, readErr := waitForSalt(path)
+	if existing != "" {
+		cachedSalt = existing
+		return cachedSalt, nil
+	}
+	if readErr != nil && !errors.Is(readErr, fs.ErrNotExist) {
+		return "", readErr
+	}
+	// The file exists but stayed empty: give it one and keep the mode tight.
+	mode := fs.FileMode(0o600)
+	if err := atomic.Write(path, salt+"\n", &mode); err != nil {
+		return "", err
+	}
+	cachedSalt = salt
 	return cachedSalt, nil
+}
+
+func createSaltFile(path, salt string) (bool, error) {
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".subsonic-salt-*")
+	if err != nil {
+		return false, err
+	}
+	tmpPath := tmp.Name()
+	removeTmp := func() { _ = os.Remove(tmpPath) }
+	if err := tmp.Chmod(0o600); err != nil {
+		_ = tmp.Close()
+		removeTmp()
+		return false, err
+	}
+	_, werr := tmp.WriteString(salt + "\n")
+	cerr := tmp.Close()
+	if werr != nil {
+		removeTmp()
+		return false, werr
+	}
+	if cerr != nil {
+		removeTmp()
+		return false, cerr
+	}
+	err = os.Link(tmpPath, path)
+	removeTmp()
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, fs.ErrExist) {
+		return false, nil
+	}
+	return false, err
+}
+
+func waitForSalt(path string) (string, error) {
+	var lastErr error
+	for attempt := 0; attempt < 10; attempt++ {
+		raw, err := os.ReadFile(path)
+		if err == nil {
+			if salt := strings.TrimSpace(string(raw)); salt != "" {
+				return salt, nil
+			}
+			lastErr = nil
+		} else {
+			lastErr = err
+		}
+		if attempt+1 < 10 {
+			sleep(3 * time.Millisecond)
+		}
+	}
+	return "", lastErr
 }
 
 // Auth returns the Subsonic auth query parameters.

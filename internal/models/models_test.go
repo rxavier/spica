@@ -480,18 +480,32 @@ func TestSyncRefusesUnsupportedContractBeforeTouchingLive(t *testing.T) {
 }
 
 func TestMalformedManifestIsNamedError(t *testing.T) {
-	for _, body := range []string{"[]", `{"ranker": 3}`, `{"ranker": {"revision": 3}}`} {
+	cases := []struct {
+		body string
+		want string
+	}{
+		{"[]", ""},
+		{`{"ranker": 3}`, "ranker must be an object"},
+		{`{"ranker": {"revision": 3}}`, "ranker.revision must be a string"},
+		{`{"ranker": {"repo": false}}`, "ranker.repo must be a string"},
+		{`{"ranker": {"sha256": []}}`, "ranker.sha256 must be a string"},
+		{`{"tagger": {"repo": 1, "revision": "v1", "sha256": "abc"}}`, "tagger.repo must be a string"},
+	}
+	for _, c := range cases {
 		m := newTestManager(t)
-		if err := os.WriteFile(m.manifestFile(), []byte(body), 0o644); err != nil {
+		if err := os.WriteFile(m.manifestFile(), []byte(c.body), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		_, err := m.ReadManifest("")
 		if err == nil {
-			t.Fatalf("manifest %s was accepted", body)
+			t.Fatalf("manifest %s was accepted", c.body)
 		}
 		var modelErr *ModelError
 		if !errors.As(err, &modelErr) {
-			t.Fatalf("manifest %s error type = %T: %v", body, err, err)
+			t.Fatalf("manifest %s error type = %T: %v", c.body, err, err)
+		}
+		if c.want != "" && !strings.Contains(err.Error(), c.want) {
+			t.Fatalf("manifest %s error = %q, want context %q", c.body, err.Error(), c.want)
 		}
 	}
 }

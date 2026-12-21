@@ -13,7 +13,6 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/enrich"
 	"github.com/rxavier/spica/internal/genres"
-	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -130,7 +129,7 @@ func fillArtist(ctx context.Context, conn *sql.DB, row store.ArtistCount, albums
 	}
 	artist := row.Artist
 	mbid, _ := enrich.CachedMBID(conn, artist)
-	info, err := enrich.MBArtistGenres(artist, albums[artist], mbid)
+	info, err := enrich.MBArtistGenresContext(ctx, artist, albums[artist], mbid)
 	if err != nil {
 		if log != nil {
 			log("musicbrainz: artist " + artist + ": " + err.Error())
@@ -240,7 +239,7 @@ func fillRelease(ctx context.Context, conn *sql.DB, releaseID string, trackIDs [
 			return true, labels, false, nil
 		}
 	}
-	entries, err := enrich.MBReleaseGenres(releaseID)
+	entries, err := enrich.MBReleaseGenresContext(ctx, releaseID)
 	if err != nil {
 		if log != nil {
 			log("musicbrainz: release " + releaseID + ": " + err.Error())
@@ -338,7 +337,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 	if len(batch) > batchSize {
 		batch = batch[:batchSize]
 	}
-	_ = jobs.Progress(conn, jobID, 0, len(batch))
+	reportProgress(conn, jobID, 0, len(batch), log)
 	found, releaseFound, releaseTracks := 0, 0, 0
 	artistsDone, releasesDone, failures, requests, streak := 0, 0, 0, 0, 0
 	aborted := false
@@ -383,7 +382,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 				releaseTracks += len(byRelease[item.release])
 			}
 		}
-		_ = jobs.Progress(conn, jobID, i+1, len(batch))
+		reportProgress(conn, jobID, i+1, len(batch), log)
 		if (i+1)%20 == 0 || i+1 == len(batch) {
 			log(fmt.Sprintf("musicbrainz %d/%d units (%d artists, %d releases with genres)", i+1, len(batch), found, releaseFound))
 		}

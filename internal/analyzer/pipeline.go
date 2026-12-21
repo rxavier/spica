@@ -9,13 +9,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/tags"
 )
 
@@ -80,24 +80,24 @@ func YearFor(t TrackInfo) int {
 	return t.Year
 }
 
-func dumpRaw(md5Hex string, doc map[string]any) {
+func dumpRaw(md5Hex string, doc map[string]any) error {
 	if md5Hex == "" {
-		return
+		return nil
 	}
 	directory := filepath.Join(config.ExtractDir, md5Hex[:2])
 	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return
+		return err
 	}
 	target := filepath.Join(directory, md5Hex+".json.gz")
 	if _, err := os.Stat(target); err == nil {
-		return
+		return nil
 	}
-	tmp := filepath.Join(directory, "."+md5Hex+".tmp")
-	f, err := os.Create(tmp)
+	f, err := os.CreateTemp(directory, "."+md5Hex+".tmp-*")
 	if err != nil {
-		return
+		return err
 	}
-	gz, _ := gzip.NewWriterLevel(f, 6)
+	tmp := f.Name()
+	gz := gzip.NewWriter(f)
 	data, err := json.Marshal(doc)
 	if err == nil {
 		_, err = gz.Write(data)
@@ -110,9 +110,13 @@ func dumpRaw(md5Hex string, doc map[string]any) {
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
-		return
+		return err
 	}
-	_ = os.Rename(tmp, target)
+	if err := os.Rename(tmp, target); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 // Analyze extracts, classifies, stores and embeds one downloaded track.
@@ -143,7 +147,9 @@ func (a *Analyzer) Analyze(conn *sql.DB, info TrackInfo, audioPath string) (*fea
 		if runErr != nil {
 			return nil, runErr
 		}
-		dumpRaw(md5Hex, doc)
+		if err := dumpRaw(md5Hex, doc); err != nil {
+			log.Printf("analyzer: raw dump %s: %v", md5Hex, err)
+		}
 		names, lowVals, err := Flatten(doc)
 		if err != nil {
 			return nil, err
@@ -252,6 +258,3 @@ func EmbedPending(conn *sql.DB, ranker RankerLike, model string, limit int) (int
 	}
 	return len(rows), nil
 }
-
-// Ensure export of store type for worker convenience.
-var _ = store.PlayableRow{}
