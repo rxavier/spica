@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"mime/multipart"
 	"net"
@@ -708,7 +709,11 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	}
 
 	// Rename moves station files.
-	for _, rel := range []string{"pools/example.m3u", "history/example.jsonl", "history/example.picks.jsonl", "queue/example.txt"} {
+	for _, rel := range []string{
+		"pools/example.m3u", "history/example.jsonl", "history/example.picks.jsonl",
+		"queue/example.txt", "queue/example.label",
+		"now/example.txt", "now/example.handoff", "now/example.offset",
+	} {
 		path := filepath.Join(e.state, rel)
 		_ = os.MkdirAll(filepath.Dir(path), 0o755)
 		if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
@@ -737,9 +742,22 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	if !foundRenamed {
 		t.Fatal("renamed station missing")
 	}
-	for _, rel := range []string{"pools/renamed.m3u", "history/renamed.jsonl", "history/renamed.picks.jsonl", "queue/renamed.txt"} {
+	for _, rel := range []string{
+		"pools/renamed.m3u", "history/renamed.jsonl", "history/renamed.picks.jsonl",
+		"queue/renamed.txt", "queue/renamed.label",
+		"now/renamed.txt", "now/renamed.handoff", "now/renamed.offset",
+	} {
 		if _, err := os.Stat(filepath.Join(e.state, rel)); err != nil {
 			t.Fatalf("moved file %s missing: %v", rel, err)
+		}
+	}
+	for _, rel := range []string{
+		"pools/example.m3u", "history/example.jsonl", "history/example.picks.jsonl",
+		"queue/example.txt", "queue/example.label",
+		"now/example.txt", "now/example.handoff", "now/example.offset",
+	} {
+		if _, err := os.Stat(filepath.Join(e.state, rel)); !os.IsNotExist(err) {
+			t.Fatalf("old state file %s still present: %v", rel, err)
 		}
 	}
 
@@ -1664,6 +1682,33 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 		t.Fatalf("missing marker not honoured: %v", hits)
 	}
 	mu.Unlock()
+	// A failed missing-marker write is logged and still returns 404. A
+	// non-empty stale directory at the marker path makes the final rename fail.
+	blocker := filepath.Join(e.state, "art", "alb3.none")
+	if err := os.MkdirAll(blocker, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blocker, "blocker"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-2 * time.Hour)
+	if err := os.Chtimes(blocker, old, old); err != nil {
+		t.Fatal(err)
+	}
+	var logBuf bytes.Buffer
+	oldLog := log.Writer()
+	log.SetOutput(&logBuf)
+	defer log.SetOutput(oldLog)
+	rec = e.do(http.MethodGet, "/art/alb3", "", "")
+	if rec.Code != 404 {
+		t.Fatalf("missing art with marker write failure => %d", rec.Code)
+	}
+	if info, err := os.Stat(blocker); err != nil || info.Mode().IsRegular() {
+		t.Fatalf("missing marker should not have become a regular file: %v %v", info, err)
+	}
+	if !strings.Contains(logBuf.String(), "write missing-cover marker failed") {
+		t.Fatalf("missing marker write failure not logged: %q", logBuf.String())
+	}
 	rec = e.do(http.MethodGet, "/art/bad%24id", "", "")
 	if rec.Code != 404 {
 		t.Fatalf("bad album id => %d", rec.Code)
@@ -1832,6 +1877,7 @@ func TestMalformedFormsAreRejectedWithoutWriting(t *testing.T) {
 		{http.MethodPost, "/admin/jobs", "kind=%zz", "application/x-www-form-urlencoded", cookie},
 		{http.MethodPost, "/admin/genres/add", "source=%zz", "application/x-www-form-urlencoded", cookie},
 		{http.MethodPost, "/admin/stations/example/library", "action=%zz", "application/x-www-form-urlencoded", cookie},
+		{http.MethodPost, "/admin/stations/example/logo", "action=%zz", "application/x-www-form-urlencoded", cookie},
 	} {
 		rec := e.do(target.method, target.path, target.body, target.ct, target.cookie)
 		if rec.Code != http.StatusBadRequest {
@@ -1884,4 +1930,279 @@ func TestStationLibraryTagFilters(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Dark") || !strings.Contains(rec.Body.String(), "0.10") {
 		t.Fatalf("unfiltered tags => %d %s", rec.Code, rec.Body.String())
 	}
+}
+
+func TestStationRenameFailedSaveLeavesState(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	_ = e.conn(t)
+	cookie := e.login(t)
+	rels := []string{
+		"pools/example.m3u", "history/example.jsonl", "history/example.picks.jsonl",
+		"queue/example.txt", "queue/example.label",
+		"now/example.txt", "now/example.handoff", "now/example.offset",
+	}
+	for _, rel := range rels {
+		path := filepath.Join(e.state, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Make writing into the config directory fail after rawStations succeeds.
+	if os.Geteuid() == 0 {
+		t.Skip("root can write into a read-only config directory")
+	}
+	if err := os.Chmod(e.cfg, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(e.cfg, 0o755) })
+	rec := e.do(http.MethodPost, "/admin/stations/example",
+		url.Values{"name": {"Example"}, "new_id": {"renamed"}, "stream_codec": {"mp3"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("failed save => %d %s", rec.Code, rec.Body.String())
+	}
+	for _, st := range readStationsFile(t, e.cfg) {
+		if pyStr(st["id"]) == "renamed" {
+			t.Fatal("rename was saved despite write failure")
+		}
+	}
+	for _, rel := range rels {
+		if _, err := os.Stat(filepath.Join(e.state, rel)); err != nil {
+			t.Fatalf("old state file %s moved after failed save: %v", rel, err)
+		}
+		newRel := strings.Replace(rel, "example", "renamed", 1)
+		if _, err := os.Stat(filepath.Join(e.state, newRel)); !os.IsNotExist(err) {
+			t.Fatalf("new state file %s exists after failed save: %v", newRel, err)
+		}
+	}
+}
+
+func TestKnownLabelsErrorsAbortStationSave(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","include_genres":["Rock"]}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Title", "Artist", "Album", 2000, 200)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Rock','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	path := filepath.Join(e.cfg, "stations.json")
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec("DROP TABLE track_genres"); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.do(http.MethodPost, "/admin/stations/example",
+		url.Values{"name": {"Example"}, "genres": {"Rock"}, "stream_codec": {"mp3"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("save with broken labels => %d %s", rec.Code, rec.Body.String())
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("failed label lookup changed stations.json:\nbefore=%s\nafter=%s", before, after)
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example/library?action=clear_all",
+		url.Values{"name": {"Example"}, "genres": {"Rock"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("library action with broken labels => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCorruptStationsConfigSurfacesErrorsWithoutOverwrite(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	path := filepath.Join(e.cfg, "stations.json")
+	corrupt := []byte(`{"stations": [`)
+	if err := os.WriteFile(path, corrupt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before := append([]byte(nil), corrupt...)
+	for _, target := range []struct {
+		method string
+		path   string
+		body   string
+		ct     string
+	}{
+		{http.MethodGet, "/admin/stations", "", ""},
+		{http.MethodGet, "/admin/stations/example", "", ""},
+		{http.MethodGet, "/admin/queue", "", ""},
+		{http.MethodGet, "/admin/stations/example/library", "", ""},
+		{http.MethodPost, "/admin/new-station", "name=New&new_id=new", "application/x-www-form-urlencoded"},
+		{http.MethodPost, "/admin/stations/example", "name=Example&stream_codec=mp3", "application/x-www-form-urlencoded"},
+		{http.MethodPost, "/admin/stations/example/delete", "", ""},
+	} {
+		rec := e.do(target.method, target.path, target.body, target.ct, cookie)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%s %s with corrupt config => %d %s", target.method, target.path, rec.Code, rec.Body.String())
+		}
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("corrupt stations.json was overwritten:\nbefore=%s\nafter=%s", before, after)
+	}
+	// A missing config file is also an error, not an empty rack to overwrite.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if rec := e.do(http.MethodGet, "/admin/stations", "", "", cookie); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("missing config list => %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.do(http.MethodPost, "/admin/new-station", "name=New&new_id=new",
+		"application/x-www-form-urlencoded", cookie); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("missing config create => %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("missing stations.json was created: %v", err)
+	}
+}
+
+func TestApplyStationScriptMessages(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	path := filepath.Join(e.cfg, "stations.json")
+	valid, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if msg := applyStationScript(); msg != "could not reload stations" {
+		t.Fatalf("reload failure message = %q", msg)
+	}
+	if err := os.WriteFile(path, valid, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	parentFile := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(parentFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SPICA_LIQ", filepath.Join(parentFile, "spica.liq"))
+	if msg := applyStationScript(); msg != "could not write spica.liq" {
+		t.Fatalf("script write failure message = %q", msg)
+	}
+	t.Setenv("SPICA_LIQ", filepath.Join(t.TempDir(), "spica.liq"))
+	oldClose := mixerClose
+	mixerClose = func() { panic("boom") }
+	defer func() { mixerClose = oldClose }()
+	if msg := applyStationScript(); msg != "mixer close failed" {
+		t.Fatalf("mixer close failure message = %q", msg)
+	}
+}
+
+func TestPoolPreviewSurfacesQueryErrors(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	conn := e.conn(t)
+	if _, err := conn.Exec("DROP TABLE track_genres"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := poolPreview(&config.Station{ID: "example", Name: "Example"}); err == nil {
+		t.Fatal("poolPreview hid a query error as an empty preview")
+	}
+}
+
+func TestStatusCompatShareStationSnapshot(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","tagline":"Example radio"}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	seedTrack(t, conn, "t2", "Two", "B", "Record", 2020, 240)
+	fired := time.Now().Add(-90 * time.Second)
+	history := filepath.Join(e.state, "history", "example.jsonl")
+	if err := os.MkdirAll(filepath.Dir(history), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lines bytes.Buffer
+	for _, row := range []map[string]any{
+		{"t": ledger.UTCStamp(float64(fired.Unix()) - 60), "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": ""},
+		{"t": ledger.UTCStamp(float64(fired.Unix())), "id": "t2", "title": "Two", "artist": "B", "source": "dj", "why": ""},
+	} {
+		data, _ := json.Marshal(row)
+		lines.Write(data)
+		lines.WriteByte('\n')
+	}
+	if err := os.WriteFile(history, lines.Bytes(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pool := filepath.Join(e.state, "pools", "example.m3u")
+	if err := os.MkdirAll(filepath.Dir(pool), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pool, []byte("a\nb\nc\n\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+
+	// No now file: timing falls back to the latest play in history.
+	rec := e.do(http.MethodGet, "/admin/api/status", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("/admin/api/status => %d %s", rec.Code, rec.Body.String())
+	}
+	var status map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	st := status["stations"].(map[string]any)["example"].(map[string]any)
+	if st["artist"] != "B" || st["title"] != "Two" || intOrZero(st["duration"]) != 240 {
+		t.Fatalf("status track=%v", st)
+	}
+	if intOrZero(st["pool"]) != 3 {
+		t.Fatalf("status pool=%v", st["pool"])
+	}
+	started := ledger.ParseStamp(pyStr(st["started_at"]))
+	if started == nil || math.Abs(*started-float64(fired.Unix())) > 2 {
+		t.Fatalf("status started_at=%q", st["started_at"])
+	}
+	elapsed, _ := asFloat(st["elapsed"])
+	if math.Abs(elapsed-90) > 3 {
+		t.Fatalf("status elapsed=%v", st["elapsed"])
+	}
+	statusHistory := st["history"].([]any)
+	if len(statusHistory) != 2 || statusHistory[0].(map[string]any)["title"] != "Two" {
+		t.Fatalf("status history=%v", statusHistory)
+	}
+
+	rec = e.do(http.MethodGet, "/api/nowplaying/example", "", "")
+	if rec.Code != 200 {
+		t.Fatalf("/api/nowplaying => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	np := body["now_playing"].(map[string]any)
+	song := np["song"].(map[string]any)
+	if song["artist"] != st["artist"] || song["title"] != st["title"] || intOrZero(np["duration"]) != 240 {
+		t.Fatalf("compat now_playing diverged from status: np=%v status=%v", np, st)
+	}
+	if math.Abs(asFloatOrZero(np["elapsed"])-elapsed) > 1 {
+		t.Fatalf("compat elapsed=%v status elapsed=%v", np["elapsed"], elapsed)
+	}
+	if intOrZero(np["played_at"]) != int(*started) {
+		t.Fatalf("compat played_at=%v status started=%v", np["played_at"], *started)
+	}
+	hist := body["song_history"].([]any)
+	if len(hist) != 2 {
+		t.Fatalf("compat history=%v", hist)
+	}
+	first := hist[0].(map[string]any)
+	if first["song"].(map[string]any)["title"] != "Two" ||
+		intOrZero(first["played_at"]) != int(*started) {
+		t.Fatalf("compat history first=%v", first)
+	}
+}
+
+func asFloatOrZero(v any) float64 {
+	f, _ := asFloat(v)
+	return f
 }

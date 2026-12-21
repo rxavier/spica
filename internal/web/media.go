@@ -5,6 +5,7 @@ import (
 	"crypto/md5"
 	"encoding/hex"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/subsonic"
@@ -293,7 +295,9 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 	}
 	sum := md5.Sum(data)
 	if len(data) == 0 || hex.EncodeToString(sum[:]) == placeholderMD5 {
-		_ = os.WriteFile(missing, nil, 0o644)
+		if err := atomic.WriteBytes(missing, nil, nil); err != nil {
+			log.Printf("web: write missing-cover marker failed: %v", err)
+		}
 		fastAPIErrorHeaders(w, http.StatusNotFound, "no cover",
 			map[string]string{"Cache-Control": "public, max-age=86400"})
 		return

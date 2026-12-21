@@ -212,13 +212,22 @@ func NextTrack(st *config.Station) map[string]any {
 
 // NowTiming reports when the current track started and how long it runs.
 func NowTiming(st *config.Station, now map[string]any) map[string]any {
+	return buildNowTiming(st, now, nil)
+}
+
+// buildNowTiming is NowTiming with an optional pre-read recent-plays tail. A
+// non-nil recent slice (even empty) is reused instead of reading history again.
+func buildNowTiming(st *config.Station, now map[string]any, recent []map[string]any) map[string]any {
 	var started *float64
 	if info, err := os.Stat(st.NowFile()); err == nil {
 		v := float64(info.ModTime().UnixNano()) / 1e9
 		started = &v
 	}
 	if started == nil {
-		played := queue.Recent(st, 1)
+		played := recent
+		if played == nil {
+			played = queue.Recent(st, 1)
+		}
 		if len(played) > 0 {
 			last := played[len(played)-1]
 			started = ledger.ParseStamp(pyStr(last["t"]))
@@ -264,7 +273,17 @@ func HistoryItems(st *config.Station, limit int, currentTrackID string, currentS
 	if limit < 1 {
 		limit = 1
 	}
-	played := queue.Recent(st, limit)
+	return buildHistoryItems(st, limit, currentTrackID, currentStarted, queue.Recent(st, limit))
+}
+
+// buildHistoryItems shapes a pre-read recent-plays tail for an API.
+func buildHistoryItems(st *config.Station, limit int, currentTrackID string, currentStarted *float64, played []map[string]any) []map[string]any {
+	if limit < 1 {
+		limit = 1
+	}
+	if len(played) > limit {
+		played = played[len(played)-limit:]
+	}
 	rows := make([]map[string]any, 0, len(played))
 	for i := len(played) - 1; i >= 0; i-- {
 		rows = append(rows, played[i])
@@ -448,13 +467,21 @@ func ApiSong(row map[string]any, base string) map[string]any {
 
 // NowPlaying describes what is on air for a station.
 func NowPlaying(st *config.Station, states ...map[string]icecast.MountState) map[string]any {
-	var snap map[string]icecast.MountState
-	if len(states) > 0 && states[0] != nil {
-		snap = states[0]
-	} else {
-		snap = icecast.ListenStates()
-	}
+	snap := mountSnapshot(states...)
 	_, mountState, live := icecast.LiveMount(snap, st)
+	return buildNowPlaying(st, mountState, live, queue.Recent(st, 1))
+}
+
+func mountSnapshot(states ...map[string]icecast.MountState) map[string]icecast.MountState {
+	if len(states) > 0 && states[0] != nil {
+		return states[0]
+	}
+	return icecast.ListenStates()
+}
+
+// buildNowPlaying shapes the on-air description from precomputed mount state
+// and an optional pre-read recent-plays tail.
+func buildNowPlaying(st *config.Station, mountState icecast.MountState, live bool, recent []map[string]any) map[string]any {
 	raw := ""
 	if live {
 		raw = strings.TrimSpace(mountState.Title)
@@ -487,10 +514,9 @@ func NowPlaying(st *config.Station, states ...map[string]icecast.MountState) map
 		albumID = found.AlbumID
 	}
 
-	played := queue.Recent(st, 1)
 	var last map[string]any
-	if len(played) > 0 {
-		last = played[len(played)-1]
+	if len(recent) > 0 {
+		last = recent[len(recent)-1]
 	}
 	entry := map[string]any{}
 	if raw == "" && last != nil {
@@ -565,6 +591,35 @@ func NowPlaying(st *config.Station, states ...map[string]icecast.MountState) map
 		"album_id":     albumID,
 		"cover_tag":    state.CoverTag(albumID),
 	}
+}
+
+// stationSnapshot is one station's shared per-request status snapshot. Building
+// it reads history once and computes now/timing/history from that same tail.
+type stationSnapshot struct {
+	Now     map[string]any
+	Timing  map[string]any
+	History []map[string]any
+	Pool    int
+	Live    bool
+	Mount   icecast.MountState
+}
+
+// buildStationSnapshot computes the per-station view shared by the status and
+// compatibility endpoints. includePool is false for callers that never render
+// the pool count, avoiding an extra pool-file scan.
+func buildStationSnapshot(st *config.Station, states map[string]icecast.MountState, includePool bool) stationSnapshot {
+	_, mountState, live := icecast.LiveMount(states, st)
+	recent := queue.Recent(st, 10)
+	now := buildNowPlaying(st, mountState, live, recent)
+	timing := buildNowTiming(st, now, recent)
+	history := buildHistoryItems(st, 10, pyStr(now["track_id"]), timingStartedPtr(timing), recent)
+	snap := stationSnapshot{
+		Now: now, Timing: timing, History: history, Live: live, Mount: mountState,
+	}
+	if includePool {
+		snap.Pool = PoolSize(st)
+	}
+	return snap
 }
 
 // HistoryOf is most recent first, with the cover and a current flag.
@@ -655,12 +710,15 @@ func PoolSize(st *config.Station) int {
 	return count
 }
 
-func poolPreview(st *config.Station) map[string]any {
+func poolPreview(st *config.Station) (map[string]any, error) {
 	conn, err := state.Conn()
 	if err != nil {
-		return map[string]any{"tracks": 0, "artists": 0, "albums": 0, "years": []int{0, 0}}
+		return nil, fmt.Errorf("index unavailable: %w", err)
 	}
-	rows := rules.RowsForStation(conn, st)
+	rows, _, err := rules.StationMatchWith(conn, st)
+	if err != nil {
+		return nil, fmt.Errorf("station preview: %w", err)
+	}
 	artists := map[string]bool{}
 	albums := map[string]bool{}
 	minYear, maxYear := 0, 0
@@ -692,7 +750,7 @@ func poolPreview(st *config.Station) map[string]any {
 		"artists": len(artists),
 		"albums":  len(albums),
 		"years":   []int{minYear, maxYear},
-	}
+	}, nil
 }
 
 func stationContext(st *config.Station) map[string]any {
@@ -806,22 +864,22 @@ func writeStations(items []map[string]any) error {
 	return atomic.Write(filepath.Join(config.ConfigDir, "stations.json"), buf.String(), nil)
 }
 
-func rawStations() []map[string]any {
+func rawStations() ([]map[string]any, error) {
 	path := filepath.Join(config.ConfigDir, "stations.json")
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return []map[string]any{}
+		return nil, fmt.Errorf("read stations.json: %w", err)
 	}
 	var doc struct {
 		Stations []map[string]any `json:"stations"`
 	}
 	if err := json.Unmarshal(data, &doc); err != nil {
-		return []map[string]any{}
+		return nil, fmt.Errorf("parse stations.json: %w", err)
 	}
 	if doc.Stations == nil {
-		return []map[string]any{}
+		return []map[string]any{}, nil
 	}
-	return doc.Stations
+	return doc.Stations, nil
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -835,53 +893,94 @@ func slugify(text string) string {
 	return cleaned
 }
 
-func moveState(oldID, newID string) []string {
-	moved := []string{}
-	for _, pair := range [][2]string{
+type stateMove struct {
+	src, dst, label string
+}
+
+// moveState renames every per-station state file from oldID to newID. It skips
+// files that do not exist and destinations that already exist, and rolls back
+// earlier renames if a move fails so the station's state stays in one place.
+func moveState(oldID, newID string) ([]string, error) {
+	type filePair struct{ folder, suffix string }
+	pairs := []filePair{
 		{"pools", ".m3u"},
+		{"queue", ".txt"},
+		{"queue", ".label"},
 		{"history", ".jsonl"},
 		{"history", ".picks.jsonl"},
-		{"queue", ".txt"},
-	} {
-		folder, suffix := pair[0], pair[1]
-		src := filepath.Join(config.StateDir, folder, oldID+suffix)
-		dst := filepath.Join(config.StateDir, folder, newID+suffix)
+		{"now", ".txt"},
+		{"now", ".handoff"},
+		{"now", ".offset"},
+	}
+	moved := []stateMove{}
+	rollback := func() {
+		for i := len(moved) - 1; i >= 0; i-- {
+			if err := os.Rename(moved[i].dst, moved[i].src); err != nil {
+				log.Printf("web: rollback state move %s -> %s failed: %v", moved[i].dst, moved[i].src, err)
+			}
+		}
+	}
+	for _, pair := range pairs {
+		src := filepath.Join(config.StateDir, pair.folder, oldID+pair.suffix)
+		dst := filepath.Join(config.StateDir, pair.folder, newID+pair.suffix)
 		if _, err := os.Stat(src); err != nil {
-			continue
+			if os.IsNotExist(err) {
+				continue
+			}
+			rollback()
+			return nil, fmt.Errorf("stat %s: %w", src, err)
 		}
 		if _, err := os.Stat(dst); err == nil {
 			continue
+		} else if !os.IsNotExist(err) {
+			rollback()
+			return nil, fmt.Errorf("stat %s: %w", dst, err)
 		}
-		if err := os.Rename(src, dst); err == nil {
-			moved = append(moved, folder+"/"+newID+suffix)
+		if err := os.Rename(src, dst); err != nil {
+			rollback()
+			return nil, fmt.Errorf("move %s: %w", pair.folder+"/"+oldID+pair.suffix, err)
 		}
+		moved = append(moved, stateMove{
+			src: src, dst: dst, label: pair.folder + "/" + newID + pair.suffix,
+		})
 	}
-	return moved
+	out := make([]string, 0, len(moved))
+	for _, item := range moved {
+		out = append(out, item.label)
+	}
+	return out, nil
 }
+
+var mixerClose = mixer.Close
 
 func applyStationScript() string {
 	stations, err := state.ReloadStations()
 	if err != nil {
 		log.Printf("web: reload stations for script failed: %v", err)
-		return "mixer restart failed"
+		return "could not reload stations"
 	}
 	password := os.Getenv("ICECAST_SOURCE_PASSWORD")
 	if _, err := liqgen.Write(stations, password); err != nil {
 		log.Printf("web: write liquidsoap script failed: %v", err)
-		return "mixer restart failed"
+		return "could not write spica.liq"
 	}
 	return restartMixer()
 }
 
 func restartMixer() string {
+	panicked := false
 	func() {
 		defer func() {
 			if r := recover(); r != nil {
 				log.Printf("web: mixer close panic: %v", r)
+				panicked = true
 			}
 		}()
-		mixer.Close()
+		mixerClose()
 	}()
+	if panicked {
+		return "mixer close failed"
+	}
 	return "The mixer was told to restart; every station returns in a few seconds."
 }
 
@@ -941,14 +1040,14 @@ func canonicalGenreLabels(values []string) []string {
 
 // KnownLabels keeps only labels the library actually has, matching canonical
 // rollups the same way the console offers them.
-func KnownLabels(names []string) []string {
+func KnownLabels(names []string) ([]string, error) {
 	conn, err := state.Conn()
 	if err != nil {
-		return []string{}
+		return nil, fmt.Errorf("index unavailable: %w", err)
 	}
 	stored, err := store.KnownLabels(conn)
 	if err != nil {
-		return []string{}
+		return nil, fmt.Errorf("known labels: %w", err)
 	}
 	canonical := map[string]bool{}
 	for _, label := range stored {
@@ -966,7 +1065,7 @@ func KnownLabels(names []string) []string {
 			out = append(out, name)
 		}
 	}
-	return out
+	return out, nil
 }
 
 func rebuildPools() (map[string]int, error) {

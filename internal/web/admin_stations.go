@@ -34,7 +34,11 @@ func parseAnyForm(r *http.Request) error {
 }
 
 func handleAdminStations(w http.ResponseWriter, r *http.Request) {
-	items := rawStations()
+	items, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	renderPage(w, r, http.StatusOK, "admin_stations.html", map[string]any{
 		"items": items,
 		"query": queryMap(r),
@@ -215,10 +219,14 @@ func stationFormContext(item map[string]any, st *config.Station) (map[string]any
 	if err != nil {
 		return nil, err
 	}
+	preview, err := poolPreview(st)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
 		"item":       itemWith,
 		"station":    stationToMap(st),
-		"preview":    poolPreview(st),
+		"preview":    preview,
 		"lineup":     lineupSummaryFor(sets),
 		"library":    view,
 		"all_labels": allLabels,
@@ -231,8 +239,13 @@ func stationFormContext(item map[string]any, st *config.Station) (map[string]any
 
 func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	var item map[string]any
-	for _, candidate := range rawStations() {
+	for _, candidate := range raw {
 		if pyStr(candidate["id"]) == stationID {
 			item = candidate
 			break
@@ -500,7 +513,15 @@ func tagRangesToMap(ranges map[string]config.TagRange) map[string]any {
 	return out
 }
 
-func applyStationForm(item map[string]any, stationID string, f stationFormData, sets lineupSets) bool {
+func applyStationForm(item map[string]any, stationID string, f stationFormData, sets lineupSets) (bool, error) {
+	includeGenres, err := KnownLabels(f.genres)
+	if err != nil {
+		return false, err
+	}
+	excludeGenres, err := KnownLabels(f.excludeGenres)
+	if err != nil {
+		return false, err
+	}
 	wantedStreams := config.ParseCodecs(f.streamCodec)
 	beforeStreams := config.ParseCodecs(item["streams"])
 	beforeName := pyStr(item["name"])
@@ -529,8 +550,8 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["tags"] = cleanTags
 	item["language"] = strings.TrimSpace(f.language)
 	item["country"] = strings.ToUpper(strings.TrimSpace(f.country))
-	item["include_genres"] = KnownLabels(f.genres)
-	item["exclude_genres"] = KnownLabels(f.excludeGenres)
+	item["include_genres"] = includeGenres
+	item["exclude_genres"] = excludeGenres
 	item["include_artists"] = append([]string{}, sets.IncludeArtists...)
 	item["exclude_artists"] = append([]string{}, sets.ExcludeArtists...)
 	item["include_albums"] = append([]string{}, sets.IncludeAlbums...)
@@ -564,7 +585,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	afterTags := config.ParseTags(cleanTags)
 	return !sliceEqual(beforeStreams, wantedStreams) ||
 		beforeName != cleanName || beforeTagline != cleanTagline ||
-		!sliceEqual(beforeTags, afterTags)
+		!sliceEqual(beforeTags, afterTags), nil
 }
 
 func copyItemMap(item map[string]any) map[string]any {
@@ -578,37 +599,38 @@ func copyItemMap(item map[string]any) map[string]any {
 // stationFromRequest evaluates the rules currently in the station form (the
 // draft values, not the saved station). Table actions and filters post the whole
 // form, so the table previews rule edits before Save.
-func stationFromRequest(r *http.Request, item map[string]any, sets lineupSets) *config.Station {
+func stationFromRequest(r *http.Request, item map[string]any, sets lineupSets) (*config.Station, error) {
 	stationID := pyStr(item["id"])
 	candidate := copyItemMap(item)
-	applyStationForm(candidate, stationID, stationFormFromRequest(r), sets)
+	if _, err := applyStationForm(candidate, stationID, stationFormFromRequest(r), sets); err != nil {
+		return nil, err
+	}
 	candidate["id"] = stationID
 	st, err := config.StationFromMap(candidate)
 	if err == nil {
-		return st
+		return st, nil
 	}
 	if saved, err := config.StationFromMap(item); err == nil {
 		saved.IncludeTracks = sets.Include
 		saved.ExcludeTracks = sets.Exclude
-		return saved
+		return saved, nil
 	}
-	return &config.Station{ID: stationID, IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude}
+	return &config.Station{ID: stationID, IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude}, nil
 }
 
-func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]any, string, string, string) {
+func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]any, string, string) {
 	wantedID := slugify(newID)
 	if wantedID == "" {
 		wantedID = stationID
 	}
 	if wantedID == stationID {
-		return raw, stationID, "", ""
+		return raw, stationID, ""
 	}
 	for _, item := range raw {
 		if pyStr(item["id"]) == wantedID {
-			return raw, stationID, "", fmt.Sprintf("There is already a station called “%s”. Nothing was saved.", wantedID)
+			return raw, stationID, fmt.Sprintf("There is already a station called “%s”. Nothing was saved.", wantedID)
 		}
 	}
-	moved := moveState(stationID, wantedID)
 	renamed := make([]map[string]any, 0, len(raw))
 	for _, item := range raw {
 		if pyStr(item["id"]) == stationID {
@@ -622,11 +644,7 @@ func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]
 			renamed = append(renamed, item)
 		}
 	}
-	note := ""
-	if len(moved) > 0 {
-		note = " Moved " + strings.Join(moved, ", ") + "."
-	}
-	return renamed, wantedID, note, ""
+	return renamed, wantedID, ""
 }
 
 func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
@@ -635,7 +653,11 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	originalID := r.PathValue("station_id")
-	rawBefore := rawStations()
+	rawBefore, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	var baseItem map[string]any
 	for _, item := range rawBefore {
 		if pyStr(item["id"]) == originalID {
@@ -650,8 +672,34 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	sets := lineupFromRequest(r, baseItem)
 	form := stationFormFromRequest(r)
 
+	raw, stationID, errMsg := renameStation(rawBefore, originalID, postValue(r, "new_id"))
+	if errMsg != "" {
+		renderFragment(w, r, "_saved.html", map[string]any{
+			"message":    errMsg,
+			"station_id": originalID,
+			"error":      true,
+		})
+		return
+	}
+	var item map[string]any
+	for _, candidate := range raw {
+		if pyStr(candidate["id"]) == stationID {
+			item = candidate
+			break
+		}
+	}
+	if item == nil {
+		fastAPIError(w, http.StatusNotFound, "no such station")
+		return
+	}
+	scriptChanged, err := applyStationForm(item, stationID, form, sets)
+	if err != nil {
+		serverError(w, r, "could not resolve station genres", err)
+		return
+	}
+
 	// Rules that resolve to nothing would put a silent station on air; refuse
-	// them before a rename can move any state files.
+	// them before anything is written or state files move.
 	if conn, err := state.Conn(); err == nil {
 		playable := 0
 		if rows, err := store.PlayableTracks(conn); err == nil {
@@ -661,10 +709,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
-		candidateMap := copyItemMap(baseItem)
-		applyStationForm(candidateMap, originalID, form, sets)
-		candidateMap["id"] = originalID
-		if candidate, perr := config.StationFromMap(candidateMap); perr == nil {
+		if candidate, perr := config.StationFromMap(item); perr == nil {
 			matches, merr := rules.PlayableMatches(conn, candidate)
 			if merr == nil && playable > 0 && len(matches) == 0 {
 				renderFragment(w, r, "_saved.html", map[string]any{
@@ -677,25 +722,23 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	raw, stationID, note, errMsg := renameStation(rawBefore, originalID, postValue(r, "new_id"))
-	if errMsg != "" {
-		renderFragment(w, r, "_saved.html", map[string]any{
-			"message":    errMsg,
-			"station_id": originalID,
-			"error":      true,
-		})
-		return
-	}
-	scriptChanged := false
-	for _, item := range raw {
-		if pyStr(item["id"]) == stationID {
-			scriptChanged = applyStationForm(item, stationID, form, sets)
-			break
-		}
-	}
 	if err := writeStations(raw); err != nil {
 		serverError(w, r, "could not save stations", err)
 		return
+	}
+	note := ""
+	if stationID != originalID {
+		moved, err := moveState(originalID, stationID)
+		if err != nil {
+			if rerr := writeStations(rawBefore); rerr != nil {
+				log.Printf("web: rollback stations.json after state move failure: %v", rerr)
+			}
+			serverError(w, r, "could not move station state", err)
+			return
+		}
+		if len(moved) > 0 {
+			note = " Moved " + strings.Join(moved, ", ") + "."
+		}
 	}
 	counts, err := rebuildPools()
 	if err != nil {
@@ -721,7 +764,11 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	var preview map[string]any
 	var libraryCtx map[string]any
 	if savedSt != nil {
-		preview = poolPreview(savedSt)
+		preview, err = poolPreview(savedSt)
+		if err != nil {
+			serverError(w, r, "could not build station preview", err)
+			return
+		}
 		conn, err := state.Conn()
 		if err != nil {
 			serverError(w, r, "index unavailable", err)
@@ -758,7 +805,11 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	name := postValue(r, "name")
 	newID := postValue(r, "new_id")
-	raw := rawStations()
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	stationID := slugify(newID)
 	if stationID == "" {
 		stationID = slugify(name)
@@ -829,7 +880,11 @@ func logoBack(w http.ResponseWriter, stationID, message string, isError bool) {
 
 func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
-	raw := rawStations()
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	var target map[string]any
 	for _, item := range raw {
 		if pyStr(item["id"]) == stationID {
@@ -848,8 +903,9 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 			logoBack(w, stationID, "That image is over 2 MB.", true)
 			return
 		}
-	} else {
-		_ = r.ParseForm()
+	} else if err := r.ParseForm(); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
 	}
 	action := postValue(r, "action")
 	if action == "" {
@@ -910,7 +966,11 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 
 func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 	stationID := r.PathValue("station_id")
-	before := rawStations()
+	before, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	raw := make([]map[string]any, 0, len(before))
 	for _, item := range before {
 		if pyStr(item["id"]) != stationID {

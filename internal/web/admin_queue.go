@@ -137,9 +137,12 @@ func pickRows(station *config.Station) []map[string]any {
 	return picks
 }
 
-func stationsQueueView() []map[string]any {
+func stationsQueueView() ([]map[string]any, error) {
 	states := icecast.ListenStates()
-	stations, _ := state.Stations()
+	stations, err := state.Stations()
+	if err != nil {
+		return nil, err
+	}
 	out := make([]map[string]any, 0, len(stations))
 	for _, st := range stations {
 		_, mountState, live := icecast.LiveMount(states, st)
@@ -152,18 +155,22 @@ func stationsQueueView() []map[string]any {
 				"id":   st.ID,
 				"name": st.Name,
 			},
-			"now":            NowPlaying(st),
+			"now":            NowPlaying(st, states),
 			"next":           queueNextTrack(st),
 			"listeners":      listeners,
 			"present_reason": presence.Reason(st.ID, listeners),
 			"picks":          pickRows(st),
 		})
 	}
-	return out
+	return out, nil
 }
 
 func handleAdminQueue(w http.ResponseWriter, r *http.Request) {
-	views := stationsQueueView()
+	views, err := stationsQueueView()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
 	wanted := strings.TrimSpace(queryFirst(r, "station"))
 	var selected map[string]any
 	for _, view := range views {

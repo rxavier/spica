@@ -50,10 +50,11 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 	base := PublicBase(r)
 	out := map[string]any{}
 	for _, st := range stations {
-		_, mountState, live := icecast.LiveMount(states, st)
-		now := NowPlaying(st, states)
-		timing := NowTiming(st, now)
-		history := HistoryItems(st, 10, pyStr(now["track_id"]), timingStartedPtr(timing))
+		snap := buildStationSnapshot(st, states, true)
+		now := snap.Now
+		timing := snap.Timing
+		history := snap.History
+		mountState, live := snap.Mount, snap.Live
 		var queued map[string]any
 		if m, ok := now["queued_track"].(map[string]any); ok && m != nil {
 			queued = m
@@ -116,7 +117,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 			"duration":    timing["duration"],
 			"started_at":  timing["started_at"],
 			"history":     histOut,
-			"pool":        PoolSize(st),
+			"pool":        snap.Pool,
 			"last":        air.LastGet(st.ID),
 			"presence": map[string]any{
 				"all":           summary.All,
