@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -122,12 +124,24 @@ func inferFromArtist(conn *sql.DB) (int, error) {
 	return filled, nil
 }
 
-func fillArtist(conn *sql.DB, row store.ArtistCount, albums map[string][]string) (bool, bool, error) {
+func fillArtist(ctx context.Context, conn *sql.DB, row store.ArtistCount, albums map[string][]string, log func(string)) (bool, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, false, err
+	}
 	artist := row.Artist
 	mbid, _ := enrich.CachedMBID(conn, artist)
 	info, err := enrich.MBArtistGenres(artist, albums[artist], mbid)
-	if err != nil || info == nil {
+	if err != nil {
+		if log != nil {
+			log("musicbrainz: artist " + artist + ": " + err.Error())
+		}
 		return false, false, nil
+	}
+	if info == nil {
+		return false, false, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, false, err
 	}
 	genresJSON, err := json.Marshal(info.Genres)
 	if err != nil {
@@ -201,7 +215,10 @@ func votesFromMaps(entries []map[string]any) []enrich.GenreVote {
 	return out
 }
 
-func fillRelease(conn *sql.DB, releaseID string, trackIDs []string, fresh map[string]struct{}) (bool, []string, bool, error) {
+func fillRelease(ctx context.Context, conn *sql.DB, releaseID string, trackIDs []string, fresh map[string]struct{}, log func(string)) (bool, []string, bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, nil, false, err
+	}
 	cached, err := store.CachedReleaseGenres(conn, releaseID)
 	if err != nil {
 		return false, nil, false, err
@@ -225,7 +242,13 @@ func fillRelease(conn *sql.DB, releaseID string, trackIDs []string, fresh map[st
 	}
 	entries, err := enrich.MBReleaseGenres(releaseID)
 	if err != nil {
+		if log != nil {
+			log("musicbrainz: release " + releaseID + ": " + err.Error())
+		}
 		return false, nil, true, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return false, nil, true, err
 	}
 	labels := canonicalLabels(entries)
 	data, _ := json.Marshal(entries)
@@ -257,9 +280,11 @@ type releaseUnit struct {
 }
 
 func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
-	_ = ctx
 	if log == nil {
 		log = func(string) {}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	todo, err := artistsWithoutMBGenres(conn)
 	if err != nil {
@@ -301,7 +326,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 	for id := range byRelease {
 		releaseIDs = append(releaseIDs, id)
 	}
-	sortStrings(releaseIDs)
+	sort.Strings(releaseIDs)
 	for _, id := range releaseIDs {
 		work = append(work, workItem{kind: "release", release: id})
 	}
@@ -318,6 +343,9 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 	artistsDone, releasesDone, failures, requests, streak := 0, 0, 0, 0, 0
 	aborted := false
 	for i, item := range batch {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		var answered bool
 		var requested bool
 		var labels []string
@@ -325,7 +353,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 		if item.kind == "artist" {
 			artistsDone++
 			var err error
-			answered, hadGenres, err = fillArtist(conn, *item.artist, albumsByArtist)
+			answered, hadGenres, err = fillArtist(ctx, conn, *item.artist, albumsByArtist, log)
 			if err != nil {
 				return nil, err
 			}
@@ -333,7 +361,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 		} else {
 			releasesDone++
 			var err error
-			answered, labels, requested, err = fillRelease(conn, item.release, byRelease[item.release], fresh)
+			answered, labels, requested, err = fillRelease(ctx, conn, item.release, byRelease[item.release], fresh, log)
 			if err != nil {
 				return nil, err
 			}
@@ -364,6 +392,9 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 			break
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if aborted {
 		return nil, fmt.Errorf("musicbrainz unavailable: %d of %d lookup(s) failed", failures, requests)
 	}
@@ -378,18 +409,10 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 			return nil, err
 		}
 		if inferred > 0 {
-			log("musicbrainz inferred " + itoa(inferred) + " track(s) from their artist")
+			log("musicbrainz inferred " + strconv.Itoa(inferred) + " track(s) from their artist")
 		}
 	}
 	return map[string]any{"artists": artistsDone, "found": found, "releases": releasesDone,
 		"release_found": releaseFound, "tracks_from_release": releaseTracks,
 		"inferred": inferred, "failed": failures, "remaining": remaining}, nil
-}
-
-func sortStrings(values []string) {
-	for i := 1; i < len(values); i++ {
-		for j := i; j > 0 && values[j] < values[j-1]; j-- {
-			values[j], values[j-1] = values[j-1], values[j]
-		}
-	}
 }

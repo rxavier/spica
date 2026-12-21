@@ -42,9 +42,11 @@ func yearForUnit(u years.Unit) (string, int, error) {
 }
 
 func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
-	_ = ctx
 	if log == nil {
 		log = func(string) {}
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	todo, err := years.Units(conn)
 	if err != nil {
@@ -67,10 +69,16 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	filledUnits, filledTracks, failures, requests, streak := 0, 0, 0, 0, 0
 	aborted := false
 	for i, unit := range batch {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		if unit.Kind != "track" {
 			requests++
 		}
 		mbid, year, err := yearForUnit(unit)
+		if cerr := ctx.Err(); cerr != nil {
+			return nil, cerr
+		}
 		// A provider error means the question could not be asked; it is retried
 		// by the next slice rather than cached as a miss.
 		answer := err == nil
@@ -107,6 +115,9 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 			break
 		}
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if aborted {
 		return nil, fmt.Errorf("musicbrainz unavailable: %d of %d release year lookup(s) failed", failures, requests)
 	}
@@ -115,7 +126,10 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 			return nil, err
 		}
 	}
-	remaining, _ := years.Units(conn)
+	remaining, err := years.Units(conn)
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{"units": len(batch), "filled": filledUnits, "tracks": filledTracks,
 		"failed": failures, "remaining": len(remaining)}, nil
 }

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"sync"
 	"time"
 
@@ -58,12 +59,14 @@ func tagPending(conn *sql.DB, tagger *models.Tagger, version string, limit int, 
 }
 
 func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
-	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}
 	if !config.Analysis {
 		return map[string]any{"updated": 0, "embedded": 0, "note": "audio analysis is off"}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	featureStore, err := features.Connect("", true, false)
 	if err != nil || featureStore == nil {
@@ -75,8 +78,14 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	rankerDir, err := models.FetchRanker(config.RankerDir, log)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	ranker, err := models.LoadRanker(rankerDir)
@@ -87,8 +96,14 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if err != nil {
 		return nil, err
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	embedded, err := analyzer.EmbedPending(featureStore, ranker, model, config.AnalysisSlice)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	_ = jobs.Progress(conn, jobID, 2, 2)
@@ -97,21 +112,26 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		return nil, err
 	}
 	if remaining > 0 {
-		log("reembed: " + itoa(remaining) + " track(s) left")
+		log("reembed: " + strconv.Itoa(remaining) + " track(s) left")
 	}
 	return map[string]any{"updated": updated, "embedded": embedded, "remaining": remaining}, nil
 }
 
 func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
-	_ = ctx
 	if log == nil {
 		log = func(string) {}
 	}
 	if !config.Analysis {
 		return map[string]any{"tagged": 0, "note": "audio analysis is off"}, nil
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	taggerDir, err := models.FetchTagger(config.TaggerDir, log)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	tagger, err := models.LoadTagger(taggerDir)
@@ -129,8 +149,14 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	}
 	version := features.TagVersion(modelID)
 	_ = jobs.Progress(conn, jobID, 0, 2)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	tagged, err := tagPending(featureStore, tagger, version, config.AnalysisSlice, log)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	_ = jobs.Progress(conn, jobID, 1, 2)
@@ -139,7 +165,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 		return nil, err
 	}
 	if remaining > 0 {
-		log("retag: " + itoa(remaining) + " track(s) left")
+		log("retag: " + strconv.Itoa(remaining) + " track(s) left")
 	}
 	_ = jobs.Progress(conn, jobID, 2, 2)
 	return map[string]any{"tagged": tagged, "version": version, "remaining": remaining}, nil
@@ -220,10 +246,11 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return nil, err
 	}
 	total := len(rows)
-	_ = jobs.Progress(conn, jobID, 0, total)
+	if err := jobs.Progress(conn, jobID, 0, total); err != nil {
+		log("analysis: progress: " + err.Error())
+	}
 	done, failed, skipped := 0, 0, 0
-	var errorsMu sync.Mutex
-	errs := make([]string, 0)
+	firstErr := ""
 	started := time.Now()
 	analysis := &analyzer.Analyzer{
 		Binary: binary, Ranker: ranker, Tagger: tagger, Model: model,
@@ -242,9 +269,12 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		if workers < 1 {
 			workers = 1
 		}
-		var wg sync.WaitGroup
-		var progressMu sync.Mutex
-		completed := 0
+		var (
+			wg          sync.WaitGroup
+			progressMu  sync.Mutex
+			progressLog sync.Once
+			completed   int
+		)
 		taskCh := make(chan int)
 		for w := 0; w < workers; w++ {
 			wg.Add(1)
@@ -253,26 +283,36 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 				for idx := range taskCh {
 					task := tasks[idx]
 					err := safeAnalyzeOne(ctx, featureStore, analysis, task, log)
+					var silent *analyzer.SilentAudioError
+					isSilent := err != nil && errors.As(err, &silent)
 					progressMu.Lock()
 					if err != nil {
-						var silent *analyzer.SilentAudioError
-						if errors.As(err, &silent) {
-							_ = features.SaveSkip(featureStore, task.TrackID, err.Error(), "")
+						if isSilent {
 							skipped++
-							log("analysis: " + task.TrackID + ": silent audio, skipped")
 						} else {
 							failed++
-							errorsMu.Lock()
-							errs = append(errs, err.Error())
-							errorsMu.Unlock()
-							log("analysis: " + task.TrackID + ": " + err.Error())
+							if firstErr == "" {
+								firstErr = err.Error()
+							}
 						}
 					} else {
 						done++
 					}
 					completed++
-					_ = jobs.Progress(conn, jobID, completed, total)
+					progress := completed
 					progressMu.Unlock()
+
+					if isSilent {
+						if saveErr := features.SaveSkip(featureStore, task.TrackID, err.Error(), ""); saveErr != nil {
+							log("analysis: " + task.TrackID + ": save skip: " + saveErr.Error())
+						}
+						log("analysis: " + task.TrackID + ": silent audio, skipped")
+					} else if err != nil {
+						log("analysis: " + task.TrackID + ": " + err.Error())
+					}
+					if progressErr := jobs.Progress(conn, jobID, progress, total); progressErr != nil {
+						progressLog.Do(func() { log("analysis: progress: " + progressErr.Error()) })
+					}
 				}
 			}()
 		}
@@ -287,8 +327,14 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		close(taskCh)
 		wg.Wait()
 	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	embedded, err := analyzer.EmbedPending(featureStore, ranker, model, 0)
 	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	remaining, err := features.Todo(conn, featureStore, -1, "", pending)
@@ -297,8 +343,8 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 	}
 	if total > 0 && done == 0 && failed > 0 {
 		detail := "no track could be analysed"
-		if len(errs) > 0 {
-			detail = errs[0]
+		if firstErr != "" {
+			detail = firstErr
 		}
 		return nil, fmt.Errorf("no track could be analysed (%d failed): %s", failed, detail)
 	}
@@ -351,14 +397,25 @@ func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.An
 	// failure here must never fail the analysis itself.
 	if feature != nil && cues.Available() {
 		row, rerr := store.LoudnessRowByTrack(featureStore, task.TrackID)
-		need := rerr == nil && (row == nil || row.Version != cues.LoudnessVersion ||
-			(feature.MD5 != "" && row.AudioMD5 != feature.MD5))
+		if rerr != nil {
+			if log != nil {
+				log("analysis: loudness " + task.TrackID + ": " + rerr.Error())
+			}
+			return nil
+		}
+		need := row == nil || row.Version != cues.LoudnessVersion ||
+			(feature.MD5 != "" && row.AudioMD5 != feature.MD5)
 		if need {
-			if scan, eerr := cues.Extract(ctx, prepared); eerr == nil {
-				_ = store.InsertLoudness(featureStore,
-					cues.ToRow(task.TrackID, feature.MD5, scan, time.Now().Unix()))
-			} else if log != nil {
-				log("analysis: loudness " + task.TrackID + ": " + eerr.Error())
+			scan, eerr := cues.Extract(ctx, prepared)
+			if eerr != nil {
+				if log != nil {
+					log("analysis: loudness " + task.TrackID + ": " + eerr.Error())
+				}
+			} else if ierr := store.InsertLoudness(featureStore,
+				cues.ToRow(task.TrackID, feature.MD5, scan, time.Now().Unix())); ierr != nil {
+				if log != nil {
+					log("analysis: loudness " + task.TrackID + ": " + ierr.Error())
+				}
 			}
 		}
 	}

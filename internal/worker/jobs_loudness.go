@@ -39,7 +39,9 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return nil, err
 	}
 	total := len(rows)
-	_ = jobs.Progress(conn, jobID, 0, total)
+	if err := jobs.Progress(conn, jobID, 0, total); err != nil {
+		log("loudness: progress: " + err.Error())
+	}
 	if total == 0 {
 		return map[string]any{"tracks": 0, "failed": 0, "remaining": 0}, nil
 	}
@@ -59,13 +61,14 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		workers = total
 	}
 	var (
-		wg         sync.WaitGroup
-		storeMu    sync.Mutex
-		progressMu sync.Mutex
-		errs       []string
-		failed     int
-		done       int
-		completed  int
+		wg          sync.WaitGroup
+		storeMu     sync.Mutex
+		progressMu  sync.Mutex
+		progressLog sync.Once
+		firstErr    string
+		failed      int
+		done        int
+		completed   int
 	)
 	taskCh := make(chan task)
 	for w := 0; w < workers; w++ {
@@ -77,22 +80,34 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 				progressMu.Lock()
 				if err != nil {
 					failed++
-					errs = append(errs, t.ID+": "+err.Error())
-					log("loudness: " + t.ID + ": " + err.Error())
-					// A broken download or unreadable file would otherwise keep
-					// coming back in every slice. Record it like a silent track's
-					// analysis skip; a new LoudnessVersion retries it.
-					if ctx.Err() == nil {
-						storeMu.Lock()
-						_ = features.SaveSkip(featureStore, t.ID, err.Error(), cues.LoudnessVersion)
-						storeMu.Unlock()
+					if firstErr == "" {
+						firstErr = t.ID + ": " + err.Error()
 					}
 				} else {
 					done++
 				}
 				completed++
-				_ = jobs.Progress(conn, jobID, completed, total)
+				progress := completed
 				progressMu.Unlock()
+
+				if err != nil {
+					msg := err.Error()
+					log("loudness: " + t.ID + ": " + msg)
+					// A broken download or unreadable file would otherwise keep
+					// coming back in every slice. Record it like a silent track's
+					// analysis skip; a new LoudnessVersion retries it.
+					if ctx.Err() == nil {
+						storeMu.Lock()
+						saveErr := features.SaveSkip(featureStore, t.ID, msg, cues.LoudnessVersion)
+						storeMu.Unlock()
+						if saveErr != nil {
+							log("loudness: " + t.ID + ": save skip: " + saveErr.Error())
+						}
+					}
+				}
+				if err := jobs.Progress(conn, jobID, progress, total); err != nil {
+					progressLog.Do(func() { log("loudness: progress: " + err.Error()) })
+				}
 			}
 		}()
 	}
@@ -122,7 +137,10 @@ doneTasks:
 		}
 	}
 	if done == 0 && failed > 0 && len(remaining) == 0 {
-		detail := errs[0]
+		detail := firstErr
+		if detail == "" {
+			detail = "unknown error"
+		}
 		return nil, fmt.Errorf("no track loudness could be scanned (%d failed): %s", failed, detail)
 	}
 	return map[string]any{
@@ -164,10 +182,10 @@ func loudnessOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex,
 	})
 }
 
-func missingLoudnessCount(conn, featureStore *sql.DB) int {
+func missingLoudnessCount(conn, featureStore *sql.DB) (int, error) {
 	rows, err := features.LoudnessTodo(conn, featureStore, -1, cues.LoudnessVersion)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return len(rows)
+	return len(rows), nil
 }

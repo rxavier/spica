@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path/filepath"
 	"time"
 
 	"github.com/rxavier/spica/internal/analyzer"
@@ -25,6 +26,8 @@ import (
 const (
 	PollSeconds = 5
 	ModelCheckS = 60
+	ModelScanS  = 900
+	ModelRetryS = 900
 	RetryS      = 3600
 )
 
@@ -216,54 +219,191 @@ func retryDue(conn *sql.DB, kind string, after int64) bool {
 	return time.Now().Unix()-finished > after
 }
 
+// syncModels fetches the pinned ranker and tagger revisions.
+func syncModels(log func(string)) error {
+	if _, err := models.FetchRanker(config.RankerDir, log); err != nil {
+		return err
+	}
+	_, err := models.FetchTagger(config.TaggerDir, log)
+	return err
+}
+
+// queueModelBacklog scans the feature store and queues jobs for the work the
+// installed models imply: re-embed, re-tag and missing loudness scans.
+func queueModelBacklog(conn *sql.DB) error {
+	fs, err := features.Connect("", false, true)
+	if err != nil {
+		return err
+	}
+	if fs == nil {
+		return nil
+	}
+	defer fs.Close()
+	model, err := models.RankerModelID(config.RankerDir)
+	if err != nil {
+		return err
+	}
+	remaining, err := features.CountEmbeddingTodo(fs, model, "")
+	if err != nil {
+		return err
+	}
+	if remaining > 0 {
+		fmt.Printf("%d track(s) to embed for %s — queueing\n", remaining, model)
+		if _, err := jobs.Create(conn, "reembed"); err != nil {
+			return err
+		}
+	}
+	taggerID, err := models.TaggerModelID(config.TaggerDir)
+	if err != nil {
+		return err
+	}
+	if taggerID != "" {
+		version := features.TagVersion(taggerID)
+		pending, err := features.PendingTags(fs, version)
+		if err != nil {
+			return err
+		}
+		if pending > 0 {
+			fmt.Printf("%d track(s) to tag for %s — queueing\n", pending, version)
+			if _, err := jobs.Create(conn, "retag"); err != nil {
+				return err
+			}
+		}
+	}
+	if cues.Available() {
+		missing, err := missingLoudnessCount(conn, fs)
+		if err != nil {
+			return err
+		}
+		if missing > 0 {
+			fmt.Printf("%d track(s) without loudness scans — queueing\n", missing)
+			if _, err := jobs.Create(conn, "loudness"); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
 // QueueModelWork queues the work a changed model implies: re-embed and re-tag.
 func QueueModelWork(conn *sql.DB) {
 	if !config.Analysis {
 		return
 	}
-	if _, err := models.FetchRanker(config.RankerDir, func(s string) { fmt.Println(s) }); err != nil {
+	logf := func(s string) { fmt.Println(s) }
+	if err := syncModels(logf); err != nil {
 		fmt.Printf("model sync failed: %v\n", err)
 		return
 	}
-	if _, err := models.FetchTagger(config.TaggerDir, func(s string) { fmt.Println(s) }); err != nil {
-		fmt.Printf("model sync failed: %v\n", err)
-		return
-	}
-	fs, err := features.Connect("", false, true)
-	if err != nil || fs == nil {
-		return
-	}
-	defer fs.Close()
-	model, err := models.RankerModelID(config.RankerDir)
-	if err != nil {
-		return
-	}
-	remaining, err := features.CountEmbeddingTodo(fs, model, "")
-	if err != nil {
+	if err := queueModelBacklog(conn); err != nil {
 		fmt.Printf("model caches: %v\n", err)
+	}
+}
+
+// modelWatcher tracks the installed model revisions so the idle loop only syncs
+// when a pin or the live model link actually changes, and only scans the
+// feature store periodically instead of every poll.
+type modelWatcher struct {
+	synced   map[string]string
+	lastScan int64
+	retryAt  int64
+}
+
+func modelStateKey(kind, directory string) (string, error) {
+	revision, err := models.Revision(kind, "")
+	if err != nil {
+		return "", err
+	}
+	ready := true
+	for _, name := range models.FilesForKind(kind) {
+		info, statErr := os.Stat(filepath.Join(directory, name))
+		if statErr != nil || !info.Mode().IsRegular() {
+			ready = false
+			break
+		}
+	}
+	link, _ := os.Readlink(directory)
+	return fmt.Sprintf("%s|%t|%s", revision, ready, link), nil
+}
+
+func modelStateKeys() (map[string]string, error) {
+	keys := make(map[string]string, 2)
+	for _, item := range []struct {
+		kind string
+		dir  string
+	}{
+		{models.KindRanker, config.RankerDir},
+		{models.KindTagger, config.TaggerDir},
+	} {
+		key, err := modelStateKey(item.kind, item.dir)
+		if err != nil {
+			return nil, err
+		}
+		keys[item.kind] = key
+	}
+	return keys, nil
+}
+
+func sameModelKeys(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for kind, value := range a {
+		if b[kind] != value {
+			return false
+		}
+	}
+	return true
+}
+
+func newModelWatcher(conn *sql.DB) *modelWatcher {
+	w := &modelWatcher{}
+	if !config.Analysis {
+		return w
+	}
+	now := time.Now().Unix()
+	logf := func(s string) { fmt.Println(s) }
+	if err := syncModels(logf); err != nil {
+		fmt.Printf("model sync failed: %v\n", err)
+		w.retryAt = now + ModelRetryS
+		return w
+	}
+	w.synced, _ = modelStateKeys()
+	w.lastScan = now
+	if err := queueModelBacklog(conn); err != nil {
+		fmt.Printf("model caches: %v\n", err)
+	}
+	return w
+}
+
+func (w *modelWatcher) poll(conn *sql.DB, now int64) {
+	if !config.Analysis {
 		return
 	}
-	if remaining > 0 {
-		fmt.Printf("%d track(s) to embed for %s — queueing\n", remaining, model)
-		_, _ = jobs.Create(conn, "reembed")
-	}
-	taggerID, err := models.TaggerModelID(config.TaggerDir)
-	if err == nil && taggerID != "" {
-		version := features.TagVersion(taggerID)
-		pending, err := features.PendingTags(fs, version)
-		if err != nil {
-			fmt.Printf("model caches: %v\n", err)
+	keys, keyErr := modelStateKeys()
+	changed := keyErr != nil || !sameModelKeys(keys, w.synced)
+	if changed && now >= w.retryAt {
+		if keyErr != nil {
+			fmt.Printf("model check failed: %v\n", keyErr)
+		}
+		logf := func(s string) { fmt.Println(s) }
+		if err := syncModels(logf); err != nil {
+			fmt.Printf("model sync failed: %v\n", err)
+			w.retryAt = now + ModelRetryS
 			return
 		}
-		if pending > 0 {
-			fmt.Printf("%d track(s) to tag for %s — queueing\n", pending, version)
-			_, _ = jobs.Create(conn, "retag")
+		w.retryAt = 0
+		w.synced, _ = modelStateKeys()
+		w.lastScan = now
+		if err := queueModelBacklog(conn); err != nil {
+			fmt.Printf("model caches: %v\n", err)
 		}
+		return
 	}
-	if cues.Available() {
-		if missing := missingLoudnessCount(conn, fs); missing > 0 {
-			fmt.Printf("%d track(s) without loudness scans — queueing\n", missing)
-			_, _ = jobs.Create(conn, "loudness")
+	if now-w.lastScan >= ModelScanS {
+		w.lastScan = now
+		if err := queueModelBacklog(conn); err != nil {
+			fmt.Printf("model caches: %v\n", err)
 		}
 	}
 }
@@ -322,7 +462,7 @@ func MainContext(ctx context.Context) int {
 	if err := features.EnsureExistingStore(); err != nil {
 		fmt.Printf("analysis store migration: %v\n", err)
 	}
-	QueueModelWork(conn)
+	modelWatch := newModelWatcher(conn)
 	fmt.Printf("worker ready — polling for jobs every %ds\n", PollSeconds)
 	lastStale := int64(0)
 	lastIdle := int64(0)
@@ -362,8 +502,9 @@ func MainContext(ctx context.Context) int {
 		}
 		if job == nil {
 			if time.Now().Unix()-lastModels > ModelCheckS {
-				lastModels = time.Now().Unix()
-				QueueModelWork(conn)
+				now := time.Now().Unix()
+				lastModels = now
+				modelWatch.poll(conn, now)
 			}
 			if time.Now().Unix()-lastIdle > int64(config.RefreshCheckS) {
 				lastIdle = time.Now().Unix()
@@ -408,6 +549,12 @@ func MainContext(ctx context.Context) int {
 			}
 		}
 		lastIdle = 0
+		if err == nil {
+			// Let the next idle tick check the backlog without waiting for the
+			// periodic scan interval after a job changed library or model state.
+			modelWatch.lastScan = 0
+			lastModels = 0
+		}
 	}
 }
 

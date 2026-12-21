@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -167,5 +168,80 @@ func TestPoolWriteErrorsAreReturned(t *testing.T) {
 		if strings.Contains(line, "skipped past") || strings.Contains(line, "back at the head") {
 			t.Fatalf("logged success after failed write: %q", line)
 		}
+	}
+}
+
+func TestConcurrentPoolMutationsSerialize(t *testing.T) {
+	oldState, oldAnalysis := config.StateDir, config.Analysis
+	config.StateDir = t.TempDir()
+	config.Analysis = false
+	defer func() {
+		cues.ResetStore()
+		config.StateDir, config.Analysis = oldState, oldAnalysis
+	}()
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := []string{
+		"http://n/rest/stream?id=one",
+		"http://n/rest/stream?id=two",
+		"http://n/rest/stream?id=three",
+	}
+	if err := os.WriteFile(st.PoolFile(), []byte(strings.Join(initial, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const workers = 48
+	start := make(chan struct{})
+	errCh := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			switch i % 4 {
+			case 0:
+				if _, err := rotateAfter(st, "one"); err != nil {
+					errCh <- err
+				}
+			case 1:
+				if _, err := rotateTo(st, "two"); err != nil {
+					errCh <- err
+				}
+			case 2:
+				if err := ApplyCues([]*config.Station{st}, nil); err != nil {
+					errCh <- err
+				}
+			case 3:
+				if err := SkipPast([]*config.Station{st}, "three", nil); err != nil {
+					errCh <- err
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent pool mutation: %v", err)
+	}
+	lines, err := readPool(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != len(initial) {
+		t.Fatalf("pool has %d lines, want %d: %v", len(lines), len(initial), lines)
+	}
+	seen := map[string]bool{}
+	for _, line := range lines {
+		id := subsonic.SongID(line)
+		if id == "" || seen[id] {
+			t.Fatalf("bad pool line %q in %v", line, lines)
+		}
+		seen[id] = true
+	}
+	if _, err := os.Stat(st.PoolFile() + ".tmp"); !os.IsNotExist(err) {
+		t.Fatalf("temporary pool file left behind: %v", err)
 	}
 }
