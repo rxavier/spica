@@ -153,16 +153,11 @@ type RequestOptions struct {
 	Attempts int
 }
 
-// HTTPJSON performs one provider HTTP call: JSON out, retries only on transient
-// failures. Retryable statuses and network/parse errors wait 2s, then 6s, then
-// give up with the last error. Throttling stays with the caller because each
+// HTTPJSONContext performs one provider HTTP call: JSON out, retries only on
+// transient failures. Retryable statuses and network/parse errors wait 2s, then
+// 6s, then give up with the last error. Cancellation stops an in-flight request
+// or retry wait promptly. Throttling stays with the caller because each
 // provider has its own rate.
-func HTTPJSON(rawURL string, opts RequestOptions) (any, error) {
-	return HTTPJSONContext(context.Background(), rawURL, opts)
-}
-
-// HTTPJSONContext is HTTPJSON with the caller's context: cancellation stops an
-// in-flight request or retry wait promptly.
 func HTTPJSONContext(ctx context.Context, rawURL string, opts RequestOptions) (any, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -243,18 +238,6 @@ func HTTPJSONContext(ctx context.Context, rawURL string, opts RequestOptions) (a
 	return nil, last
 }
 
-func httpJSONDefaultContext(ctx context.Context, rawURL string, headers map[string]string, data []byte, timeout time.Duration) (any, error) {
-	return HTTPJSONContext(ctx, rawURL, RequestOptions{Headers: headers, Data: data, Timeout: timeout, Attempts: 1})
-}
-
-func getJSON(rawURL string, headers map[string]string, timeout time.Duration) (any, error) {
-	return httpJSONDefaultContext(context.Background(), rawURL, headers, nil, timeout)
-}
-
-func postJSON(rawURL string, payload any, headers map[string]string, timeout time.Duration) (any, error) {
-	return postJSONContext(context.Background(), rawURL, payload, headers, timeout)
-}
-
 func postJSONContext(ctx context.Context, rawURL string, payload any, headers map[string]string, timeout time.Duration) (any, error) {
 	data, err := json.Marshal(payload)
 	if err != nil {
@@ -264,7 +247,7 @@ func postJSONContext(ctx context.Context, rawURL string, payload any, headers ma
 	for k, v := range headers {
 		merged[k] = v
 	}
-	return httpJSONDefaultContext(ctx, rawURL, merged, data, timeout)
+	return HTTPJSONContext(ctx, rawURL, RequestOptions{Headers: merged, Data: data, Timeout: timeout, Attempts: 1})
 }
 
 func defaultMBGet(rawURL string) (any, error) {
@@ -389,17 +372,8 @@ func encodeOrdered(pairs ...string) string {
 
 // ---------------------------------------------------------------- providers
 
-// MBReleaseArtist maps an album MBID to its (artist MBID, artist name). One
+// MBReleaseArtistE maps an album MBID to its (artist MBID, artist name). One
 // call per album, not per track. Returns empty strings on any failure.
-func MBReleaseArtist(mbzAlbumID string) (string, string) {
-	id, name, err := MBReleaseArtistE(mbzAlbumID)
-	if err != nil {
-		return "", ""
-	}
-	return id, name
-}
-
-// MBReleaseArtistE is MBReleaseArtist with the provider error intact.
 func MBReleaseArtistE(mbzAlbumID string) (string, string, error) {
 	return mbReleaseArtistContext(context.Background(), mbzAlbumID)
 }
@@ -427,15 +401,11 @@ func mbReleaseArtistContext(ctx context.Context, mbzAlbumID string) (string, str
 	return "", "", nil
 }
 
-// MBRecordingYear returns the earliest official release year for a recording.
+// MBRecordingYearContext returns the earliest official release year for a
+// recording, honouring caller cancellation.
 //
 // 0 means MusicBrainz has no release date for it; a non-nil error means the
 // request failed, which must not be cached as a miss.
-func MBRecordingYear(mbzRecordingID string) (int, error) {
-	return MBRecordingYearContext(context.Background(), mbzRecordingID)
-}
-
-// MBRecordingYearContext is MBRecordingYear with caller cancellation.
 func MBRecordingYearContext(ctx context.Context, mbzRecordingID string) (int, error) {
 	if mbzRecordingID == "" {
 		return 0, nil
@@ -509,15 +479,11 @@ func phrase(text string) string {
 	return strings.ReplaceAll(text, `"`, `\"`)
 }
 
-// MBReleaseYear returns (release-group id, first-release year) for a release.
-// The release's own date is the edition we own; the release group's
-// first-release-date is the album's original year. ("", 0, nil) is a working
-// request with no date; a non-nil error is a failed request.
-func MBReleaseYear(releaseMBID string) (string, int, error) {
-	return MBReleaseYearContext(context.Background(), releaseMBID)
-}
-
-// MBReleaseYearContext is MBReleaseYear with caller cancellation.
+// MBReleaseYearContext returns (release-group id, first-release year) for a
+// release, honouring caller cancellation. The release's own date is the edition
+// we own; the release group's first-release-date is the album's original year.
+// ("", 0, nil) is a working request with no date; a non-nil error is a failed
+// request.
 func MBReleaseYearContext(ctx context.Context, releaseMBID string) (string, int, error) {
 	if releaseMBID == "" {
 		return "", 0, nil
@@ -549,14 +515,9 @@ type GenreVote struct {
 	Votes int    `json:"votes"`
 }
 
-// MBReleaseGenres returns (name, votes) genre labels for a release's group, or
-// a non-nil error when unreachable. The group's own genres are preferred; tags
-// are used when nobody filed genres.
-func MBReleaseGenres(releaseMBID string) ([]GenreVote, error) {
-	return MBReleaseGenresContext(context.Background(), releaseMBID)
-}
-
-// MBReleaseGenresContext is MBReleaseGenres with caller cancellation.
+// MBReleaseGenresContext returns (name, votes) genre labels for a release's
+// group, or a non-nil error when unreachable. The group's own genres are
+// preferred; tags are used when nobody filed genres.
 func MBReleaseGenresContext(ctx context.Context, releaseMBID string) ([]GenreVote, error) {
 	if releaseMBID == "" {
 		return []GenreVote{}, nil
@@ -589,15 +550,10 @@ func MBReleaseGenresContext(ctx context.Context, releaseMBID string) ([]GenreVot
 	return out, nil
 }
 
-// MBSearchReleaseYear finds a release by artist and album name, then takes its
-// release-group year. Only a strong hit (NameMatchScore) is allowed to become a
-// year. (\"\", 0, nil) means a working search with no confident hit; an error
-// means a failed request.
-func MBSearchReleaseYear(artist, album string) (string, int, error) {
-	return MBSearchReleaseYearContext(context.Background(), artist, album)
-}
-
-// MBSearchReleaseYearContext is MBSearchReleaseYear with caller cancellation.
+// MBSearchReleaseYearContext finds a release by artist and album name, then
+// takes its release-group year, honouring caller cancellation. Only a strong
+// hit (NameMatchScore) is allowed to become a year. ("", 0, nil) means a
+// working search with no confident hit; an error means a failed request.
 func MBSearchReleaseYearContext(ctx context.Context, artist, album string) (string, int, error) {
 	if artist == "" || album == "" {
 		return "", 0, nil
@@ -622,13 +578,8 @@ func MBSearchReleaseYearContext(ctx context.Context, artist, album string) (stri
 	return "", 0, nil
 }
 
-// MBSearchRecordingYear finds a recording by artist and title, then takes its
-// earliest release year.
-func MBSearchRecordingYear(artist, title string) (string, int, error) {
-	return MBSearchRecordingYearContext(context.Background(), artist, title)
-}
-
-// MBSearchRecordingYearContext is MBSearchRecordingYear with caller cancellation.
+// MBSearchRecordingYearContext finds a recording by artist and title, then
+// takes its earliest release year, honouring caller cancellation.
 func MBSearchRecordingYearContext(ctx context.Context, artist, title string) (string, int, error) {
 	if artist == "" || title == "" {
 		return "", 0, nil
@@ -684,17 +635,9 @@ func RememberMBIDAt(conn *sql.DB, name, mbid, source string, fetchedAt int64) er
 	return store.RememberMBID(conn, name, mbid, source, fetchedAt)
 }
 
-// NavidromeArtistMBID returns the artist's MusicBrainz id straight out of
-// Navidrome, or "". Most libraries already carry this on getArtist.
-func NavidromeArtistMBID(artistID string) string {
-	mbid, err := NavidromeArtistMBIDContext(context.Background(), artistID)
-	if err != nil {
-		return ""
-	}
-	return mbid
-}
-
-// NavidromeArtistMBIDContext is NavidromeArtistMBID with caller cancellation.
+// NavidromeArtistMBIDContext returns the artist's MusicBrainz id straight out
+// of Navidrome, or "" if it has none. Most libraries already carry this on
+// getArtist.
 func NavidromeArtistMBIDContext(ctx context.Context, artistID string) (string, error) {
 	if artistID == "" {
 		return "", nil
@@ -713,14 +656,10 @@ type ListenCount struct {
 	Source    string `json:"source"`
 }
 
-// LBPopularity returns ListenBrainz listen counts for a batch of recordings,
-// keyed by recording MBID. A failed request returns the provider error so the
-// caller retries the job instead of caching a batch with zero rows.
-func LBPopularity(mbids []string) (map[string]ListenCount, error) {
-	return LBPopularityContext(context.Background(), mbids)
-}
-
-// LBPopularityContext is LBPopularity with caller cancellation.
+// LBPopularityContext returns ListenBrainz listen counts for a batch of
+// recordings, keyed by recording MBID, honouring caller cancellation. A failed
+// request returns the provider error so the caller retries the job instead of
+// caching a batch with zero rows.
 func LBPopularityContext(ctx context.Context, mbids []string) (map[string]ListenCount, error) {
 	out := map[string]ListenCount{}
 	if len(mbids) == 0 {
@@ -832,16 +771,12 @@ func releaseTitles(ctx context.Context, mbid string) map[string]bool {
 	return out
 }
 
-// MBArtistGenres returns MusicBrainz genres for an artist, most voted first.
+// MBArtistGenresContext returns MusicBrainz genres for an artist, most voted
+// first, honouring caller cancellation.
 //
 // With mbid — the id Navidrome already carries for the artist — this is one
 // lookup instead of a search. nil result means the question could not be asked
 // (timeout, limiter outage); an empty Genres slice is a definitive answer.
-func MBArtistGenres(artist string, albums []string, mbid string) (*ArtistGenres, error) {
-	return MBArtistGenresContext(context.Background(), artist, albums, mbid)
-}
-
-// MBArtistGenresContext is MBArtistGenres with caller cancellation.
 func MBArtistGenresContext(ctx context.Context, artist string, albums []string, mbid string) (*ArtistGenres, error) {
 	if artist == "" {
 		return nil, nil

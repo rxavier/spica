@@ -15,7 +15,6 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
@@ -73,7 +72,8 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		return map[string]any{"updated": 0, "embedded": 0, "note": "could not open the feature store"}, nil
 	}
 	defer featureStore.Close()
-	reportProgress(conn, jobID, 0, 2, log)
+	reporter := newProgressReporter(conn, jobID, 2, log)
+	reporter.report(0)
 	updated, err := features.SyncYears(conn, featureStore, "")
 	if err != nil {
 		return nil, err
@@ -106,7 +106,7 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	reportProgress(conn, jobID, 2, 2, log)
+	reporter.report(2)
 	remaining, err := features.CountEmbeddingTodo(featureStore, model, "")
 	if err != nil {
 		return nil, err
@@ -148,7 +148,8 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 		return nil, err
 	}
 	version := features.TagVersion(modelID)
-	reportProgress(conn, jobID, 0, 2, log)
+	reporter := newProgressReporter(conn, jobID, 2, log)
+	reporter.report(0)
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -159,7 +160,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	reportProgress(conn, jobID, 1, 2, log)
+	reporter.report(1)
 	remaining, err := features.PendingTags(featureStore, version)
 	if err != nil {
 		return nil, err
@@ -167,7 +168,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if remaining > 0 {
 		log("retag: " + strconv.Itoa(remaining) + " track(s) left")
 	}
-	reportProgress(conn, jobID, 2, 2, log)
+	reporter.report(2)
 	return map[string]any{"tagged": tagged, "version": version, "remaining": remaining}, nil
 }
 
@@ -247,9 +248,8 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return nil, err
 	}
 	total := len(rows)
-	if err := jobs.Progress(conn, jobID, 0, total); err != nil {
-		log("analysis: progress: " + err.Error())
-	}
+	reporter := newProgressReporter(conn, jobID, total, log)
+	reporter.report(0)
 	done, failed, skipped := 0, 0, 0
 	firstErr := ""
 	started := time.Now()
@@ -271,10 +271,9 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 			workers = 1
 		}
 		var (
-			wg          sync.WaitGroup
-			progressMu  sync.Mutex
-			progressLog sync.Once
-			completed   int
+			wg         sync.WaitGroup
+			progressMu sync.Mutex
+			completed  int
 		)
 		taskCh := make(chan int)
 		for w := 0; w < workers; w++ {
@@ -283,7 +282,9 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 				defer wg.Done()
 				for idx := range taskCh {
 					task := tasks[idx]
-					err := safeAnalyzeOne(ctx, featureStore, analysis, task, cuesReady, log)
+					err := runTask(func() error {
+						return analyzeOne(ctx, featureStore, analysis, task, cuesReady, log)
+					})
 					var silent *analyzer.SilentAudioError
 					isSilent := err != nil && errors.As(err, &silent)
 					progressMu.Lock()
@@ -311,9 +312,7 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 					} else if err != nil {
 						log("analysis: " + task.TrackID + ": " + err.Error())
 					}
-					if progressErr := jobs.Progress(conn, jobID, progress, total); progressErr != nil {
-						progressLog.Do(func() { log("analysis: progress: " + progressErr.Error()) })
-					}
+					reporter.report(progress)
 				}
 			}()
 		}
@@ -354,10 +353,6 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		"embedded": embedded, "remaining": len(remaining), "waiting_for_years": len(pending),
 		"seconds": int(time.Since(started).Seconds()),
 	}, nil
-}
-
-func safeAnalyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, cuesReady bool, log func(string)) error {
-	return runTask(func() error { return analyzeOne(ctx, featureStore, analysis, task, cuesReady, log) })
 }
 
 // runTask turns a panic in a per-track analysis goroutine into a normal error

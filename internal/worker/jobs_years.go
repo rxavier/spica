@@ -57,14 +57,8 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if len(batch) > batchSize {
 		batch = batch[:batchSize]
 	}
-	progressWarned := false
-	progress := func(done int) {
-		if err := jobs.Progress(conn, jobID, done, len(batch)); err != nil && !progressWarned {
-			progressWarned = true
-			log("years: progress: " + err.Error())
-		}
-	}
-	progress(0)
+	reporter := newProgressReporter(conn, jobID, len(batch), log)
+	reporter.report(0)
 	if total == 0 {
 		return map[string]any{"units": 0, "filled": 0, "tracks": 0, "remaining": 0,
 			"note": "every year is checked"}, nil
@@ -109,7 +103,7 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 				filledTracks += len(unit.TrackIDs)
 			}
 		}
-		progress(i + 1)
+		reporter.report(i + 1)
 		if (i+1)%20 == 0 || i+1 == len(batch) {
 			log(fmt.Sprintf("years %d/%d units (%d tracks, %d found)", i+1, len(batch), filledTracks, filledUnits))
 		}

@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/analyzer"
@@ -169,14 +170,26 @@ func mapBool(m map[string]any, key string) bool {
 	return false
 }
 
-// reportProgress updates job progress and logs a write failure without
-// aborting the job.
-func reportProgress(conn *sql.DB, jobID int64, done, total int, log func(string)) {
-	if err := jobs.Progress(conn, jobID, done, total); err != nil {
-		if log == nil {
-			log = func(string) {}
-		}
-		log("progress: " + err.Error())
+// progressReporter updates job progress and logs the first write failure once
+// without aborting the job.
+type progressReporter struct {
+	conn  *sql.DB
+	jobID int64
+	total int
+	log   func(string)
+	warn  sync.Once
+}
+
+func newProgressReporter(conn *sql.DB, jobID int64, total int, log func(string)) *progressReporter {
+	if log == nil {
+		log = func(string) {}
+	}
+	return &progressReporter{conn: conn, jobID: jobID, total: total, log: log}
+}
+
+func (p *progressReporter) report(done int) {
+	if err := jobs.Progress(p.conn, p.jobID, done, p.total); err != nil {
+		p.warn.Do(func() { p.log("progress: " + err.Error()) })
 	}
 }
 
@@ -228,11 +241,6 @@ func retryDue(conn *sql.DB, kind string, after int64) bool {
 		finished = *last.FinishedAt
 	}
 	return time.Now().Unix()-finished > after
-}
-
-// syncModels fetches the pinned ranker and tagger revisions.
-func syncModels(log func(string)) error {
-	return models.SyncPinned(log)
 }
 
 // queueModelBacklog scans the feature store and queues jobs for the work the
@@ -298,7 +306,7 @@ func QueueModelWork(conn *sql.DB) {
 		return
 	}
 	logf := func(s string) { fmt.Println(s) }
-	if err := syncModels(logf); err != nil {
+	if err := models.SyncPinned(logf); err != nil {
 		fmt.Printf("model sync failed: %v\n", err)
 		return
 	}
@@ -370,7 +378,7 @@ func newModelWatcher(conn *sql.DB) *modelWatcher {
 	}
 	now := time.Now().Unix()
 	logf := func(s string) { fmt.Println(s) }
-	if err := syncModels(logf); err != nil {
+	if err := models.SyncPinned(logf); err != nil {
 		fmt.Printf("model sync failed: %v\n", err)
 		w.retryAt = now + ModelRetryS
 		return w
@@ -394,7 +402,7 @@ func (w *modelWatcher) poll(conn *sql.DB, now int64) {
 			fmt.Printf("model check failed: %v\n", keyErr)
 		}
 		logf := func(s string) { fmt.Println(s) }
-		if err := syncModels(logf); err != nil {
+		if err := models.SyncPinned(logf); err != nil {
 			fmt.Printf("model sync failed: %v\n", err)
 			w.retryAt = now + ModelRetryS
 			return

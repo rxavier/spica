@@ -18,13 +18,14 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if log == nil {
 		log = func(string) {}
 	}
-	reportProgress(conn, jobID, 0, 2, log)
+	reporter := newProgressReporter(conn, jobID, 2, log)
+	reporter.report(0)
 	log("refresh: indexing the library")
 	indexed, err := navidrome.RebuildIndex(ctx, conn, log, true)
 	if err != nil {
 		return nil, err
 	}
-	reportProgress(conn, jobID, 1, 2, log)
+	reporter.report(1)
 	safe := indexed.Changed && indexed.Failed == 0
 	pruned := 0
 	if indexed.Failed != 0 {
@@ -56,7 +57,7 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 			return nil, err
 		}
 	}
-	reportProgress(conn, jobID, 2, 2, log)
+	reporter.report(2)
 	return map[string]any{
 		"tracks": indexed.Tracks, "pools": counts, "pruned": pruned,
 		"changed": indexed.Changed, "failed": indexed.Failed,

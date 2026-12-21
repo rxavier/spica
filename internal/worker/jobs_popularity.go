@@ -26,7 +26,8 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		return nil, err
 	}
 	total := len(todo)
-	reportProgress(conn, jobID, 0, total, log)
+	reporter := newProgressReporter(conn, jobID, total, log)
+	reporter.report(0)
 	if total == 0 {
 		return map[string]any{"tracks": 0, "note": "every track with an id has a popularity figure"}, nil
 	}
@@ -71,7 +72,7 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		if done > total {
 			done = total
 		}
-		reportProgress(conn, jobID, done, total, log)
+		reporter.report(done)
 		log("popularity: " + strconv.Itoa(done) + "/" + strconv.Itoa(total) + " (" + strconv.Itoa(stored) + " stored)")
 	}
 	if err := ctx.Err(); err != nil {
