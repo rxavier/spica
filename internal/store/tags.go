@@ -119,45 +119,45 @@ func TagForTrack(conn *sql.DB, trackID, version string) (*[9]float32, error) {
 
 // TagsByTrack returns all stored tags for one version keyed by track id.
 func TagsByTrack(conn *sql.DB, version string) (map[string][9]float32, error) {
-	rows, err := conn.Query(
-		"SELECT track_id, "+TagColumns+" FROM track_tags WHERE version = ?", version)
+	type row struct {
+		id     string
+		values [9]float32
+	}
+	found, err := queryRows(conn,
+		"SELECT track_id, "+TagColumns+" FROM track_tags WHERE version = ?",
+		func(rows *sql.Rows) (row, error) {
+			var id sql.NullString
+			values, err := scanTagValues(rows, &id)
+			if err != nil {
+				return row{}, err
+			}
+			return row{id: textValue(id), values: values}, nil
+		}, version)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string][9]float32{}
-	for rows.Next() {
-		var id sql.NullString
-		values, err := scanTagValues(rows, &id)
-		if err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = values
+	for _, r := range found {
+		out[r.id] = r.values
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // PendingTagRows returns feature rows that have no tags for the version.
 func PendingTagRows(conn *sql.DB, version string) ([]PendingTagRow, error) {
-	rows, err := conn.Query(
+	return queryRows(conn,
 		"SELECT f.track_id, f.lowlevel, f.vectors FROM track_features f"+
 			" LEFT JOIN track_tags t ON t.track_id = f.track_id AND t.version = ?"+
-			" WHERE t.track_id IS NULL AND length(f.vectors) > 0", version)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]PendingTagRow, 0)
-	for rows.Next() {
-		var id sql.NullString
-		var row PendingTagRow
-		if err := rows.Scan(&id, &row.Lowlevel, &row.Vectors); err != nil {
-			return nil, err
-		}
-		row.TrackID = textValue(id)
-		out = append(out, row)
-	}
-	return out, rows.Err()
+			" WHERE t.track_id IS NULL AND length(f.vectors) > 0",
+		func(rows *sql.Rows) (PendingTagRow, error) {
+			var id sql.NullString
+			var row PendingTagRow
+			if err := rows.Scan(&id, &row.Lowlevel, &row.Vectors); err != nil {
+				return PendingTagRow{}, err
+			}
+			row.TrackID = textValue(id)
+			return row, nil
+		}, version)
 }
 
 // PendingTagCount counts feature rows with no tags for the version.

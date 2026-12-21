@@ -101,40 +101,51 @@ func scanLoudnessRow(scanner interface{ Scan(...any) error }) (*LoudnessRow, err
 
 // LoudnessRows returns every stored loudness row for the given version.
 func LoudnessRows(conn *sql.DB, version string) (map[string]LoudnessRow, error) {
-	rows, err := conn.Query(
+	found, err := queryRows(conn,
 		"SELECT track_id, audio_md5, version, duration, integrated, true_peak,"+
-			" step_ms, momentary, timestamps, updated_at FROM track_loudness WHERE version = ?", version)
+			" step_ms, momentary, timestamps, updated_at FROM track_loudness WHERE version = ?",
+		func(rows *sql.Rows) (LoudnessRow, error) {
+			row, err := scanLoudnessRow(rows)
+			if err != nil {
+				return LoudnessRow{}, err
+			}
+			return *row, nil
+		}, version)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string]LoudnessRow{}
-	for rows.Next() {
-		row, err := scanLoudnessRow(rows)
-		if err != nil {
-			return nil, err
-		}
-		out[row.TrackID] = *row
+	for _, row := range found {
+		out[row.TrackID] = row
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // LoudnessStates returns every track's stored loudness version and audio md5,
 // so the backfill can find missing, stale or replaced scans without reading
 // the curves.
 func LoudnessStates(conn *sql.DB) (map[string]LoudnessState, error) {
-	rows, err := conn.Query("SELECT track_id, version, audio_md5 FROM track_loudness")
+	type row struct {
+		id    string
+		state LoudnessState
+	}
+	found, err := queryRows(conn, "SELECT track_id, version, audio_md5 FROM track_loudness",
+		func(rows *sql.Rows) (row, error) {
+			var id, version, md5 sql.NullString
+			if err := rows.Scan(&id, &version, &md5); err != nil {
+				return row{}, err
+			}
+			return row{
+				id:    textValue(id),
+				state: LoudnessState{Version: textValue(version), AudioMD5: textValue(md5)},
+			}, nil
+		})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string]LoudnessState{}
-	for rows.Next() {
-		var id, version, md5 sql.NullString
-		if err := rows.Scan(&id, &version, &md5); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = LoudnessState{Version: textValue(version), AudioMD5: textValue(md5)}
+	for _, r := range found {
+		out[r.id] = r.state
 	}
-	return out, rows.Err()
+	return out, nil
 }

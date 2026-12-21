@@ -23,6 +23,22 @@ func withTx(conn *sql.DB, fn func(*sql.Tx) error) error {
 	return tx.Commit()
 }
 
+// txValue runs fn in a transaction and returns its value, or the zero value on
+// error.
+func txValue[T any](conn *sql.DB, fn func(*sql.Tx) (T, error)) (T, error) {
+	var out T
+	err := withTx(conn, func(tx *sql.Tx) error {
+		var err error
+		out, err = fn(tx)
+		return err
+	})
+	if err != nil {
+		var zero T
+		return zero, err
+	}
+	return out, nil
+}
+
 // nullableFloat converts an optional Go value to a driver argument.
 func nullableFloat(v *float64) any {
 	if v == nil {

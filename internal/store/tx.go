@@ -20,33 +20,24 @@ func SetMetaTx(tx *sql.Tx, key, value string) error {
 
 // ReplaceTracksTx replaces tracks inside tx, preserving stored mbz_year values.
 func ReplaceTracksTx(tx *sql.Tx, rows []model.Track) error {
-	years := make([]struct {
+	type yearRow struct {
 		year int64
 		id   string
-	}, 0)
-	yearRows, err := tx.Query("SELECT id, mbz_year FROM tracks WHERE mbz_year != 0")
+	}
+	years, err := queryRows(tx, "SELECT id, mbz_year FROM tracks WHERE mbz_year != 0",
+		func(rows *sql.Rows) (yearRow, error) {
+			var (
+				id   string
+				year int64
+			)
+			if err := rows.Scan(&id, &year); err != nil {
+				return yearRow{}, err
+			}
+			return yearRow{year: year, id: id}, nil
+		})
 	if err != nil {
 		return err
 	}
-	for yearRows.Next() {
-		var (
-			id   string
-			year int64
-		)
-		if err := yearRows.Scan(&id, &year); err != nil {
-			yearRows.Close()
-			return err
-		}
-		years = append(years, struct {
-			year int64
-			id   string
-		}{year, id})
-	}
-	if err := yearRows.Err(); err != nil {
-		yearRows.Close()
-		return err
-	}
-	yearRows.Close()
 	if _, err := tx.Exec("DELETE FROM tracks"); err != nil {
 		return err
 	}
@@ -283,90 +274,60 @@ func CountWithSourceTx(tx *sql.Tx, source string, trackIDs []string) (int, error
 }
 
 func MBGenreRowsTx(tx *sql.Tx) ([]MBGenreRow, error) {
-	rows, err := tx.Query("SELECT artist_key, genres FROM mb_artist_genres")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]MBGenreRow, 0)
-	for rows.Next() {
-		var artistKey, genres sql.NullString
-		if err := rows.Scan(&artistKey, &genres); err != nil {
-			return nil, err
-		}
-		out = append(out, MBGenreRow{ArtistKey: textValue(artistKey), Genres: textValue(genres)})
-	}
-	return out, rows.Err()
+	return queryRows(tx, "SELECT artist_key, genres FROM mb_artist_genres",
+		func(rows *sql.Rows) (MBGenreRow, error) {
+			var artistKey, genres sql.NullString
+			if err := rows.Scan(&artistKey, &genres); err != nil {
+				return MBGenreRow{}, err
+			}
+			return MBGenreRow{ArtistKey: textValue(artistKey), Genres: textValue(genres)}, nil
+		})
 }
 
 func RecordArtistsTx(tx *sql.Tx) ([]RecordArtistRow, error) {
 	artist := db.ArtistExpr("")
-	rows, err := tx.Query("SELECT id, " + artist + " AS artist FROM tracks")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]RecordArtistRow, 0)
-	for rows.Next() {
-		var id, ar sql.NullString
-		if err := rows.Scan(&id, &ar); err != nil {
-			return nil, err
-		}
-		out = append(out, RecordArtistRow{ID: textValue(id), Artist: textValue(ar)})
-	}
-	return out, rows.Err()
+	return queryRows(tx, "SELECT id, "+artist+" AS artist FROM tracks",
+		func(rows *sql.Rows) (RecordArtistRow, error) {
+			var id, ar sql.NullString
+			if err := rows.Scan(&id, &ar); err != nil {
+				return RecordArtistRow{}, err
+			}
+			return RecordArtistRow{ID: textValue(id), Artist: textValue(ar)}, nil
+		})
 }
 
 func VetoesTx(tx *sql.Tx) ([]LabelPair, error) {
-	rows, err := tx.Query("SELECT track_id, label FROM track_genre_veto")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]LabelPair, 0)
-	for rows.Next() {
-		var id, label sql.NullString
-		if err := rows.Scan(&id, &label); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelPair{TrackID: textValue(id), Label: textValue(label)})
-	}
-	return out, rows.Err()
+	return queryRows(tx, "SELECT track_id, label FROM track_genre_veto",
+		func(rows *sql.Rows) (LabelPair, error) {
+			var id, label sql.NullString
+			if err := rows.Scan(&id, &label); err != nil {
+				return LabelPair{}, err
+			}
+			return LabelPair{TrackID: textValue(id), Label: textValue(label)}, nil
+		})
 }
 
 func AllLabelRowsTx(tx *sql.Tx) ([]LabelRow, error) {
-	rows, err := tx.Query("SELECT track_id, label FROM track_genres")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]LabelRow, 0)
-	for rows.Next() {
-		var id, label sql.NullString
-		if err := rows.Scan(&id, &label); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelRow{TrackID: textValue(id), Label: textValue(label)})
-	}
-	return out, rows.Err()
+	return queryRows(tx, "SELECT track_id, label FROM track_genres",
+		func(rows *sql.Rows) (LabelRow, error) {
+			var id, label sql.NullString
+			if err := rows.Scan(&id, &label); err != nil {
+				return LabelRow{}, err
+			}
+			return LabelRow{TrackID: textValue(id), Label: textValue(label)}, nil
+		})
 }
 
 func LabelCountsTx(tx *sql.Tx) ([]LabelCount, error) {
-	rows, err := tx.Query("SELECT label, COUNT(*) c FROM track_genres GROUP BY label")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]LabelCount, 0)
-	for rows.Next() {
-		var label sql.NullString
-		var c sql.NullInt64
-		if err := rows.Scan(&label, &c); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelCount{Label: textValue(label), Count: intValue(c)})
-	}
-	return out, rows.Err()
+	return queryRows(tx, "SELECT label, COUNT(*) c FROM track_genres GROUP BY label",
+		func(rows *sql.Rows) (LabelCount, error) {
+			var label sql.NullString
+			var c sql.NullInt64
+			if err := rows.Scan(&label, &c); err != nil {
+				return LabelCount{}, err
+			}
+			return LabelCount{Label: textValue(label), Count: intValue(c)}, nil
+		})
 }
 
 func RelabelTx(tx *sql.Tx, target, source string) error {

@@ -224,21 +224,14 @@ func GetJob(conn *sql.DB, jobID int64) (*Job, error) {
 
 // RecentJobs returns the latest jobs, newest first.
 func RecentJobs(conn *sql.DB, limit int) ([]Job, error) {
-	rows, err := conn.Query(
-		"SELECT * FROM jobs ORDER BY id DESC LIMIT ?", limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Job, 0)
-	for rows.Next() {
-		job, err := scanJob(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *job)
-	}
-	return out, rows.Err()
+	return queryRows(conn, "SELECT * FROM jobs ORDER BY id DESC LIMIT ?",
+		func(rows *sql.Rows) (Job, error) {
+			job, err := scanJob(rows)
+			if err != nil {
+				return Job{}, err
+			}
+			return *job, nil
+		}, limit)
 }
 
 // RequeueRunningJobs puts running jobs back in the queue, returning the count.
