@@ -69,191 +69,115 @@ type TrackGenreSources struct {
 
 // LabelsByTrack returns every track's stored labels in one pass.
 func LabelsByTrack(conn *sql.DB) (map[string][]string, error) {
-	rows, err := conn.Query("SELECT track_id, label FROM track_genres")
+	pairs, err := queryRows(conn, "SELECT track_id, label FROM track_genres",
+		func(rows *sql.Rows) (LabelRow, error) {
+			var trackID, label sql.NullString
+			if err := rows.Scan(&trackID, &label); err != nil {
+				return LabelRow{}, err
+			}
+			return LabelRow{TrackID: textValue(trackID), Label: textValue(label)}, nil
+		})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string][]string{}
-	for rows.Next() {
-		var trackID, label sql.NullString
-		if err := rows.Scan(&trackID, &label); err != nil {
-			return nil, err
-		}
-		id := textValue(trackID)
-		out[id] = append(out[id], textValue(label))
+	for _, pair := range pairs {
+		out[pair.TrackID] = append(out[pair.TrackID], pair.Label)
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // LabelCounts returns one row per stored label with its track count.
 func LabelCounts(conn *sql.DB) ([]LabelCount, error) {
-	var rows []LabelCount
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		rows, err = LabelCountsTx(tx)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return txValue(conn, LabelCountsTx)
 }
 
 // LabelCountsByTracks returns label counts, most-carrying first.
 func LabelCountsByTracks(conn *sql.DB) ([]LabelCount, error) {
-	rows, err := conn.Query(
-		"SELECT label, COUNT(*) c FROM track_genres" +
-			" GROUP BY label ORDER BY c DESC, label")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]LabelCount, 0)
-	for rows.Next() {
-		var label sql.NullString
-		var count int
-		if err := rows.Scan(&label, &count); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelCount{Label: textValue(label), Count: count})
-	}
-	return out, rows.Err()
+	return queryRows(conn,
+		"SELECT label, COUNT(*) c FROM track_genres"+
+			" GROUP BY label ORDER BY c DESC, label",
+		func(rows *sql.Rows) (LabelCount, error) {
+			var label sql.NullString
+			var count int
+			if err := rows.Scan(&label, &count); err != nil {
+				return LabelCount{}, err
+			}
+			return LabelCount{Label: textValue(label), Count: count}, nil
+		})
 }
 
 // DistinctLabels returns stored labels in sorted order.
 func DistinctLabels(conn *sql.DB) ([]string, error) {
-	rows, err := conn.Query(
+	return queryStrings(conn,
 		"SELECT label FROM track_genres GROUP BY label ORDER BY label")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]string, 0)
-	for rows.Next() {
-		var label sql.NullString
-		if err := rows.Scan(&label); err != nil {
-			return nil, err
-		}
-		out = append(out, textValue(label))
-	}
-	return out, rows.Err()
 }
 
 // KnownLabels returns every distinct stored label, unordered.
 func KnownLabels(conn *sql.DB) ([]string, error) {
-	rows, err := conn.Query("SELECT DISTINCT label FROM track_genres")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]string, 0)
-	for rows.Next() {
-		var label sql.NullString
-		if err := rows.Scan(&label); err != nil {
-			return nil, err
-		}
-		out = append(out, textValue(label))
-	}
-	return out, rows.Err()
+	return queryStrings(conn, "SELECT DISTINCT label FROM track_genres")
 }
 
 // AllLabelRows returns every (track_id, label) row.
 func AllLabelRows(conn *sql.DB) ([]LabelRow, error) {
-	var rows []LabelRow
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		rows, err = AllLabelRowsTx(tx)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return txValue(conn, AllLabelRowsTx)
 }
 
 // RawGenreCounts returns raw genre counts, most common first.
 func RawGenreCounts(conn *sql.DB) ([]RawGenreCount, error) {
-	rows, err := conn.Query(
-		"SELECT raw AS genre, COUNT(*) c FROM track_raw_genres" +
-			" GROUP BY raw ORDER BY c DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]RawGenreCount, 0)
-	for rows.Next() {
-		var genre sql.NullString
-		var count int
-		if err := rows.Scan(&genre, &count); err != nil {
-			return nil, err
-		}
-		out = append(out, RawGenreCount{Genre: textValue(genre), Count: count})
-	}
-	return out, rows.Err()
+	return queryRows(conn,
+		"SELECT raw AS genre, COUNT(*) c FROM track_raw_genres"+
+			" GROUP BY raw ORDER BY c DESC",
+		func(rows *sql.Rows) (RawGenreCount, error) {
+			var genre sql.NullString
+			var count int
+			if err := rows.Scan(&genre, &count); err != nil {
+				return RawGenreCount{}, err
+			}
+			return RawGenreCount{Genre: textValue(genre), Count: count}, nil
+		})
 }
 
 // LabelSourceCounts rolls up tracks and labels per label source.
 func LabelSourceCounts(conn *sql.DB) ([]LabelSourceCount, error) {
-	rows, err := conn.Query(
-		"SELECT source, COUNT(DISTINCT track_id) tracks, COUNT(*) labels" +
-			" FROM track_genres GROUP BY source ORDER BY tracks DESC")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]LabelSourceCount, 0)
-	for rows.Next() {
-		var source sql.NullString
-		var tracks, labels int
-		if err := rows.Scan(&source, &tracks, &labels); err != nil {
-			return nil, err
-		}
-		out = append(out, LabelSourceCount{
-			Source: textValue(source),
-			Tracks: tracks,
-			Labels: labels,
+	return queryRows(conn,
+		"SELECT source, COUNT(DISTINCT track_id) tracks, COUNT(*) labels"+
+			" FROM track_genres GROUP BY source ORDER BY tracks DESC",
+		func(rows *sql.Rows) (LabelSourceCount, error) {
+			var source sql.NullString
+			var tracks, labels int
+			if err := rows.Scan(&source, &tracks, &labels); err != nil {
+				return LabelSourceCount{}, err
+			}
+			return LabelSourceCount{
+				Source: textValue(source),
+				Tracks: tracks,
+				Labels: labels,
+			}, nil
 		})
-	}
-	return out, rows.Err()
 }
 
 // Vetoes returns every manual label veto.
 func Vetoes(conn *sql.DB) ([]LabelPair, error) {
-	var rows []LabelPair
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		rows, err = VetoesTx(tx)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return txValue(conn, VetoesTx)
 }
 
 // AlbumGenreSources returns label, album id and source for every stored label.
 func AlbumGenreSources(conn *sql.DB) ([]AlbumGenreSource, error) {
-	rows, err := conn.Query(
-		"SELECT g.label AS label, t.album_id AS album_id, g.source AS source" +
-			" FROM track_genres g JOIN tracks t ON t.id = g.track_id")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]AlbumGenreSource, 0)
-	for rows.Next() {
-		var label, albumID, source sql.NullString
-		if err := rows.Scan(&label, &albumID, &source); err != nil {
-			return nil, err
-		}
-		out = append(out, AlbumGenreSource{
-			Label:   textValue(label),
-			AlbumID: textValue(albumID),
-			Source:  textValue(source),
+	return queryRows(conn,
+		"SELECT g.label AS label, t.album_id AS album_id, g.source AS source"+
+			" FROM track_genres g JOIN tracks t ON t.id = g.track_id",
+		func(rows *sql.Rows) (AlbumGenreSource, error) {
+			var label, albumID, source sql.NullString
+			if err := rows.Scan(&label, &albumID, &source); err != nil {
+				return AlbumGenreSource{}, err
+			}
+			return AlbumGenreSource{
+				Label:   textValue(label),
+				AlbumID: textValue(albumID),
+				Source:  textValue(source),
+			}, nil
 		})
-	}
-	return out, rows.Err()
 }
 
 // ExplorerTotal counts distinct tracks carrying any of the labels.
@@ -287,34 +211,27 @@ func ExplorerAlbums(conn *sql.DB, labels []string) (int, error) {
 func ExplorerRows(conn *sql.DB, labels []string, limit int) ([]ExplorerTrack, error) {
 	where, args := db.WhereIn("label", labels)
 	artist := db.ArtistExpr("t")
-	rows, err := conn.Query(fmt.Sprintf(
+	return queryRows(conn, fmt.Sprintf(
 		`SELECT t.id AS id, %s AS artist,
                    t.album AS album, t.title AS title, t.year AS year
             FROM tracks t
             WHERE t.id IN (SELECT track_id FROM track_genres WHERE %s)
             ORDER BY %s, t.album, t.track_no
             LIMIT ?`, artist, where, artist),
-		append(args, limit)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]ExplorerTrack, 0)
-	for rows.Next() {
-		var id, artistName, album, title sql.NullString
-		var year sql.NullInt64
-		if err := rows.Scan(&id, &artistName, &album, &title, &year); err != nil {
-			return nil, err
-		}
-		out = append(out, ExplorerTrack{
-			ID:     textValue(id),
-			Artist: textValue(artistName),
-			Album:  textValue(album),
-			Title:  textValue(title),
-			Year:   intValue(year),
-		})
-	}
-	return out, rows.Err()
+		func(rows *sql.Rows) (ExplorerTrack, error) {
+			var id, artistName, album, title sql.NullString
+			var year sql.NullInt64
+			if err := rows.Scan(&id, &artistName, &album, &title, &year); err != nil {
+				return ExplorerTrack{}, err
+			}
+			return ExplorerTrack{
+				ID:     textValue(id),
+				Artist: textValue(artistName),
+				Album:  textValue(album),
+				Title:  textValue(title),
+				Year:   intValue(year),
+			}, nil
+		}, append(args, limit)...)
 }
 
 // GenresForTracks returns each track's labels with their sources, batched to
@@ -327,30 +244,25 @@ func GenresForTracks(conn *sql.DB, ids []string) ([]TrackGenreSources, error) {
 			end = len(ids)
 		}
 		where, args := db.WhereIn("track_id", ids[start:end])
-		rows, err := conn.Query(fmt.Sprintf(
+		found, err := queryRows(conn, fmt.Sprintf(
 			`SELECT track_id, label, GROUP_CONCAT(DISTINCT source) AS sources
                 FROM track_genres WHERE %s
-                GROUP BY track_id, label`, where), args...)
+                GROUP BY track_id, label`, where),
+			func(rows *sql.Rows) (TrackGenreSources, error) {
+				var trackID, label, sources sql.NullString
+				if err := rows.Scan(&trackID, &label, &sources); err != nil {
+					return TrackGenreSources{}, err
+				}
+				return TrackGenreSources{
+					TrackID: textValue(trackID),
+					Label:   textValue(label),
+					Sources: textValue(sources),
+				}, nil
+			}, args...)
 		if err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var trackID, label, sources sql.NullString
-			if err := rows.Scan(&trackID, &label, &sources); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out = append(out, TrackGenreSources{
-				TrackID: textValue(trackID),
-				Label:   textValue(label),
-				Sources: textValue(sources),
-			})
-		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
+		out = append(out, found...)
 	}
 	return out, nil
 }
@@ -364,16 +276,9 @@ func InsertLabels(conn *sql.DB, pairs []LabelPair, source string) error {
 
 // DeleteLabels deletes the given (track, label) rows, returning rows removed.
 func DeleteLabels(conn *sql.DB, pairs []LabelPair) (int, error) {
-	var total int
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		total, err = DeleteLabelsTx(tx, pairs)
-		return err
+	return txValue(conn, func(tx *sql.Tx) (int, error) {
+		return DeleteLabelsTx(tx, pairs)
 	})
-	if err != nil {
-		return 0, err
-	}
-	return total, nil
 }
 
 // DeleteLabelsForTracks deletes a label from tracks, matching case-insensitively.
@@ -400,16 +305,9 @@ func DeleteNonTagLabels(conn *sql.DB, trackIDs []string) error {
 
 // CountWithSource counts how many of the tracks carry a label from source.
 func CountWithSource(conn *sql.DB, source string, trackIDs []string) (int, error) {
-	var total int
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		total, err = CountWithSourceTx(tx, source, trackIDs)
-		return err
+	return txValue(conn, func(tx *sql.Tx) (int, error) {
+		return CountWithSourceTx(tx, source, trackIDs)
 	})
-	if err != nil {
-		return 0, err
-	}
-	return total, nil
 }
 
 // Relabel moves every row spelled source onto target, then drops the old

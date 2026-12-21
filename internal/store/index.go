@@ -265,16 +265,7 @@ func ReplaceRawGenres(conn *sql.DB, rows []RawGenre) error {
 // DeleteOrphanTrackRows drops track-keyed rows whose track is no longer in the
 // rebuilt library, returning the deleted count per table.
 func DeleteOrphanTrackRows(conn *sql.DB) (map[string]int, error) {
-	var counts map[string]int
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		counts, err = DeleteOrphanTrackRowsTx(tx)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return counts, nil
+	return txValue(conn, DeleteOrphanTrackRowsTx)
 }
 
 // Meta reads one index_meta fact, returning def when absent.

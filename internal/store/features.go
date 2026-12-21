@@ -196,21 +196,8 @@ func StoreFile(conn *sql.DB) (string, error) {
 
 // Dims returns the registered dimension names for kind in ordinal order.
 func Dims(conn *sql.DB, kind string) ([]string, error) {
-	rows, err := conn.Query(
+	return queryStrings(conn,
 		"SELECT name FROM feature_dims WHERE kind = ? ORDER BY ordinal", kind)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	names := make([]string, 0)
-	for rows.Next() {
-		var name sql.NullString
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		names = append(names, textValue(name))
-	}
-	return names, rows.Err()
 }
 
 // SetDims records dimension names in order, inserting missing rows.
@@ -294,40 +281,22 @@ func RowForMD5(conn *sql.DB, md5, version string) (*Feature, error) {
 
 // FeatureIDs returns the track ids with features for one version.
 func FeatureIDs(conn *sql.DB, version string) (map[string]struct{}, error) {
-	rows, err := conn.Query(
+	ids, err := queryStrings(conn,
 		"SELECT track_id FROM track_features WHERE version = ?", version)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var id sql.NullString
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = struct{}{}
-	}
-	return out, rows.Err()
+	return stringSet(ids), nil
 }
 
 // SkipIDs returns the track ids with skip entries for one version.
 func SkipIDs(conn *sql.DB, version string) (map[string]struct{}, error) {
-	rows, err := conn.Query(
+	ids, err := queryStrings(conn,
 		"SELECT track_id FROM analysis_skips WHERE version = ?", version)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var id sql.NullString
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = struct{}{}
-	}
-	return out, rows.Err()
+	return stringSet(ids), nil
 }
 
 // InsertSkip records one track that has no usable audio.
@@ -341,41 +310,29 @@ func InsertSkip(conn *sql.DB, skip SkipEntry) error {
 
 // FeatureRows returns every feature row for one version.
 func FeatureRows(conn *sql.DB, version string) ([]Feature, error) {
-	rows, err := conn.Query(
-		"SELECT "+FeatureColumns+" FROM track_features WHERE version = ?", version)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]Feature, 0)
-	for rows.Next() {
-		feature, err := scanFeature(rows)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, *feature)
-	}
-	return out, rows.Err()
+	return queryRows(conn,
+		"SELECT "+FeatureColumns+" FROM track_features WHERE version = ?",
+		func(rows *sql.Rows) (Feature, error) {
+			feature, err := scanFeature(rows)
+			if err != nil {
+				return Feature{}, err
+			}
+			return *feature, nil
+		}, version)
 }
 
 // FeatureYears returns track id/year pairs for one feature version.
 func FeatureYears(conn *sql.DB, version string) ([]FeatureYear, error) {
-	rows, err := conn.Query(
-		"SELECT track_id, year FROM track_features WHERE version = ?", version)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]FeatureYear, 0)
-	for rows.Next() {
-		var id sql.NullString
-		var year sql.NullInt64
-		if err := rows.Scan(&id, &year); err != nil {
-			return nil, err
-		}
-		out = append(out, FeatureYear{TrackID: textValue(id), Year: intValue(year)})
-	}
-	return out, rows.Err()
+	return queryRows(conn,
+		"SELECT track_id, year FROM track_features WHERE version = ?",
+		func(rows *sql.Rows) (FeatureYear, error) {
+			var id sql.NullString
+			var year sql.NullInt64
+			if err := rows.Scan(&id, &year); err != nil {
+				return FeatureYear{}, err
+			}
+			return FeatureYear{TrackID: textValue(id), Year: intValue(year)}, nil
+		}, version)
 }
 
 // SetYears updates stored feature years in one transaction.
@@ -410,81 +367,74 @@ func InsertEmbedding(conn *sql.DB, embedding EmbeddingEntry) error {
 
 // ReplayGains returns every feature row's replay gain, preserving NULL as nil.
 func ReplayGains(conn *sql.DB) (map[string]*float64, error) {
-	rows, err := conn.Query("SELECT track_id, replay_gain FROM track_features")
+	type row struct {
+		id   string
+		gain *float64
+	}
+	found, err := queryRows(conn, "SELECT track_id, replay_gain FROM track_features",
+		func(rows *sql.Rows) (row, error) {
+			var id sql.NullString
+			var gain sql.NullFloat64
+			if err := rows.Scan(&id, &gain); err != nil {
+				return row{}, err
+			}
+			return row{id: textValue(id), gain: floatPtr(gain)}, nil
+		})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string]*float64{}
-	for rows.Next() {
-		var id sql.NullString
-		var gain sql.NullFloat64
-		if err := rows.Scan(&id, &gain); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = floatPtr(gain)
+	for _, r := range found {
+		out[r.id] = r.gain
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // FeatureMD5s returns each current feature row's audio md5.
 func FeatureMD5s(conn *sql.DB, version string) (map[string]string, error) {
-	rows, err := conn.Query(
-		"SELECT track_id, audio_md5 FROM track_features WHERE version = ?", version)
+	found, err := queryRows(conn,
+		"SELECT track_id, audio_md5 FROM track_features WHERE version = ?",
+		func(rows *sql.Rows) (struct{ id, md5 string }, error) {
+			var id, md5 sql.NullString
+			if err := rows.Scan(&id, &md5); err != nil {
+				return struct{ id, md5 string }{}, err
+			}
+			return struct{ id, md5 string }{id: textValue(id), md5: textValue(md5)}, nil
+		}, version)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string]string{}
-	for rows.Next() {
-		var id, md5 sql.NullString
-		if err := rows.Scan(&id, &md5); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = textValue(md5)
+	for _, r := range found {
+		out[r.id] = r.md5
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // EmbeddingRows returns embeddings for one model in rowid order.
 func EmbeddingRows(conn *sql.DB, model string) ([]EmbeddingRow, error) {
-	rows, err := conn.Query(
+	return queryRows(conn,
 		"SELECT rowid, track_id, vector FROM track_embeddings"+
-			" WHERE model = ? ORDER BY rowid", model)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]EmbeddingRow, 0)
-	for rows.Next() {
-		var row EmbeddingRow
-		var id sql.NullString
-		if err := rows.Scan(&row.RowID, &id, &row.Vector); err != nil {
-			return nil, err
-		}
-		row.TrackID = textValue(id)
-		out = append(out, row)
-	}
-	return out, rows.Err()
+			" WHERE model = ? ORDER BY rowid",
+		func(rows *sql.Rows) (EmbeddingRow, error) {
+			var row EmbeddingRow
+			var id sql.NullString
+			if err := rows.Scan(&row.RowID, &id, &row.Vector); err != nil {
+				return EmbeddingRow{}, err
+			}
+			row.TrackID = textValue(id)
+			return row, nil
+		}, model)
 }
 
 // EmbeddingIDs returns the track ids with an embedding for one model.
 func EmbeddingIDs(conn *sql.DB, model string) (map[string]struct{}, error) {
-	rows, err := conn.Query(
+	ids, err := queryStrings(conn,
 		"SELECT track_id FROM track_embeddings WHERE model = ?", model)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var id sql.NullString
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = struct{}{}
-	}
-	return out, rows.Err()
+	return stringSet(ids), nil
 }
 
 // CountEmbeddingTodo counts feature rows still needing an embedding (no blobs).
@@ -501,34 +451,28 @@ func CountEmbeddingTodo(conn *sql.DB, model, version string) (int, error) {
 // EmbeddingTodo returns feature rows with no current embedding: missing, old
 // model or old year.
 func EmbeddingTodo(conn *sql.DB, model, version string) ([]EmbeddingTodoRow, error) {
-	rows, err := conn.Query(
+	return queryRows(conn,
 		"SELECT f.track_id, f.lowlevel, f.vectors, f.year"+
 			" FROM track_features f"+
 			" LEFT JOIN track_embeddings e ON e.track_id = f.track_id"+
 			"   AND e.model = ? AND e.year = f.year"+
-			" WHERE f.version = ? AND e.track_id IS NULL", model, version)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]EmbeddingTodoRow, 0)
-	for rows.Next() {
-		var (
-			id                sql.NullString
-			lowlevel, vectors []byte
-			year              sql.NullInt64
-		)
-		if err := rows.Scan(&id, &lowlevel, &vectors, &year); err != nil {
-			return nil, err
-		}
-		out = append(out, EmbeddingTodoRow{
-			TrackID:  textValue(id),
-			Lowlevel: lowlevel,
-			Vectors:  vectors,
-			Year:     intValue(year),
-		})
-	}
-	return out, rows.Err()
+			" WHERE f.version = ? AND e.track_id IS NULL",
+		func(rows *sql.Rows) (EmbeddingTodoRow, error) {
+			var (
+				id                sql.NullString
+				lowlevel, vectors []byte
+				year              sql.NullInt64
+			)
+			if err := rows.Scan(&id, &lowlevel, &vectors, &year); err != nil {
+				return EmbeddingTodoRow{}, err
+			}
+			return EmbeddingTodoRow{
+				TrackID:  textValue(id),
+				Lowlevel: lowlevel,
+				Vectors:  vectors,
+				Year:     intValue(year),
+			}, nil
+		}, model, version)
 }
 
 // StoredIDs returns every track id with an analysis row across all versions and
@@ -538,23 +482,13 @@ func StoredIDs(conn *sql.DB) (map[string]struct{}, error) {
 	for _, table := range []string{
 		"track_features", "track_embeddings", "track_tags", "track_loudness", "analysis_skips",
 	} {
-		rows, err := conn.Query("SELECT DISTINCT track_id FROM " + table)
+		ids, err := queryStrings(conn, "SELECT DISTINCT track_id FROM "+table)
 		if err != nil {
 			return nil, err
 		}
-		for rows.Next() {
-			var id sql.NullString
-			if err := rows.Scan(&id); err != nil {
-				rows.Close()
-				return nil, err
-			}
-			out[textValue(id)] = struct{}{}
+		for _, id := range ids {
+			out[id] = struct{}{}
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		rows.Close()
 	}
 	return out, nil
 }

@@ -92,16 +92,7 @@ func RememberMBID(conn *sql.DB, name, mbid, source string, fetchedAt int64) erro
 
 // MBGenreRows returns every cached artist genre payload.
 func MBGenreRows(conn *sql.DB) ([]MBGenreRow, error) {
-	var rows []MBGenreRow
-	err := withTx(conn, func(tx *sql.Tx) error {
-		var err error
-		rows, err = MBGenreRowsTx(tx)
-		return err
-	})
-	if err != nil {
-		return nil, err
-	}
-	return rows, nil
+	return txValue(conn, MBGenreRowsTx)
 }
 
 // RememberMBGenres caches an artist's MusicBrainz genre answer.
@@ -142,32 +133,38 @@ func CachedReleaseGenres(conn *sql.DB, releaseID string) ([]map[string]any, erro
 
 // ReleaseGenresByID returns every cached release answer in one read.
 func ReleaseGenresByID(conn *sql.DB) (map[string][]map[string]any, error) {
-	rows, err := conn.Query("SELECT release_id, genres FROM mb_release_genres")
+	type row struct {
+		id  sql.NullString
+		raw sql.NullString
+	}
+	found, err := queryRows(conn, "SELECT release_id, genres FROM mb_release_genres",
+		func(rows *sql.Rows) (row, error) {
+			var r row
+			if err := rows.Scan(&r.id, &r.raw); err != nil {
+				return row{}, err
+			}
+			return r, nil
+		})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 	out := map[string][]map[string]any{}
-	for rows.Next() {
-		var id, raw sql.NullString
-		if err := rows.Scan(&id, &raw); err != nil {
-			return nil, err
-		}
-		text := textValue(raw)
+	for _, r := range found {
+		text := textValue(r.raw)
 		if strings.TrimSpace(text) == "" {
 			text = "[]"
 		}
 		entries := []map[string]any{}
 		if err := json.Unmarshal([]byte(text), &entries); err != nil {
-			out[textValue(id)] = []map[string]any{}
+			out[textValue(r.id)] = []map[string]any{}
 			continue
 		}
 		if entries == nil {
 			entries = []map[string]any{}
 		}
-		out[textValue(id)] = entries
+		out[textValue(r.id)] = entries
 	}
-	return out, rows.Err()
+	return out, nil
 }
 
 // RememberReleaseGenres caches a release group's genre answer.
@@ -179,40 +176,22 @@ func RememberReleaseGenres(conn *sql.DB, releaseID, genres string, fetchedAt int
 
 // FreshReleaseGenreIDs returns releases looked up at or after cutoff.
 func FreshReleaseGenreIDs(conn *sql.DB, cutoff int64) (map[string]struct{}, error) {
-	rows, err := conn.Query(
+	ids, err := queryStrings(conn,
 		"SELECT release_id FROM mb_release_genres WHERE fetched_at >= ?", cutoff)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var id sql.NullString
-		if err := rows.Scan(&id); err != nil {
-			return nil, err
-		}
-		out[textValue(id)] = struct{}{}
-	}
-	return out, rows.Err()
+	return stringSet(ids), nil
 }
 
 // FreshMBGenreKeys returns artist keys looked up at or after cutoff.
 func FreshMBGenreKeys(conn *sql.DB, cutoff int64) (map[string]struct{}, error) {
-	rows, err := conn.Query(
+	keys, err := queryStrings(conn,
 		"SELECT artist_key FROM mb_artist_genres WHERE fetched_at >= ?", cutoff)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var key sql.NullString
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		out[textValue(key)] = struct{}{}
-	}
-	return out, rows.Err()
+	return stringSet(keys), nil
 }
 
 // RememberYear caches one release/recording year lookup.
@@ -224,48 +203,33 @@ func RememberYear(conn *sql.DB, key, mbid string, year int, fetchedAt int64) err
 
 // FreshYearKeys returns lookup keys checked at or after cutoff.
 func FreshYearKeys(conn *sql.DB, cutoff int64) (map[string]struct{}, error) {
-	rows, err := conn.Query(
+	keys, err := queryStrings(conn,
 		"SELECT key FROM year_lookups WHERE fetched_at >= ?", cutoff)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	out := map[string]struct{}{}
-	for rows.Next() {
-		var key sql.NullString
-		if err := rows.Scan(&key); err != nil {
-			return nil, err
-		}
-		out[textValue(key)] = struct{}{}
-	}
-	return out, rows.Err()
+	return stringSet(keys), nil
 }
 
 // Popularity returns every stored popularity row.
 func Popularity(conn *sql.DB) ([]PopularityRow, error) {
-	rows, err := conn.Query(
-		"SELECT track_id, playcount, source FROM track_popularity")
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := make([]PopularityRow, 0)
-	for rows.Next() {
-		var (
-			id        sql.NullString
-			playcount sql.NullInt64
-			source    sql.NullString
-		)
-		if err := rows.Scan(&id, &playcount, &source); err != nil {
-			return nil, err
-		}
-		out = append(out, PopularityRow{
-			TrackID:   textValue(id),
-			Playcount: intValue(playcount),
-			Source:    textValue(source),
+	return queryRows(conn,
+		"SELECT track_id, playcount, source FROM track_popularity",
+		func(rows *sql.Rows) (PopularityRow, error) {
+			var (
+				id        sql.NullString
+				playcount sql.NullInt64
+				source    sql.NullString
+			)
+			if err := rows.Scan(&id, &playcount, &source); err != nil {
+				return PopularityRow{}, err
+			}
+			return PopularityRow{
+				TrackID:   textValue(id),
+				Playcount: intValue(playcount),
+				Source:    textValue(source),
+			}, nil
 		})
-	}
-	return out, rows.Err()
 }
 
 // ReplacePopularity writes a batch of popularity rows in one transaction.
