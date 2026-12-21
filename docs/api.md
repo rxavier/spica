@@ -23,7 +23,7 @@ Station streams and listener relays are described in [Streams](streams.md).
 
 `/admin/*` routes back the console. `/listen/*` and `/<station>.<ext>` are the audio.
 Job kinds for `POST /jobs` include `refresh`, `musicbrainz`, `years`, `popularity`,
-`analysis`, `envelopes` and `reembed`; for example:
+`analysis`, `loudness` and `reembed`; for example:
 
 ```sh
 curl -X POST http://localhost:8030/jobs \

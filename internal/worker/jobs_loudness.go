@@ -17,10 +17,11 @@ import (
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
-// RunEnvelopes backfills the compact loudness envelopes used by the picker's
-// cue calculation. It is a one-time pass per track (and once per envelope
-// version); station cue policies are applied later without touching audio.
-func RunEnvelopes(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
+// RunLoudness scans tracks for the compact loudness envelopes used by the
+// picker's cue calculation and gain. It is a one-time pass per track (and once
+// per envelope version); station policies are applied later without touching
+// audio.
+func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
 	if log == nil {
 		log = func(string) {}
 	}
@@ -79,7 +80,7 @@ func RunEnvelopes(ctx context.Context, conn *sql.DB, jobID int64, log func(strin
 					errMu.Lock()
 					errs = append(errs, t.ID+": "+err.Error())
 					errMu.Unlock()
-					log("envelopes: " + t.ID + ": " + err.Error())
+					log("loudness: " + t.ID + ": " + err.Error())
 				} else {
 					done++
 				}

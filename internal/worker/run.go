@@ -34,7 +34,7 @@ var Handlers = map[string]Handler{
 	"musicbrainz": RunMusicbrainz,
 	"years":       RunYears,
 	"analysis":    RunAnalysis,
-	"envelopes":   RunEnvelopes,
+	"loudness":    RunLoudness,
 	"reembed":     RunReembed,
 	"retag":       RunRetag,
 }
@@ -262,8 +262,8 @@ func QueueModelWork(conn *sql.DB) {
 	}
 	if cues.Available() {
 		if missing := envelopeCount(conn, fs); missing > 0 {
-			fmt.Printf("%d track(s) without loudness envelopes — queueing\n", missing)
-			_, _ = jobs.Create(conn, "envelopes")
+			fmt.Printf("%d track(s) without loudness scans — queueing\n", missing)
+			_, _ = jobs.Create(conn, "loudness")
 		}
 	}
 }

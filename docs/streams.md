@@ -86,7 +86,7 @@ seconds of silence on every station, not just the edited one.
 
 The worker stores one compact loudness envelope per track during analysis: EBU R128
 momentary loudness at 10 Hz from FFmpeg's `ebur128` filter, held as 16-bit values in
-`analysis.db` (`track_envelopes`). That is a one-time pass; `envelopes` is also a
+`analysis.db` (`track_envelopes`). That is a one-time pass; `loudness` is also a
 background job that backfills tracks analysed before envelopes existed. When a track
 has no envelope, the picker leaves the request alone and Liquidsoap's own `autocue`
 resolver falls back to analysing that request on the mixer.
@@ -142,7 +142,7 @@ gain target or clamps needs no re-analysis.
   store a peak yet, so the lift is capped conservatively rather than computed from
   headroom.
 - **No envelope, no gain.** A track whose loudness envelope has not been computed yet
-  plays untouched until the `envelopes` backfill processes it. There is no fallback to
+  plays untouched until the `loudness` scan processes it. There is no fallback to
   the Essentia extractor's legacy ReplayGain value.
 
 `SPICA_LOUDNESS=0` turns the gain off and `SPICA_LOUDNESS_TARGET` changes the target. The
