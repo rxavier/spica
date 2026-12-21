@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,12 +26,19 @@ import (
 
 const maxLogoBytes = 2 * 1024 * 1024
 
-func parseAnyForm(r *http.Request) error {
+func parseAnyFormOK(w http.ResponseWriter, r *http.Request) bool {
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
+	var err error
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		return r.ParseMultipartForm(32 << 20)
+		err = r.ParseMultipartForm(32 << 20)
+	} else {
+		err = r.ParseForm()
 	}
-	return r.ParseForm()
+	if err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return false
+	}
+	return true
 }
 
 func handleAdminStations(w http.ResponseWriter, r *http.Request) {
@@ -244,13 +252,7 @@ func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not load stations", err)
 		return
 	}
-	var item map[string]any
-	for _, candidate := range raw {
-		if pyStr(candidate["id"]) == stationID {
-			item = candidate
-			break
-		}
-	}
+	item := stationByID(raw, stationID)
 	if item == nil {
 		fastAPIError(w, http.StatusNotFound, "no such station")
 		return
@@ -370,18 +372,6 @@ func stationFormFromRequest(r *http.Request) stationFormData {
 		tagRanges:          parseStationTagRanges(r),
 		streamCodec:        postValues(r, "stream_codec"),
 	}
-}
-
-func sliceEqual(a, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-	for i := range a {
-		if a[i] != b[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func pickMode(value string) string {
@@ -583,9 +573,9 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["cue_max_overlap"] = cueSeconds(f.cueMaxOverlap, 60)
 
 	afterTags := config.ParseTags(cleanTags)
-	return !sliceEqual(beforeStreams, wantedStreams) ||
+	return !slices.Equal(beforeStreams, wantedStreams) ||
 		beforeName != cleanName || beforeTagline != cleanTagline ||
-		!sliceEqual(beforeTags, afterTags), nil
+		!slices.Equal(beforeTags, afterTags), nil
 }
 
 func copyItemMap(item map[string]any) map[string]any {
@@ -626,10 +616,8 @@ func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]
 	if wantedID == stationID {
 		return raw, stationID, ""
 	}
-	for _, item := range raw {
-		if pyStr(item["id"]) == wantedID {
-			return raw, stationID, fmt.Sprintf("There is already a station called “%s”. Nothing was saved.", wantedID)
-		}
+	if stationByID(raw, wantedID) != nil {
+		return raw, stationID, fmt.Sprintf("There is already a station called “%s”. Nothing was saved.", wantedID)
 	}
 	renamed := make([]map[string]any, 0, len(raw))
 	for _, item := range raw {
@@ -648,8 +636,7 @@ func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]
 }
 
 func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
-	if err := parseAnyForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseAnyFormOK(w, r) {
 		return
 	}
 	originalID := r.PathValue("station_id")
@@ -658,13 +645,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not load stations", err)
 		return
 	}
-	var baseItem map[string]any
-	for _, item := range rawBefore {
-		if pyStr(item["id"]) == originalID {
-			baseItem = item
-			break
-		}
-	}
+	baseItem := stationByID(rawBefore, originalID)
 	if baseItem == nil {
 		fastAPIError(w, http.StatusNotFound, "no such station")
 		return
@@ -681,13 +662,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	var item map[string]any
-	for _, candidate := range raw {
-		if pyStr(candidate["id"]) == stationID {
-			item = candidate
-			break
-		}
-	}
+	item := stationByID(raw, stationID)
 	if item == nil {
 		fastAPIError(w, http.StatusNotFound, "no such station")
 		return
@@ -769,9 +744,8 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 			serverError(w, r, "could not build station preview", err)
 			return
 		}
-		conn, err := state.Conn()
-		if err != nil {
-			serverError(w, r, "index unavailable", err)
+		conn, ok := adminConn(w, r)
+		if !ok {
 			return
 		}
 		itemCtx := copyItemMap(baseItem)
@@ -799,8 +773,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
-	if err := parseAnyForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseAnyFormOK(w, r) {
 		return
 	}
 	name := postValue(r, "name")
@@ -818,11 +791,9 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		redirectTo(w, "/admin/stations?error="+pyQuote("A station needs an id: letters, digits and dashes."), http.StatusSeeOther)
 		return
 	}
-	for _, item := range raw {
-		if pyStr(item["id"]) == stationID {
-			redirectTo(w, "/admin/stations?error="+pyQuote(fmt.Sprintf("“%s” already exists.", stationID)), http.StatusSeeOther)
-			return
-		}
+	if stationByID(raw, stationID) != nil {
+		redirectTo(w, "/admin/stations?error="+pyQuote(fmt.Sprintf("“%s” already exists.", stationID)), http.StatusSeeOther)
+		return
 	}
 	cleanName := strings.TrimSpace(name)
 	if cleanName == "" {
@@ -885,13 +856,7 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not load stations", err)
 		return
 	}
-	var target map[string]any
-	for _, item := range raw {
-		if pyStr(item["id"]) == stationID {
-			target = item
-			break
-		}
-	}
+	target := stationByID(raw, stationID)
 	if target == nil {
 		fastAPIError(w, http.StatusNotFound, "no such station")
 		return

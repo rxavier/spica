@@ -62,9 +62,8 @@ func renderGenresUpdate(w http.ResponseWriter, r *http.Request, conn *sql.DB, ms
 }
 
 func handleAdminGenres(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
 	msg := queryFirst(r, "msg")
@@ -105,13 +104,11 @@ func nonEmptyLabels(values []string) []string {
 }
 
 func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	labels := nonEmptyLabels(postValues(r, "labels"))
@@ -147,13 +144,11 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	source := strings.TrimSpace(postValue(r, "source"))
@@ -180,13 +175,11 @@ func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminGenresDelete(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	source := strings.TrimSpace(postValue(r, "source"))
@@ -251,9 +244,8 @@ func renderGenreTracks(w http.ResponseWriter, r *http.Request, conn *sql.DB, lab
 }
 
 func handleAdminGenresTracks(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
 	labels := r.URL.Query()["label"]
@@ -261,13 +253,11 @@ func handleAdminGenresTracks(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	tracks := postValues(r, "tracks")
@@ -291,13 +281,11 @@ func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminGenresUnassign(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	tracks := postValues(r, "tracks")

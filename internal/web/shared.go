@@ -210,13 +210,8 @@ func NextTrack(st *config.Station) map[string]any {
 	}
 }
 
-// NowTiming reports when the current track started and how long it runs.
-func NowTiming(st *config.Station, now map[string]any) map[string]any {
-	return buildNowTiming(st, now, nil)
-}
-
-// buildNowTiming is NowTiming with an optional pre-read recent-plays tail. A
-// non-nil recent slice (even empty) is reused instead of reading history again.
+// buildNowTiming reports when the current track started and how long it runs,
+// reusing a pre-read recent-plays tail when recent is non-nil (even empty).
 func buildNowTiming(st *config.Station, now map[string]any, recent []map[string]any) map[string]any {
 	var started *float64
 	if info, err := os.Stat(st.NowFile()); err == nil {
@@ -268,15 +263,8 @@ func buildNowTiming(st *config.Station, now map[string]any, recent []map[string]
 	}
 }
 
-// HistoryItems returns recent airings, newest first, shaped for an API.
-func HistoryItems(st *config.Station, limit int, currentTrackID string, currentStarted *float64) []map[string]any {
-	if limit < 1 {
-		limit = 1
-	}
-	return buildHistoryItems(st, limit, currentTrackID, currentStarted, queue.Recent(st, limit))
-}
-
-// buildHistoryItems shapes a pre-read recent-plays tail for an API.
+// buildHistoryItems shapes a pre-read recent-plays tail for an API, newest
+// first.
 func buildHistoryItems(st *config.Station, limit int, currentTrackID string, currentStarted *float64, played []map[string]any) []map[string]any {
 	if limit < 1 {
 		limit = 1
@@ -880,6 +868,33 @@ func rawStations() ([]map[string]any, error) {
 		return []map[string]any{}, nil
 	}
 	return doc.Stations, nil
+}
+
+func stationByID(raw []map[string]any, id string) map[string]any {
+	for _, item := range raw {
+		if pyStr(item["id"]) == id {
+			return item
+		}
+	}
+	return nil
+}
+
+func adminConn(w http.ResponseWriter, r *http.Request) (*sql.DB, bool) {
+	conn, err := state.Conn()
+	if err != nil {
+		serverError(w, r, "index unavailable", err)
+		return nil, false
+	}
+	return conn, true
+}
+
+func apiConn(w http.ResponseWriter, r *http.Request) (*sql.DB, bool) {
+	conn, err := state.Conn()
+	if err != nil {
+		apiServerError(w, r, "index unavailable", err)
+		return nil, false
+	}
+	return conn, true
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)

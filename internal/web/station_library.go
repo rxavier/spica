@@ -1299,26 +1299,18 @@ func handleAdminStationLibraryAction(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not load stations", err)
 		return
 	}
-	var item map[string]any
-	for _, candidate := range raw {
-		if pyStr(candidate["id"]) == stationID {
-			item = candidate
-			break
-		}
-	}
+	item := stationByID(raw, stationID)
 	if item == nil {
 		http.Error(w, "no such station", http.StatusNotFound)
 		return
 	}
-	if err := parseAnyForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseAnyFormOK(w, r) {
 		return
 	}
 	params := requestParams(r)
 	sets := lineupFromRequest(r, item)
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
 	st, err := stationFromRequest(r, item, sets)
@@ -1397,26 +1389,18 @@ func handleAdminStationLibraryOptions(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not load stations", err)
 		return
 	}
-	var item map[string]any
-	for _, candidate := range raw {
-		if pyStr(candidate["id"]) == stationID {
-			item = candidate
-			break
-		}
-	}
+	item := stationByID(raw, stationID)
 	if item == nil {
 		http.Error(w, "no such station", http.StatusNotFound)
 		return
 	}
-	if err := parseAnyForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseAnyFormOK(w, r) {
 		return
 	}
 	params := requestParams(r)
 	selected := selectedList(params, "track")
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
 	options, err := buildTrackOptions(conn)
@@ -1446,26 +1430,18 @@ func handleAdminStationLibraryGet(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not load stations", err)
 		return
 	}
-	var item map[string]any
-	for _, candidate := range raw {
-		if pyStr(candidate["id"]) == stationID {
-			item = candidate
-			break
-		}
-	}
+	item := stationByID(raw, stationID)
 	if item == nil {
 		http.Error(w, "no such station", http.StatusNotFound)
 		return
 	}
-	if err := parseAnyForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseAnyFormOK(w, r) {
 		return
 	}
 	params := requestParams(r)
 	sets := lineupFromItem(item)
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
 	st, err := config.StationFromMap(item)

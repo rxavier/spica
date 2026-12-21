@@ -15,8 +15,7 @@ func handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleLogin(w http.ResponseWriter, r *http.Request) {
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	if _, ok := r.Form["password"]; !ok {

@@ -169,9 +169,8 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleRebuild(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		apiServerError(w, r, "index unavailable", err)
+	conn, ok := apiConn(w, r)
+	if !ok {
 		return
 	}
 	logf := func(msg string) { log.Printf("rebuild: %s", msg) }
@@ -217,9 +216,8 @@ func handleLiq(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleEnrich(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		apiServerError(w, r, "index unavailable", err)
+	conn, ok := apiConn(w, r)
+	if !ok {
 		return
 	}
 	limit := queryInt(r, "limit", 0)
@@ -257,7 +255,7 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	if limit > 0 && len(todo) > limit {
 		todo = todo[:limit]
 	}
-	ok := 0
+	resolvedRelease := 0
 	for _, row := range todo {
 		mbid, _, err := enrich.MBReleaseArtistE(row.Album)
 		if err != nil {
@@ -271,21 +269,20 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 				failed++
 				continue
 			}
-			ok++
+			resolvedRelease++
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"from_navidrome":       resolved,
-		"musicbrainz_resolved": ok,
+		"musicbrainz_resolved": resolvedRelease,
 		"requested":            len(todo),
 		"failed":               failed,
 	})
 }
 
 func handleGenresAPI(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		apiServerError(w, r, "index unavailable", err)
+	conn, ok := apiConn(w, r)
+	if !ok {
 		return
 	}
 	report, err := navidrome.GenreReport(conn)
@@ -305,9 +302,8 @@ func handleAliases(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleCoverage(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		apiServerError(w, r, "index unavailable", err)
+	conn, ok := apiConn(w, r)
+	if !ok {
 		return
 	}
 	coverage, err := CoverageContext(conn)
@@ -326,9 +322,8 @@ func handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusUnprocessableEntity, "invalid request body")
 		return
 	}
-	conn, err := state.Conn()
-	if err != nil {
-		apiServerError(w, r, "index unavailable", err)
+	conn, ok := apiConn(w, r)
+	if !ok {
 		return
 	}
 	kind := pyStr(body["kind"])
@@ -357,9 +352,8 @@ func handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleJobsList(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		apiServerError(w, r, "index unavailable", err)
+	conn, ok := apiConn(w, r)
+	if !ok {
 		return
 	}
 	limit := queryInt(r, "limit", 10)

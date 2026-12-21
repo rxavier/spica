@@ -44,8 +44,7 @@ func handleAdminJobsGet(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminJobsCreate(w http.ResponseWriter, r *http.Request) {
-	if err := parseURLForm(r); err != nil {
-		http.Error(w, "invalid form data", http.StatusBadRequest)
+	if !parseURLFormOK(w, r) {
 		return
 	}
 	conn, err := state.Conn()
@@ -191,9 +190,8 @@ func runRebuild(ctx context.Context, conn *sql.DB, logf func(string)) (navidrome
 }
 
 func handleAdminRebuild(w http.ResponseWriter, r *http.Request) {
-	conn, err := state.Conn()
-	if err != nil {
-		serverError(w, r, "index unavailable", err)
+	conn, ok := adminConn(w, r)
+	if !ok {
 		return
 	}
 	logf := func(msg string) { log.Printf("rebuild: %s", msg) }
