@@ -43,6 +43,12 @@ func Truthy(v any) bool {
 	}
 }
 
+// MapString returns m[key] when it is a string, else "".
+func MapString(m map[string]any, key string) string {
+	s, _ := m[key].(string)
+	return s
+}
+
 // String renders a JSON value as a string, with nil as the empty string.
 func String(v any) string {
 	if v == nil {

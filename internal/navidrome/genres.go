@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -52,11 +53,11 @@ func parseMBGenreRows(rows []store.MBGenreRow) map[string][]GenreVote {
 					continue
 				}
 				list = append(list, GenreVote{
-					Name:  looseString(name),
+					Name:  jsonval.PyString(name),
 					Votes: looseInt(m["votes"]),
 				})
 			} else {
-				list = append(list, GenreVote{Name: looseString(entry), Votes: 0})
+				list = append(list, GenreVote{Name: jsonval.PyString(entry), Votes: 0})
 			}
 		}
 		if len(list) > 0 {

@@ -27,13 +27,7 @@ type Shape struct {
 }
 
 func clamp(v, low, high int) int {
-	if v < low {
-		return low
-	}
-	if v > high {
-		return high
-	}
-	return v
+	return min(max(v, low), high)
 }
 
 func pyRound(x float64) int { return int(math.RoundToEven(x)) }
@@ -72,12 +66,12 @@ func ShapeOf(rows []*model.Track) Shape {
 	}
 	artists := len(artistsSet)
 
-	artistWindow := clamp(pyRound(math.Sqrt(float64(maxInt(1, artists)))), 12, 48)
-	trackWindow := clamp(pyRound(math.Sqrt(float64(maxInt(1, tracks)))), 48, 80)
+	artistWindow := clamp(pyRound(math.Sqrt(float64(max(1, artists)))), 12, 48)
+	trackWindow := clamp(pyRound(math.Sqrt(float64(max(1, tracks)))), 48, 80)
 	repeatWindow := trackWindow
-	halfLife := maxInt(4, pyRound(float64(repeatWindow)/3.3))
+	halfLife := max(4, pyRound(float64(repeatWindow)/3.3))
 	trackRepeatWindow := 2 * trackWindow
-	trackHalfLife := maxInt(4, pyRound(float64(trackRepeatWindow)/3.3))
+	trackHalfLife := max(4, pyRound(float64(trackRepeatWindow)/3.3))
 	escapeShort, escapeLong, escapeRadius := 2, 6, 10
 	if span > 0 {
 		escapeShort = clamp(pyRound(float64(span)/30.0), 1, 2)
@@ -102,11 +96,4 @@ func ShapeOf(rows []*model.Track) Shape {
 		EscapeRadius:      escapeRadius,
 		EscapeCooldown:    escapeCooldown,
 	}
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
