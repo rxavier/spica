@@ -1,0 +1,5 @@
+{{define "_station_track_options.html"}}
+{{range .options}}
+  <label><input type="checkbox" name="track" value="{{.Value}}" {{if contains $.selected .Value}}checked{{end}}>{{.Label}}</label>
+{{end}}
+{{end}}

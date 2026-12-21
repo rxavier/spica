@@ -227,4 +227,41 @@
   document.addEventListener("htmx:after:swap", applyFacets);
   document.addEventListener("htmx:after:settle", applyFacets);
   applyFacets();
+
+  // The track dropdown holds thousands of options; load them only when the
+  // dropdown is opened. The toggle event does not bubble, so listen in capture
+  // phase on the document; this also survives htmx navigation.
+  document.addEventListener("toggle", function (event) {
+    const details = event.target;
+    if (!(details instanceof HTMLDetailsElement) || !details.open) return;
+    const holder = details.querySelector("[data-options-src]");
+    if (!holder || holder.dataset.loaded === "1" || holder.dataset.loading === "1") return;
+    const box = details.closest("[data-multiselect]");
+    const form = details.closest("form");
+    holder.dataset.loading = "1";
+    const hint = holder.querySelector(".ms-options-hint");
+    if (hint) hint.textContent = "Loading tracks…";
+    const body = form ? new URLSearchParams(new FormData(form)) : new URLSearchParams();
+    fetch(holder.dataset.optionsSrc, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: {"Content-Type": "application/x-www-form-urlencoded"},
+      body: body
+    }).then(function (response) {
+      if (!response.ok) throw new Error("HTTP " + response.status);
+      return response.text();
+    }).then(function (html) {
+      holder.innerHTML = html;
+      holder.dataset.loaded = "1";
+      holder.dataset.loading = "";
+      applyFacets();
+      const filter = box ? box.querySelector(".ms-filter") : null;
+      if (filter && filter.value.trim() !== "") {
+        filter.dispatchEvent(new Event("input"));
+      }
+    }).catch(function () {
+      holder.dataset.loading = "";
+      if (hint) hint.textContent = "Could not load tracks; close and reopen to retry.";
+    });
+  }, true);
 })();
