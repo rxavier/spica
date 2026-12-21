@@ -523,7 +523,7 @@ func GoLive(st *config.Station, codec string) bool {
 		}
 	}
 	if waiting == nil || contains {
-		mixer.Skip(st, codec)
+		mixer.Skip(st)
 	}
 	if !waitLiveLine(st, e.Line, 2.0) {
 		Logf("[%s] synthetic handoff did not switch the source", st.ID)

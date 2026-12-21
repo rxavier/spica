@@ -14,11 +14,7 @@ import (
 )
 
 func MissingYears(conn *sql.DB) (int, error) {
-	units, err := years.Units(conn)
-	if err != nil {
-		return 0, err
-	}
-	return len(units), nil
+	return years.CountUnits(conn)
 }
 
 func yearForUnit(u years.Unit) (string, int, error) {
@@ -61,7 +57,14 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if len(batch) > batchSize {
 		batch = batch[:batchSize]
 	}
-	_ = jobs.Progress(conn, jobID, 0, len(batch))
+	progressWarned := false
+	progress := func(done int) {
+		if err := jobs.Progress(conn, jobID, done, len(batch)); err != nil && !progressWarned {
+			progressWarned = true
+			log("years: progress: " + err.Error())
+		}
+	}
+	progress(0)
 	if total == 0 {
 		return map[string]any{"units": 0, "filled": 0, "tracks": 0, "remaining": 0,
 			"note": "every year is checked"}, nil
@@ -106,7 +109,7 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 				filledTracks += len(unit.TrackIDs)
 			}
 		}
-		_ = jobs.Progress(conn, jobID, i+1, len(batch))
+		progress(i + 1)
 		if (i+1)%20 == 0 || i+1 == len(batch) {
 			log(fmt.Sprintf("years %d/%d units (%d tracks, %d found)", i+1, len(batch), filledTracks, filledUnits))
 		}

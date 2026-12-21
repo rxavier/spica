@@ -2,13 +2,16 @@ package queue
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/subsonic"
 )
 
 func setupStation(t *testing.T) *config.Station {
@@ -275,5 +278,116 @@ func TestRecentCollapsesReannounceAndGrowsTail(t *testing.T) {
 	}
 	if _, ok := ids["T0"]; !ok {
 		t.Fatalf("ids=%v", ids)
+	}
+}
+
+func TestConcurrentPushHasOneWinner(t *testing.T) {
+	st := setupStation(t)
+	const writers = 32
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	okCh := make(chan string, writers)
+	errCh := make(chan error, writers)
+	for i := 0; i < writers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			id := fmt.Sprintf("id-%02d", i)
+			label := fmt.Sprintf("Label %02d", i)
+			ok, err := Push(st, "http://n/rest/stream?id="+id, label)
+			if err != nil {
+				errCh <- err
+				return
+			}
+			if ok {
+				okCh <- id
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(okCh)
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("push: %v", err)
+	}
+	if len(okCh) != 1 {
+		t.Fatalf("expected exactly one winning push, got %d", len(okCh))
+	}
+	winner := <-okCh
+	body, err := os.ReadFile(st.QueueFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := subsonic.SongID(strings.TrimSpace(string(body))); got != winner {
+		t.Fatalf("queue id = %q, want %q", got, winner)
+	}
+	label, err := os.ReadFile(st.QueueLabelFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantLabel := "Label " + strings.TrimPrefix(winner, "id-")
+	if got := strings.TrimSpace(string(label)); got != wantLabel {
+		t.Fatalf("queue label = %q, want %q", got, wantLabel)
+	}
+}
+
+func TestConcurrentSlotOperationsStayConsistent(t *testing.T) {
+	st := setupStation(t)
+	labels := map[string]string{}
+	const workers = 40
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	errCh := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			id := fmt.Sprintf("id-%02d", i)
+			label := fmt.Sprintf("Label %02d", i)
+			uri := "http://n/rest/stream?id=" + id
+			switch i % 5 {
+			case 0, 1:
+				if _, err := Push(st, uri, label); err != nil {
+					errCh <- err
+				}
+			case 2, 3:
+				if _, err := Replace(st, uri, label); err != nil {
+					errCh <- err
+				}
+			case 4:
+				Clear(st)
+			}
+			_ = Queued(st)
+		}(i)
+	}
+	for i := 0; i < workers; i++ {
+		labels[fmt.Sprintf("id-%02d", i)] = fmt.Sprintf("Label %02d", i)
+	}
+	close(start)
+	wg.Wait()
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("slot operation: %v", err)
+	}
+	body, err := os.ReadFile(st.QueueFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := subsonic.SongID(strings.TrimSpace(string(body)))
+	if id == "" {
+		if _, err := os.Stat(st.QueueLabelFile()); !os.IsNotExist(err) {
+			t.Fatalf("empty slot left a label file: %v", err)
+		}
+		return
+	}
+	label, err := os.ReadFile(st.QueueLabelFile())
+	if err != nil {
+		t.Fatalf("queue has %s but label: %v", id, err)
+	}
+	if got := strings.TrimSpace(string(label)); got != labels[id] {
+		t.Fatalf("queue label = %q, want %q for %s", got, labels[id], id)
 	}
 }

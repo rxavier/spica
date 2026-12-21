@@ -35,7 +35,15 @@ const DupeAnnounceS = 120.0
 var (
 	historyLock sync.Mutex
 	picksLock   sync.Mutex
+	slotLocks   sync.Map // map[string]*sync.Mutex keyed by queue file path
 )
+
+func lockSlot(station *config.Station) func() {
+	value, _ := slotLocks.LoadOrStore(station.QueueFile(), &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 func _write(station *config.Station, uri, label string) error {
 	// The label goes first, so the queue file existing means its label exists too.
@@ -47,6 +55,8 @@ func _write(station *config.Station, uri, label string) error {
 
 // Push hands the mixer the next track. False when one is already waiting.
 func Push(station *config.Station, uri, label string) (bool, error) {
+	unlock := lockSlot(station)
+	defer unlock()
 	if _, err := os.Stat(station.QueueFile()); err == nil {
 		return false, nil
 	}
@@ -59,6 +69,8 @@ func Push(station *config.Station, uri, label string) (bool, error) {
 // Replace takes the slot whether or not it is free and returns the track id it
 // displaced.
 func Replace(station *config.Station, uri, label string) (string, error) {
+	unlock := lockSlot(station)
+	defer unlock()
 	displaced := ""
 	if data, err := os.ReadFile(station.QueueFile()); err == nil {
 		displaced = subsonic.SongID(strings.TrimSpace(string(data)))
@@ -72,6 +84,8 @@ func Replace(station *config.Station, uri, label string) (string, error) {
 // Clear drops an unconsumed queue slot. The URI file is overwritten with an empty
 // slot instead of unlinked so the Liquidsoap poll never races a missing file.
 func Clear(station *config.Station) {
+	unlock := lockSlot(station)
+	defer unlock()
 	if _, err := os.Stat(station.QueueFile()); err != nil {
 		return
 	}
@@ -81,6 +95,8 @@ func Clear(station *config.Station) {
 
 // Queued returns the label of the track waiting for the mixer, or "" once taken.
 func Queued(station *config.Station) string {
+	unlock := lockSlot(station)
+	defer unlock()
 	if _, err := os.Stat(station.QueueFile()); err != nil {
 		return ""
 	}

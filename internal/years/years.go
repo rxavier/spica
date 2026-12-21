@@ -120,6 +120,29 @@ func Units(db *sql.DB) ([]Unit, error) {
 	return ordered, nil
 }
 
+// CountUnits returns how many pending lookup units Units would return, without
+// grouping TrackIDs or sorting them.
+func CountUnits(db *sql.DB) (int, error) {
+	cutoff := Now().Unix() - int64(config.MBYearsTTLS)
+	fresh, err := store.FreshYearKeys(db, cutoff)
+	if err != nil {
+		return 0, err
+	}
+	missing, err := store.TracksMissingYear(db)
+	if err != nil {
+		return 0, err
+	}
+	keys := make(map[string]struct{})
+	for _, row := range missing {
+		_, key, _ := UnitFor(row)
+		if _, ok := fresh[key]; ok {
+			continue
+		}
+		keys[key] = struct{}{}
+	}
+	return len(keys), nil
+}
+
 // PendingTrackIDs returns tracks the years job has not looked up yet: not ready
 // to be embedded.
 func PendingTrackIDs(db *sql.DB) (map[string]struct{}, error) {
@@ -157,7 +180,7 @@ func Status(db *sql.DB) (StatusSummary, error) {
 	if total != 0 {
 		percent = math.Floor(float64(counts.First)*1000.0/float64(total)) / 10.0
 	}
-	units, err := Units(db)
+	pending, err := CountUnits(db)
 	if err != nil {
 		return StatusSummary{}, err
 	}
@@ -167,6 +190,6 @@ func Status(db *sql.DB) (StatusSummary, error) {
 		Unknown:  counts.Unknown,
 		Total:    total,
 		Percent:  percent,
-		Pending:  len(units),
+		Pending:  pending,
 	}, nil
 }

@@ -7,11 +7,6 @@ import (
 	"path/filepath"
 )
 
-// TempPath is the temporary name a write to path uses: full name plus ".tmp".
-func TempPath(path string) string {
-	return filepath.Join(filepath.Dir(path), filepath.Base(path)+".tmp")
-}
-
 // Write replaces path with text, optionally setting the file mode first.
 func Write(path, text string, mode *os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
@@ -21,33 +16,34 @@ func Write(path, text string, mode *os.FileMode) error {
 }
 
 func writeFile(path string, data []byte, mode *os.FileMode) error {
-	tmp := TempPath(path)
-	_ = os.Remove(tmp)
+	dir := filepath.Dir(path)
+	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return err
+	}
+	tmpName := tmp.Name()
+	cleanup := func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}
 	perm := os.FileMode(0o644)
 	if mode != nil {
 		perm = *mode
 	}
-	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, perm)
-	if err != nil {
+	if _, err := io.WriteString(tmp, string(data)); err != nil {
+		cleanup()
 		return err
 	}
-	if _, err := io.WriteString(f, string(data)); err != nil {
-		f.Close()
-		_ = os.Remove(tmp)
+	if err := tmp.Close(); err != nil {
+		_ = os.Remove(tmpName)
 		return err
 	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
+	if err := os.Chmod(tmpName, perm); err != nil {
+		_ = os.Remove(tmpName)
 		return err
 	}
-	if mode != nil {
-		if err := os.Chmod(tmp, *mode); err != nil {
-			_ = os.Remove(tmp)
-			return err
-		}
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+	if err := os.Rename(tmpName, path); err != nil {
+		_ = os.Remove(tmpName)
 		return err
 	}
 	return nil

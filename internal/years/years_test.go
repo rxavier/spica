@@ -236,3 +236,35 @@ func TestStatusPercentFraction(t *testing.T) {
 		t.Fatalf("pending = %d", status.Pending)
 	}
 }
+
+func TestCountUnitsMatchesUnits(t *testing.T) {
+	conn, _ := newYearsDB(t, fixtureTracks())
+	units, err := Units(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err := CountUnits(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != len(units) {
+		t.Fatalf("CountUnits = %d, Units = %d", count, len(units))
+	}
+	now := Now().Unix()
+	for _, key := range []string{"release:rel-1", "recording:rec-1"} {
+		if err := store.RememberYear(conn, key, "", 0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	units, err = Units(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	count, err = CountUnits(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if count != 2 || count != len(units) {
+		t.Fatalf("after cache: CountUnits = %d, Units = %d, want 2", count, len(units))
+	}
+}
