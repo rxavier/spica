@@ -24,13 +24,12 @@ import (
 
 const maxLogoBytes = 2 * 1024 * 1024
 
-func parseAnyForm(r *http.Request) {
+func parseAnyForm(r *http.Request) error {
 	ct := strings.ToLower(r.Header.Get("Content-Type"))
 	if strings.HasPrefix(ct, "multipart/form-data") {
-		_ = r.ParseMultipartForm(32 << 20)
-		return
+		return r.ParseMultipartForm(32 << 20)
 	}
-	_ = r.ParseForm()
+	return r.ParseForm()
 }
 
 func handleAdminStations(w http.ResponseWriter, r *http.Request) {
@@ -631,7 +630,10 @@ func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]
 }
 
 func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
-	parseAnyForm(r)
+	if err := parseAnyForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	originalID := r.PathValue("station_id")
 	rawBefore := rawStations()
 	var baseItem map[string]any
@@ -739,7 +741,10 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
-	parseAnyForm(r)
+	if err := parseAnyForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	name := postValue(r, "name")
 	newID := postValue(r, "new_id")
 	raw := rawStations()

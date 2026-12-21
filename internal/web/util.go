@@ -175,8 +175,8 @@ func queryInt(r *http.Request, key string, def int) int {
 	return n
 }
 
-func parseURLForm(r *http.Request) {
-	_ = r.ParseForm()
+func parseURLForm(r *http.Request) error {
+	return r.ParseForm()
 }
 
 func parseMultipartForm(r *http.Request) error {

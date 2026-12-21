@@ -15,7 +15,10 @@ func handleLoginForm(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleLogin(w http.ResponseWriter, r *http.Request) {
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	if _, ok := r.Form["password"]; !ok {
 		fastAPIError(w, http.StatusUnprocessableEntity, "field required")
 		return

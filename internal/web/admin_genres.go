@@ -69,7 +69,10 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	labels := postValues(r, "labels")
 	into := postValue(r, "into")
 	covered := 0
@@ -107,7 +110,10 @@ func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	source := postValue(r, "source")
 	target := postValue(r, "target")
 	if _, err := genres.MergeE(conn, []string{source}, target); err != nil {
@@ -123,7 +129,10 @@ func handleAdminGenresDelete(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	source := postValue(r, "source")
 	removed := genres.RemoveAlias(source)
 	if removed {
@@ -180,7 +189,10 @@ func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	tracks := postValues(r, "tracks")
 	label := postValue(r, "label")
 	labels := postValues(r, "labels")
@@ -207,7 +219,10 @@ func handleAdminGenresUnassign(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
-	parseURLForm(r)
+	if err := parseURLForm(r); err != nil {
+		http.Error(w, "invalid form data", http.StatusBadRequest)
+		return
+	}
 	tracks := postValues(r, "tracks")
 	label := postValue(r, "label")
 	labels := postValues(r, "labels")

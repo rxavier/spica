@@ -1699,6 +1699,46 @@ func TestStationAndAdminFormFragments(t *testing.T) {
 	}
 }
 
+func TestMalformedFormsAreRejectedWithoutWriting(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	stationsPath := filepath.Join(config.ConfigDir, "stations.json")
+	before, err := os.ReadFile(stationsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []struct {
+		method string
+		path   string
+		body   string
+		ct     string
+		cookie *http.Cookie
+	}{
+		{http.MethodPost, "/admin/stations/example", "name=%zz", "application/x-www-form-urlencoded", cookie},
+		{http.MethodPost, "/admin/stations/example", "broken", "multipart/form-data; boundary=b", cookie},
+		{http.MethodPost, "/admin/new-station", "name=%zz", "application/x-www-form-urlencoded", cookie},
+		{http.MethodPost, "/admin/jobs", "kind=%zz", "application/x-www-form-urlencoded", cookie},
+		{http.MethodPost, "/admin/genres/add", "source=%zz", "application/x-www-form-urlencoded", cookie},
+		{http.MethodPost, "/admin/stations/example/library", "action=%zz", "application/x-www-form-urlencoded", cookie},
+	} {
+		rec := e.do(target.method, target.path, target.body, target.ct, target.cookie)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("%s %s => %d %s", target.method, target.path, rec.Code, rec.Body.String())
+		}
+	}
+	rec := e.do(http.MethodPost, "/admin/login", "password=%zz", "application/x-www-form-urlencoded")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("malformed login => %d %s", rec.Code, rec.Body.String())
+	}
+	after, err := os.ReadFile(stationsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("malformed form changed stations.json:\nbefore=%s\nafter=%s", before, after)
+	}
+}
+
 func TestStationLibraryTagFilters(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	conn := e.conn(t)
