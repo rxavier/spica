@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"net/url"
 	"os"
@@ -155,6 +156,28 @@ func tokenHex() string {
 	return hex.EncodeToString(raw[:])
 }
 
+func xmlEscape(value string) string {
+	var b strings.Builder
+	_ = xml.EscapeText(&b, []byte(value))
+	return b.String()
+}
+
+func readSourcePassword(path string) string {
+	text, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	var doc struct {
+		Authentication struct {
+			SourcePassword string `xml:"source-password"`
+		} `xml:"authentication"`
+	}
+	if err := xml.Unmarshal(text, &doc); err != nil {
+		return ""
+	}
+	return doc.Authentication.SourcePassword
+}
+
 func publicHostname(publicURL string) string {
 	parsed, err := url.Parse(publicURL)
 	if err == nil && parsed != nil {
@@ -191,9 +214,9 @@ func Ensure(verbose bool) ([]string, error) {
 		text := strings.NewReplacer(
 			"{location}", "Spica",
 			"{admin}", "admin@example.com",
-			"{hostname}", publicHostname(config.PublicURL),
-			"{source_password}", sourcePassword,
-			"{admin_password}", adminPassword,
+			"{hostname}", xmlEscape(publicHostname(config.PublicURL)),
+			"{source_password}", xmlEscape(sourcePassword),
+			"{admin_password}", xmlEscape(adminPassword),
 		).Replace(IcecastXML)
 		mode := os.FileMode(0o600)
 		if err := atomic.Write(icecast, text, &mode); err != nil {
@@ -208,7 +231,7 @@ func Ensure(verbose bool) ([]string, error) {
 				sourcePassword,
 			)
 		}
-	} else if err != nil && !os.IsNotExist(err) {
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -231,7 +254,7 @@ func Ensure(verbose bool) ([]string, error) {
 			return nil, err
 		}
 		made = append(made, "stations.json")
-	} else if err != nil && !os.IsNotExist(err) {
+	} else if err != nil {
 		return nil, err
 	}
 
@@ -240,18 +263,7 @@ func Ensure(verbose bool) ([]string, error) {
 		password := envTrimmed("ICECAST_SOURCE_PASSWORD", "")
 		if password == "" {
 			// Read what the generated icecast.xml carries, so the two agree.
-			password = ""
-			if text, err := os.ReadFile(icecast); err == nil {
-				content := string(text)
-				if idx := strings.Index(content, "<source-password>"); idx >= 0 {
-					rest := content[idx+len("<source-password>"):]
-					if end := strings.Index(rest, "</source-password>"); end >= 0 {
-						password = rest[:end]
-					} else {
-						password = rest
-					}
-				}
-			}
+			password = readSourcePassword(icecast)
 		}
 		loaded, err := config.LoadStations(stations)
 		if err != nil {
@@ -261,7 +273,7 @@ func Ensure(verbose bool) ([]string, error) {
 			return nil, err
 		}
 		made = append(made, "spica.liq")
-	} else if err != nil && !os.IsNotExist(err) {
+	} else if err != nil {
 		return nil, err
 	}
 

@@ -116,6 +116,9 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	if r, ok := legacy.TagRanges["instrumentalness"]; !ok || r.Min != nil || r.Max == nil || *r.Max != 0.8 {
 		t.Fatalf("legacy exclude_instrumental should become instrumentalness max 0.8: %+v", legacy.TagRanges)
 	}
+	if fmt.Sprint(legacy.Streams) != "[mp3]" || fmt.Sprint(legacy.StreamSet) != "[mp3]" {
+		t.Fatalf("missing streams should default to mp3: streams=%v stream_set=%v", legacy.Streams, legacy.StreamSet)
+	}
 	if got := (&Station{ID: "x"}).Mount(); got != "/x.mp3" {
 		t.Fatalf("empty stream set Mount()=%q", got)
 	}

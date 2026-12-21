@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"encoding/xml"
 	"io"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/liqgen"
 )
 
 func setup(t *testing.T) string {
@@ -37,6 +39,25 @@ func captureStdout(t *testing.T, fn func()) string {
 	out, _ := io.ReadAll(r)
 	_ = r.Close()
 	return string(out)
+}
+
+func parseIcecastAuth(t *testing.T, path string) (hostname, source, admin string) {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Hostname       string `xml:"hostname"`
+		Authentication struct {
+			SourcePassword string `xml:"source-password"`
+			AdminPassword  string `xml:"admin-password"`
+		} `xml:"authentication"`
+	}
+	if err := xml.Unmarshal(data, &doc); err != nil {
+		t.Fatalf("icecast.xml is not well-formed: %v", err)
+	}
+	return doc.Hostname, doc.Authentication.SourcePassword, doc.Authentication.AdminPassword
 }
 
 func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
@@ -149,14 +170,7 @@ func TestGeneratedPasswordIsPrintedAndReused(t *testing.T) {
 	}
 	ice, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
 	liq, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
-	var pw string
-	s := string(ice)
-	if i := strings.Index(s, "<source-password>"); i >= 0 {
-		rest := s[i+len("<source-password>"):]
-		if j := strings.Index(rest, "</source-password>"); j >= 0 {
-			pw = rest[:j]
-		}
-	}
+	_, pw, _ := parseIcecastAuth(t, filepath.Join(dir, "icecast.xml"))
 	if len(pw) != 32 {
 		t.Fatalf("generated password %q", pw)
 	}
@@ -175,5 +189,58 @@ func TestGeneratedPasswordIsPrintedAndReused(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
 	if string(after) != before {
 		t.Fatalf("existing icecast.xml was rewritten")
+	}
+}
+
+func TestIcecastEscapesSpecialCharsAndScriptMatches(t *testing.T) {
+	dir := setup(t)
+	config.PublicURL = `https://radio&<x>.example.com`
+	source := `p&ss<word>"'\`
+	admin := `adm&in<`
+	t.Setenv("ICECAST_SOURCE_PASSWORD", source)
+	t.Setenv("ICECAST_ADMIN_PASSWORD", admin)
+	if _, err := Ensure(false); err != nil {
+		t.Fatal(err)
+	}
+	icePath := filepath.Join(dir, "icecast.xml")
+	host, gotSource, gotAdmin := parseIcecastAuth(t, icePath)
+	if host != `radio&<x>.example.com` {
+		t.Fatalf("hostname = %q", host)
+	}
+	if gotSource != source {
+		t.Fatalf("source password = %q, want %q", gotSource, source)
+	}
+	if gotAdmin != admin {
+		t.Fatalf("admin password = %q, want %q", gotAdmin, admin)
+	}
+	raw, _ := os.ReadFile(icePath)
+	for _, unescaped := range []string{"<x>", "{source_password}", "{admin_password}"} {
+		if strings.Contains(string(raw), unescaped) {
+			t.Errorf("icecast.xml still contains unescaped %q", unescaped)
+		}
+	}
+	script, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
+	if !strings.Contains(string(script), "password="+liqgen.Quoted(source)) {
+		t.Errorf("spica.liq password does not match escaped icecast password:\n%s", script)
+	}
+}
+
+func TestExistingIcecastPasswordParsedForScript(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "adminpw")
+	icePath := filepath.Join(dir, "icecast.xml")
+	if err := os.WriteFile(icePath,
+		[]byte(`<?xml version="1.0"?><icecast><authentication><source-password>a&amp;b&lt;c&gt;&quot;&apos;</source-password></authentication></icecast>`),
+		0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(false); err != nil {
+		t.Fatal(err)
+	}
+	script, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
+	want := `a&b<c>"'`
+	if !strings.Contains(string(script), "password="+liqgen.Quoted(want)) {
+		t.Errorf("spica.liq did not reuse decoded password %q:\n%s", want, script)
 	}
 }
