@@ -484,11 +484,11 @@ func (l *Library) DurationOf(trackID string) int {
 }
 
 func (l *Library) measurement(trackID string) *gain.Measurement {
-	env := cues.EnvelopeFor(trackID)
-	if env == nil {
+	scan := cues.LoudnessFor(trackID)
+	if scan == nil {
 		return nil
 	}
-	return &gain.Measurement{IntegratedLUFS: env.Integrated, TruePeakDBTP: env.TruePeak}
+	return &gain.Measurement{IntegratedLUFS: scan.Integrated, TruePeakDBTP: scan.TruePeak}
 }
 
 func (l *Library) Full(row *model.Track) *model.Track {

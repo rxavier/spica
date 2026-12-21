@@ -13,10 +13,11 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/store"
 )
 
-type envelopeFixture struct {
+type loudnessFixture struct {
 	Duration   float64 `json:"duration"`
 	Integrated float64 `json:"integrated"`
 	TruePeak   float64 `json:"true_peak"`
@@ -24,13 +25,13 @@ type envelopeFixture struct {
 	Momentary  string  `json:"momentary_b64"`
 }
 
-func loadFixture(t *testing.T, name string) *Envelope {
+func loadFixture(t *testing.T, name string) *Loudness {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", name+".json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	var f envelopeFixture
+	var f loudnessFixture
 	if err := json.Unmarshal(data, &f); err != nil {
 		t.Fatal(err)
 	}
@@ -38,7 +39,7 @@ func loadFixture(t *testing.T, name string) *Envelope {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Envelope{
+	return &Loudness{
 		Duration: f.Duration, Integrated: f.Integrated, TruePeak: f.TruePeak,
 		StepMS: f.StepMS, Momentary: DecodeMomentary(blob),
 	}
@@ -54,13 +55,13 @@ func TestComputeMatchesLiquidsoapAutocue(t *testing.T) {
 
 	cases := []struct {
 		name                     string
-		env                      *Envelope
+		scan                     *Loudness
 		policy                   Policy
 		in, out, fadeIn, fadeOut float64
 		onAir                    float64
 		tolerance                float64
 	}{
-		// Liquidsoap 2.4.6 autocue default on this host's envelope: cue_in=8.7,
+		// Liquidsoap 2.4.6 autocue default on this host's loudness scan: cue_in=8.7,
 		// cue_out=246.6, fade_out=3.7. One ffmpeg frame of tail differs slightly
 		// between ffmpeg builds; the cross point/on-air time matches exactly.
 		{"aladdin standard", aladdin, standard, 8.7, 246.6, 0.2, 3.7, 234.2, 0.25},
@@ -70,7 +71,7 @@ func TestComputeMatchesLiquidsoapAutocue(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			c, ok := Compute(tc.env, tc.policy)
+			c, ok := Compute(tc.scan, tc.policy)
 			if !ok {
 				t.Fatal("Compute returned not ok")
 			}
@@ -140,7 +141,7 @@ func TestPolicyForStation(t *testing.T) {
 	}
 }
 
-func TestEnvelopeEncodingRoundTrip(t *testing.T) {
+func TestLoudnessEncodingRoundTrip(t *testing.T) {
 	values := []float32{-120.691, -8.391, 0, 3.5, -400, float32(math.NaN())}
 	blob := EncodeMomentary(values)
 	got := DecodeMomentary(blob)
@@ -152,6 +153,11 @@ func TestEnvelopeEncodingRoundTrip(t *testing.T) {
 	}
 	if got[4] > -327 || got[5] > -119 {
 		t.Fatalf("clamps = %v", got)
+	}
+	times := []float64{0, 0.1, 0.2, 0.3, 0.4, 0.5}
+	decoded := DecodeTimes(EncodeTimes(times))
+	if len(decoded) != len(times) || !near(decoded[5], 0.5, 0.001) {
+		t.Fatalf("times = %v", decoded)
 	}
 }
 
@@ -170,28 +176,96 @@ func TestParseFFmpegMetadata(t *testing.T) {
 		"lavfi.r128.true_peaks_ch1=0.500",
 		"lavfi.r128.true_peak=0.500",
 	}, "\n")
-	env, err := ParseFFmpeg([]byte(meta), "  Duration: 00:01:02.25, start: 0.0, bitrate: 100 kb/s")
+	scan, err := ParseFFmpeg([]byte(meta), "  Duration: 00:01:02.25, start: 0.0, bitrate: 100 kb/s")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(env.Momentary) != 3 || env.StepMS != 100 {
-		t.Fatalf("env = %+v", env)
+	if len(scan.Momentary) != 3 || scan.StepMS != 100 {
+		t.Fatalf("scan = %+v", scan)
 	}
-	if !near(float64(env.Momentary[1]), -20.5, 0.001) || !near(env.Integrated, -18.5, 0.001) {
-		t.Fatalf("parsed = %+v", env)
+	if !near(float64(scan.Momentary[1]), -20.5, 0.001) || !near(scan.Integrated, -18.5, 0.001) {
+		t.Fatalf("parsed = %+v", scan)
 	}
-	if !near(env.Duration, 62.25, 0.001) {
-		t.Fatalf("duration = %v", env.Duration)
+	if len(scan.Times) != 3 || !near(scan.Times[2], 0.2, 0.001) {
+		t.Fatalf("times = %v", scan.Times)
+	}
+	if !near(scan.Duration, 62.25, 0.001) {
+		t.Fatalf("duration = %v", scan.Duration)
 	}
 	// Linear true peak 0.5 -> about -6.02 dBTP.
-	if !near(env.TruePeak, -6.0206, 0.001) {
-		t.Fatalf("true peak = %v", env.TruePeak)
+	if !near(scan.TruePeak, -6.0206, 0.001) {
+		t.Fatalf("true peak = %v", scan.TruePeak)
+	}
+}
+
+func TestParseFFmpegUnknownMeasurementsAndNonUniformTimes(t *testing.T) {
+	meta := strings.Join([]string{
+		"frame:0 pts:0 pts_time:0",
+		"lavfi.r128.M=-120.000",
+		"frame:1 pts:1102 pts_time:0.0999546",
+		"lavfi.r128.M=nan",
+		"frame:2 pts:2204 pts_time:0.199909",
+		"lavfi.r128.M=-20.500",
+		"frame:3 pts:3306 pts_time:0.299864",
+		"lavfi.r128.M=-21.000",
+	}, "\n")
+	scan, err := ParseFFmpeg([]byte(meta), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(scan.Times) != 4 || !near(scan.Times[1], 0.09995, 0.001) {
+		t.Fatalf("times = %v", scan.Times)
+	}
+	if !math.IsNaN(float64(scan.Momentary[1])) {
+		t.Fatalf("nan frame should stay nan: %v", scan.Momentary)
+	}
+	if !math.IsNaN(scan.Integrated) || !math.IsNaN(scan.TruePeak) {
+		t.Fatalf("missing measurements should be unknown: I=%v P=%v", scan.Integrated, scan.TruePeak)
+	}
+	if _, ok := Compute(scan, StandardPolicy()); ok {
+		t.Fatal("unknown integrated loudness must not produce cues")
+	}
+}
+
+func TestGainFromParsedLoudness(t *testing.T) {
+	oldOn, oldTarget, oldCeiling := config.Loudness, config.LoudnessTargetLUFS, config.LoudnessPeakCeilingDB
+	config.Loudness, config.LoudnessTargetLUFS, config.LoudnessPeakCeilingDB = true, -14, -1
+	defer func() {
+		config.Loudness, config.LoudnessTargetLUFS, config.LoudnessPeakCeilingDB = oldOn, oldTarget, oldCeiling
+	}()
+	meta := strings.Join([]string{
+		"frame:0 pts:0 pts_time:0",
+		"lavfi.r128.M=-20.000",
+		"lavfi.r128.I=-18.500",
+		"frame:1 pts:4410 pts_time:0.1",
+		"lavfi.r128.M=-20.000",
+		"lavfi.r128.I=-18.500",
+		"lavfi.r128.true_peaks_ch0=0.400",
+		"lavfi.r128.true_peak=0.500",
+	}, "\n")
+	scan, err := ParseFFmpeg([]byte(meta), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &gain.Measurement{IntegratedLUFS: scan.Integrated, TruePeakDBTP: scan.TruePeak}
+	got := gain.DB(m)
+	// Wants +4.5 dB; headroom below -1 dBTP from -6.02 dBTP is +5.02 dB.
+	if got == nil || !near(*got, 4.5, 0.001) {
+		t.Fatalf("gain = %v", got)
+	}
+	// Unknown integrated loudness gives no gain; unknown peak only forbids boost.
+	scan2, _ := ParseFFmpeg([]byte("frame:0 pts_time:0\nlavfi.r128.M=-20\nframe:1 pts_time:0.1\nlavfi.r128.M=-20\n"), "")
+	if g := gain.DB(&gain.Measurement{IntegratedLUFS: scan2.Integrated, TruePeakDBTP: -3}); g != nil {
+		t.Fatalf("unknown integrated gain = %v", *g)
+	}
+	if g := gain.DB(&gain.Measurement{IntegratedLUFS: -30, TruePeakDBTP: scan2.TruePeak}); g == nil || *g != 0 {
+		t.Fatalf("unknown peak gain = %v", g)
 	}
 }
 
 func TestMetadataFormatting(t *testing.T) {
 	c := Cue{CueIn: 6.4, CueOut: 261.5, FadeIn: 0.2, FadeOut: 6, MaxStart: 249.1}
-	want := "liq_cue_in=6.4,liq_cue_out=261.5,liq_cross_start_duration=0.2," +
+	want := `liq_autocue="picker",liq_cue_in=6.4,liq_cue_out=261.5,liq_cross_start_duration=0.2,` +
 		"liq_cross_end_duration=6,liq_cross_max_start_duration=249.1," +
 		"liq_fade_in=0.2,liq_fade_out=6,liq_fade_out_start_next=0,liq_fade_out_delay=0"
 	if got := c.Metadata(); got != want {
@@ -208,7 +282,7 @@ func TestMetadataFormatting(t *testing.T) {
 	}
 }
 
-func TestURIsWithStoredEnvelope(t *testing.T) {
+func TestURIsWithStoredLoudness(t *testing.T) {
 	oldState, oldAnalysis := config.StateDir, config.Analysis
 	config.StateDir = t.TempDir()
 	config.Analysis = true
@@ -224,10 +298,10 @@ func TestURIsWithStoredEnvelope(t *testing.T) {
 	defer conn.Close()
 	nightOwl := loadFixture(t, "night_owl")
 	aladdin := loadFixture(t, "aladdin")
-	if err := store.InsertEnvelope(conn, ToRow("night-owl", "", nightOwl, time.Now().Unix())); err != nil {
+	if err := store.InsertLoudness(conn, ToRow("night-owl", "", nightOwl, time.Now().Unix())); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.InsertEnvelope(conn, ToRow("aladdin", "", aladdin, time.Now().Unix())); err != nil {
+	if err := store.InsertLoudness(conn, ToRow("aladdin", "", aladdin, time.Now().Unix())); err != nil {
 		t.Fatal(err)
 	}
 	st := &config.Station{ID: "s", Name: "S", CuePreset: PresetStandard}
@@ -245,7 +319,17 @@ func TestURIsWithStoredEnvelope(t *testing.T) {
 	if !strings.HasSuffix(got, ":"+base) {
 		t.Fatalf("base URI not preserved: %s", got)
 	}
-	// Unknown track on the fallback rotation still opts out of live autocue.
+	// A scanned track carries Liquidsoap's autocue marker so cross uses the
+	// autocue adjustment path.
+	if !strings.Contains(got, `liq_autocue="picker"`) {
+		t.Fatalf("queue URI missing autocue marker: %s", got)
+	}
+	// Unknown track on the queue and fallback rotation opts out of live autocue
+	// so the mixer does not decode it and the synthetic timeline stays raw.
+	queueUnknown := ForQueueURI(st, "unknown", base)
+	if !strings.Contains(queueUnknown, `liq_disable_autocue="1"`) || HasCues(queueUnknown) {
+		t.Fatalf("unknown queue URI = %s", queueUnknown)
+	}
 	poolUnknown := ForPoolURI(st, "unknown", base)
 	if !strings.Contains(poolUnknown, `liq_disable_autocue="1"`) {
 		t.Fatalf("unknown pool URI = %s", poolUnknown)
@@ -258,8 +342,27 @@ func TestURIsWithStoredEnvelope(t *testing.T) {
 	// Handoff starts at cue_in+elapsed, keeps cue-out, and marks the handoff.
 	ho := ForHandoffURI(st, "night-owl", base, 10)
 	if !strings.Contains(ho, "liq_cue_in=16.4") || !strings.Contains(ho, "liq_cue_out=261.5") ||
-		!strings.Contains(ho, `liq_handoff="1"`) {
+		!strings.Contains(ho, `liq_handoff="1"`) ||
+		!strings.Contains(ho, `liq_disable_autocue="1"`) {
 		t.Fatalf("handoff URI = %s", ho)
+	}
+	// Without a scan the handoff position is the raw elapsed position, matching
+	// the unscanned live queue request that autocue leaves untouched.
+	hoUnknown := ForHandoffURI(st, "unknown", base, 10)
+	if !strings.Contains(hoUnknown, "liq_cue_in=10.0") ||
+		!strings.Contains(hoUnknown, `liq_disable_autocue="1"`) {
+		t.Fatalf("unknown handoff URI = %s", hoUnknown)
+	}
+	// Cue positions use ffmpeg frame timestamps rather than assuming 100 ms
+	// frames, so non-integral sample rates stay aligned.
+	nonUniform := &Loudness{
+		Duration: 1, Integrated: -14, TruePeak: -1, StepMS: 100,
+		Momentary: []float32{-60, -60, -60, -60, -60, -60, -10, -10, -10, -10},
+		Times:     []float64{0, 0.101, 0.202, 0.303, 0.404, 0.505, 0.606, 0.707, 0.808, 0.909},
+	}
+	c, ok := Compute(nonUniform, StandardPolicy())
+	if !ok || !near(c.CueIn, 0.205, 0.01) || !near(c.FadeIn, 0.2, 0.01) {
+		t.Fatalf("timestamped cue = %+v ok=%v", c, ok)
 	}
 	if d := OnAirDuration(st, "night-owl", 268); d != 249 {
 		t.Fatalf("on-air duration = %d, want 249", d)

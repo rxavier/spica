@@ -154,14 +154,17 @@ Icecast container:
 The startup log warns while either block is missing. The station `tagline`, `tags`,
 `language`, `country` and `logo` fields are optional and need no migration.
 
-**Upgrading an existing install to the synthetic off-air clock (or the handoff fix):**
-`config/spica.liq` is generated once and kept. An old script still has its `clock_*`
-`output.dummy` sink, which would run beside the picker's new off-air clock; a script
-generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without the
-`liq_handoff` transition, so a listener joining a synthetic station hears the old parked
-track while it fades out. Regenerate the script (save/apply a station in the console, or
-`POST /liq`) and restart the mixer container after updating the picker image. The picker
-logs a warning at startup while `spica.liq` still has the old clock sink or crossfade.
+**Upgrading an existing install to outro-aware transitions and the synthetic off-air
+clock:** `config/spica.liq` is generated once and kept. A script generated before
+outro-aware transitions does not call `enable_autocue_metadata()` (Liquidsoap's autocue
+resolver supplies the fallback for unscanned tracks), and an old script still has its
+`clock_*` `output.dummy` sink, which would run beside the picker's new off-air clock; a
+script generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without
+the `liq_handoff` transition, so a listener joining a synthetic station hears the old
+parked track while it fades out. Regenerate the script (save/apply a station in the
+console, or `POST /liq`) and restart the mixer container after updating the picker
+image. The picker logs a warning at startup while `spica.liq` is missing autocue setup
+or still has the old clock sink or crossfade.
 
 ## Model updates
 
@@ -284,7 +287,7 @@ The picker is the web process; the worker is a second container that runs one jo
 time. Jobs are resumable by construction: each one recomputes what is missing when it
 starts, and the sliced ones requeue the rest. Kinds are `refresh`, `musicbrainz`
 (genres), `years` (release years), `popularity`, `analysis`, `loudness` (loudness
-envelopes for cue points and gain) and `reembed` (a changed year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
+scans for cue points and gain) and `reembed` (a changed year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
 when the track count moves, so replacements and edits are caught too. The rebuild
 stores a digest of the library content; when a scan changed nothing, the analysis store
 and the rotations are left alone.

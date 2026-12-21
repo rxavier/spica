@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -13,27 +14,27 @@ import (
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
-// RunLoudness scans tracks for the compact loudness envelopes used by the
-// picker's cue calculation and gain. It is a one-time pass per track (and once
-// per envelope version); station policies are applied later without touching
-// audio.
+// RunLoudness scans tracks for the compact loudness data used by the picker's
+// cue calculation and gain. It is a one-time pass per track (and once per scan
+// version); station policies are applied later without touching audio.
 func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) (map[string]any, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	if !cues.Available() {
-		return map[string]any{"tracks": 0, "note": "ffmpeg is not available; envelopes skipped"}, nil
+		return map[string]any{"tracks": 0, "note": "ffmpeg is not available; loudness scans skipped"}, nil
 	}
 	featureStore, err := features.Connect("", true, false)
 	if err != nil || featureStore == nil {
 		return map[string]any{"tracks": 0, "note": "could not open the feature store"}, nil
 	}
 	defer featureStore.Close()
-	rows, err := features.EnvelopeTodo(conn, featureStore, config.AnalysisSlice, cues.EnvelopeVersion)
+	rows, err := features.LoudnessTodo(conn, featureStore, config.AnalysisSlice, cues.LoudnessVersion)
 	if err != nil {
 		return nil, err
 	}
@@ -61,10 +62,9 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		wg         sync.WaitGroup
 		storeMu    sync.Mutex
 		progressMu sync.Mutex
-		errMu      sync.Mutex
+		errs       []string
 		failed     int
 		done       int
-		errs       []string
 		completed  int
 	)
 	taskCh := make(chan task)
@@ -73,14 +73,20 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		go func() {
 			defer wg.Done()
 			for t := range taskCh {
-				err := envelopeOne(ctx, featureStore, &storeMu, t.ID, t.Suffix)
+				err := loudnessOne(ctx, featureStore, &storeMu, t.ID, t.Suffix)
 				progressMu.Lock()
 				if err != nil {
 					failed++
-					errMu.Lock()
 					errs = append(errs, t.ID+": "+err.Error())
-					errMu.Unlock()
 					log("loudness: " + t.ID + ": " + err.Error())
+					// A broken download or unreadable file would otherwise keep
+					// coming back in every slice. Record it like a silent track's
+					// analysis skip; a new LoudnessVersion retries it.
+					if ctx.Err() == nil {
+						storeMu.Lock()
+						_ = features.SaveSkip(featureStore, t.ID, err.Error(), cues.LoudnessVersion)
+						storeMu.Unlock()
+					}
 				} else {
 					done++
 				}
@@ -94,21 +100,33 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		select {
 		case taskCh <- t:
 		case <-ctx.Done():
-			goto done
+			goto doneTasks
 		}
 	}
-done:
+doneTasks:
 	close(taskCh)
 	wg.Wait()
-	remaining, _ := features.EnvelopeTodo(conn, featureStore, -1, cues.EnvelopeVersion)
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	remaining, _ := features.LoudnessTodo(conn, featureStore, -1, cues.LoudnessVersion)
+	if len(remaining) == 0 {
+		if stations, err := config.LoadStations(""); err == nil {
+			pool.WritePools(conn, stations, log)
+		}
+	}
+	if done == 0 && failed > 0 && len(remaining) == 0 {
+		detail := errs[0]
+		return nil, fmt.Errorf("no track loudness could be scanned (%d failed): %s", failed, detail)
+	}
 	return map[string]any{
 		"tracks": done, "failed": failed, "remaining": len(remaining),
 	}, nil
 }
 
-func envelopeOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex, trackID, suffix string) error {
+func loudnessOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex, trackID, suffix string) error {
 	return runTask(func() error {
-		tmp, err := os.MkdirTemp("", "spica-envelope-*")
+		tmp, err := os.MkdirTemp("", "spica-loudness-*")
 		if err != nil {
 			return err
 		}
@@ -125,19 +143,23 @@ func envelopeOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex,
 		if err != nil {
 			return err
 		}
-		env, err := cues.Extract(ctx, prepared)
+		md5, err := analyzer.FileMD5(prepared)
+		if err != nil {
+			return err
+		}
+		scan, err := cues.Extract(ctx, prepared)
 		if err != nil {
 			return err
 		}
 		storeMu.Lock()
 		defer storeMu.Unlock()
-		return store.InsertEnvelope(featureStore,
-			cues.ToRow(trackID, "", env, time.Now().Unix()))
+		return store.InsertLoudness(featureStore,
+			cues.ToRow(trackID, md5, scan, time.Now().Unix()))
 	})
 }
 
-func envelopeCount(conn, featureStore *sql.DB) int {
-	rows, err := features.EnvelopeTodo(conn, featureStore, -1, cues.EnvelopeVersion)
+func missingLoudnessCount(conn, featureStore *sql.DB) int {
+	rows, err := features.LoudnessTodo(conn, featureStore, -1, cues.LoudnessVersion)
 	if err != nil {
 		return 0
 	}

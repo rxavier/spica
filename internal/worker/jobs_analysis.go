@@ -347,16 +347,18 @@ func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.An
 	if err != nil {
 		return err
 	}
-	// The loudness envelope is cheap to take from the same downloaded file; a
+	// The loudness scan is cheap to take from the same downloaded file; a
 	// failure here must never fail the analysis itself.
 	if feature != nil && cues.Available() {
-		row, rerr := store.EnvelopeRowByTrack(featureStore, task.TrackID)
-		if rerr == nil && (row == nil || row.Version != cues.EnvelopeVersion) {
-			if env, eerr := cues.Extract(ctx, prepared); eerr == nil {
-				_ = store.InsertEnvelope(featureStore,
-					cues.ToRow(task.TrackID, feature.MD5, env, time.Now().Unix()))
+		row, rerr := store.LoudnessRowByTrack(featureStore, task.TrackID)
+		need := rerr == nil && (row == nil || row.Version != cues.LoudnessVersion ||
+			(feature.MD5 != "" && row.AudioMD5 != feature.MD5))
+		if need {
+			if scan, eerr := cues.Extract(ctx, prepared); eerr == nil {
+				_ = store.InsertLoudness(featureStore,
+					cues.ToRow(task.TrackID, feature.MD5, scan, time.Now().Unix()))
 			} else if log != nil {
-				log("analysis: envelope " + task.TrackID + ": " + eerr.Error())
+				log("analysis: loudness " + task.TrackID + ": " + eerr.Error())
 			}
 		}
 	}

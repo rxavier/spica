@@ -84,20 +84,22 @@ seconds of silence on every station, not just the edited one.
 
 ## Transitions and cue points
 
-The worker stores one compact loudness envelope per track during analysis: EBU R128
-momentary loudness at 10 Hz from FFmpeg's `ebur128` filter, held as 16-bit values in
-`analysis.db` (`track_envelopes`). That is a one-time pass; `loudness` is also a
-background job that backfills tracks analysed before envelopes existed. When a track
-has no envelope, the picker leaves the request alone and Liquidsoap's own `autocue`
-resolver falls back to analysing that request on the mixer.
+The worker stores one compact loudness scan per track during analysis: EBU R128
+momentary loudness at 10 Hz from FFmpeg's `ebur128` filter (with frame timestamps),
+held as 16-bit values in `analysis.db` (`track_loudness`). That is a one-time pass;
+`loudness` is also a background job that backfills tracks analysed before loudness
+scans existed. When a track has no scan, the picker disables Liquidsoap's autocue on
+the request and plays it with the fixed crossfade and no gain, so live playback
+matches the off-air clock and handoff without decoding audio on the mixer.
 
-For an enveloped track, the picker applies the station's cue policy and annotates each
-request with Liquidsoap's cue metadata (`liq_cue_in`, `liq_cue_out`, `liq_fade_*`,
-`liq_cross_*`). Liquidsoap honours those annotations directly and disables autocue for
-that request, so the mixer no longer decodes audio to find the cue points and changing
-a station's policy takes effect on the next queued track without re-analysing anything.
-The calculation follows Liquidsoap 2.4.6's internal autocue algorithm and defaults, so
-the standard preset produces the same cue points the mixer used to compute itself.
+For a scanned track, the picker applies the station's cue policy and annotates each
+request with Liquidsoap's cue metadata (`liq_autocue`, `liq_cue_in`, `liq_cue_out`,
+`liq_fade_*`, `liq_cross_*`). Liquidsoap honours those annotations directly and
+disables autocue for that request, so the mixer no longer decodes audio to find the
+cue points and changing a station's policy takes effect on the next queued track
+without re-analysing anything. The calculation follows Liquidsoap 2.4.6's internal
+autocue algorithm and defaults, so the standard preset produces the same cue points
+the mixer used to compute itself.
 
 Station controls live in the console's **Transitions** panel and in `stations.json`:
 
@@ -114,12 +116,13 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
 `off` reintroduces the fixed three-second crossfade.
 
 - **Spica's gain still wins.** `settings.autocue.amplify_behavior := "ignore"` keeps
-  the picker's `liq_amplify` annotation; a track without a loudness envelope plays
+  the picker's `liq_amplify` annotation; a track without a loudness scan plays
   untouched until the backfill reaches it.
 - **Fallback rotation.** Rotation tracks get the same picker-computed cues. A track
-  without an envelope carries `liq_disable_autocue="1"` instead, because a playlist
+  without a scan carries `liq_disable_autocue="1"` instead, because a playlist
   resolves its head even while its station is off air and the mixer must not decode it
-  for analysis while nobody is listening.
+  for analysis while nobody is listening. The picker queue uses the same opt-out for
+  unscanned tracks, keeping live and synthetic timelines identical.
 - **Synthetic handoffs.** When a listener joins an empty station, the current synthetic
   track is queued at its elapsed position with the cue-out and fades preserved,
   `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
@@ -140,9 +143,9 @@ peak ceiling needs no re-analysis.
 - **Target** −14 LUFS: gain is `target − integrated loudness`.
 - **True-peak headroom.** Positive gain stops at `ceiling − true peak`; the default
   ceiling is −1 dBTP. Cuts are not clamped — the target decides them.
-- **No envelope, no gain.** A track whose loudness envelope has not been computed yet
-  plays untouched until the `loudness` scan processes it. There is no fallback to
-  the Essentia extractor's legacy ReplayGain value.
+- **No scan, no gain.** A track whose loudness scan has not been computed yet plays
+  untouched until the `loudness` job processes it. There is no fallback to the
+  Essentia extractor's legacy ReplayGain value.
 
 `SPICA_LOUDNESS=0` turns the gain off, `SPICA_LOUDNESS_TARGET` changes the target and
 `SPICA_LOUDNESS_CEILING` changes the true-peak ceiling. The gain comes from the same

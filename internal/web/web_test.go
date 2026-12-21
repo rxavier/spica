@@ -334,6 +334,9 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 		!strings.Contains(rec.Body.String(), "One") {
 		t.Fatalf("track options => %d body=%s", rec.Code, rec.Body.String())
 	}
+	if rec.Header().Get("X-Spica-Fragment") != "1" {
+		t.Fatalf("track options missing fragment marker: %q", rec.Header().Get("X-Spica-Fragment"))
+	}
 	// Unknown station is a 404.
 	rec = e.do(http.MethodGet, "/admin/stations/ghost", "", "", cookie)
 	if rec.Code != 404 {

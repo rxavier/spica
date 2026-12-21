@@ -19,6 +19,7 @@
     const filter = box.querySelector(".ms-filter");
 
     box.addEventListener("change", function () { refresh(box); });
+    box.addEventListener("ms:refresh", function () { refresh(box); });
 
     if (filter) {
       filter.addEventListener("input", function () {

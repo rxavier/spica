@@ -186,7 +186,8 @@ type Station struct {
 	PenalizeArtist     *bool               `json:"penalize_artist,omitempty"`
 	PenalizeTransition bool                `json:"penalize_transition,omitempty"`
 	// Transition cue policy: off/gentle/standard/aggressive. Empty means standard.
-	// The caps are optional limits in seconds; 0 means no cap.
+	// Intro/outro trim caps are optional limits in seconds; 0 means no cap.
+	// CueMaxOverlap 0 keeps the preset's maximum overlap.
 	CuePreset       string  `json:"cue_preset,omitempty"`
 	CueMaxIntroTrim float64 `json:"cue_max_intro_trim,omitempty"`
 	CueMaxOutroTrim float64 `json:"cue_max_outro_trim,omitempty"`

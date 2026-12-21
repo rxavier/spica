@@ -261,7 +261,7 @@ func QueueModelWork(conn *sql.DB) {
 		}
 	}
 	if cues.Available() {
-		if missing := envelopeCount(conn, fs); missing > 0 {
+		if missing := missingLoudnessCount(conn, fs); missing > 0 {
 			fmt.Printf("%d track(s) without loudness scans — queueing\n", missing)
 			_, _ = jobs.Create(conn, "loudness")
 		}

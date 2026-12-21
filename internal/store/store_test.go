@@ -724,21 +724,33 @@ func TestFeatureStore(t *testing.T) {
 	if err := InsertTag(conn, TagRow{TrackID: "t4", Version: "v1", Values: [9]float32{1}, TaggedAt: 1}); err != nil {
 		t.Fatal(err)
 	}
+	if err := InsertLoudness(conn, LoudnessRow{TrackID: "t1", Version: "v1", Momentary: []byte{1, 2}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertLoudness(conn, LoudnessRow{TrackID: "t10", Version: "v1", Momentary: []byte{3, 4}}); err != nil {
+		t.Fatal(err)
+	}
 	stored, err := StoredIDs(conn)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, id := range []string{"t1", "t2", "t3", "t4", "t9"} {
+	for _, id := range []string{"t1", "t2", "t3", "t4", "t9", "t10"} {
 		if _, ok := stored[id]; !ok {
 			t.Errorf("stored ids missing %s", id)
 		}
 	}
-	// DeleteTracks removes every row for the ids across all four tables.
+	// DeleteTracks removes every row for the ids across all analysis tables.
 	if _, err := conn.Exec("INSERT INTO track_tags (track_id, version, tagged_at) VALUES ('t1', 'v1', 1)"); err != nil {
 		t.Fatal(err)
 	}
-	if n, err := DeleteTracks(conn, []string{"t1", "t3", "t9", "t4"}); err != nil || n != 4 {
+	if n, err := DeleteTracks(conn, []string{"t1", "t3", "t9", "t4", "t10"}); err != nil || n != 5 {
 		t.Fatalf("DeleteTracks = %d, %v", n, err)
+	}
+	if got, _ := LoudnessRowByTrack(conn, "t1"); got != nil {
+		t.Fatal("t1 loudness should be deleted")
+	}
+	if got, _ := LoudnessRowByTrack(conn, "t10"); got != nil {
+		t.Fatal("t10 loudness should be deleted")
 	}
 	if got, _ := FeatureRow(conn, "t1"); got != nil {
 		t.Fatal("t1 feature should be deleted")

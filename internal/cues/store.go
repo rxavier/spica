@@ -67,9 +67,9 @@ func openReader() *sql.DB {
 	return opened
 }
 
-// EnvelopeFor returns the stored loudness envelope for a track, or nil when it
-// has not been computed (or was stored by an older envelope version).
-func EnvelopeFor(trackID string) *Envelope {
+// LoudnessFor returns the stored loudness scan for a track, or nil when it has
+// not been scanned (or was stored by an older scan version).
+func LoudnessFor(trackID string) *Loudness {
 	if trackID == "" {
 		return nil
 	}
@@ -77,7 +77,7 @@ func EnvelopeFor(trackID string) *Envelope {
 	if conn == nil {
 		return nil
 	}
-	row, err := store.EnvelopeRowByTrack(conn, trackID)
+	row, err := store.LoudnessRowByTrack(conn, trackID)
 	if err != nil {
 		return nil
 	}
@@ -90,43 +90,48 @@ func CueFor(st *config.Station, trackID string) (Cue, bool) {
 	if p.Disabled() {
 		return Cue{}, false
 	}
-	env := EnvelopeFor(trackID)
-	if env == nil {
+	scan := LoudnessFor(trackID)
+	if scan == nil {
 		return Cue{}, false
 	}
-	return Compute(env, p)
+	return Compute(scan, p)
 }
 
 // ForQueueURI annotates a picker-queue request with the station's cue points.
-// When an envelope is missing the URI is left untouched so Liquidsoap's autocue
-// resolver can still fall back to its own analysis; a disabled station gets an
-// explicit opt-out.
+// Tracks without a loudness scan get no cues (the fixed crossfade and raw
+// synthetic timeline); a disabled station gets the same treatment.
 func ForQueueURI(st *config.Station, trackID, uri string) string {
 	if uri == "" {
 		return uri
 	}
-	p := PolicyFor(st)
-	if p.Disabled() {
-		return gain.WithoutAutocue(uri)
-	}
 	c, ok := CueFor(st, trackID)
 	if !ok {
-		return uri
+		return gain.WithoutAutocue(uri)
 	}
 	return gain.WithAnnotations(uri, c.Metadata())
 }
 
-// ForPoolURI annotates a fallback-rotation request. The fallback playlist is
-// resolved even while a station is off air, so a track without an envelope
-// opts out of the mixer's autocue rather than triggering analysis for nobody.
+// ForPoolURIWithRow annotates a fallback-rotation request using an already
+// loaded loudness row, avoiding a per-track query during pool rebuilds.
+func ForPoolURIWithRow(st *config.Station, trackID, uri string, row *store.LoudnessRow) string {
+	if uri == "" {
+		return uri
+	}
+	scan := FromRow(row)
+	if scan == nil {
+		return gain.WithoutAutocue(uri)
+	}
+	if c, ok := Compute(scan, PolicyFor(st)); ok {
+		return gain.WithAnnotations(uri, c.Metadata())
+	}
+	return gain.WithoutAutocue(uri)
+}
+
+// ForPoolURI annotates a fallback-rotation request using a single lookup.
 func ForPoolURI(st *config.Station, trackID, uri string) string {
 	if uri == "" {
 		return uri
 	}
-	p := PolicyFor(st)
-	if p.Disabled() {
-		return gain.WithoutAutocue(uri)
-	}
 	c, ok := CueFor(st, trackID)
 	if !ok {
 		return gain.WithoutAutocue(uri)
@@ -134,10 +139,10 @@ func ForPoolURI(st *config.Station, trackID, uri string) string {
 	return gain.WithAnnotations(uri, c.Metadata())
 }
 
-// ForHandoffURI builds a synthetic off-air handoff request. With an envelope,
-// elapsed is measured from the track's effective start, so the request cue-in
-// lands on the matching raw position and keeps the cue-out and fades. The
-// handoff marker makes the mixer skip the parked old track, and autocue is
+// ForHandoffURI builds a synthetic off-air handoff request. With a loudness
+// scan, elapsed is measured from the track's effective start, so the request
+// cue-in lands on the matching raw position and keeps the cue-out and fades.
+// The handoff marker makes the mixer skip the parked old track, and autocue is
 // explicitly disabled so the join never waits for analysis.
 func ForHandoffURI(st *config.Station, trackID, uri string, elapsed float64) string {
 	if uri == "" {
@@ -161,7 +166,7 @@ func ForHandoffURI(st *config.Station, trackID, uri string, elapsed float64) str
 
 // OnAirDuration returns how many seconds a track occupies the station clock
 // under a station's cue policy, falling back to the catalog duration when no
-// usable envelope exists.
+// usable loudness scan exists.
 func OnAirDuration(st *config.Station, trackID string, catalog int) int {
 	if catalog <= 0 {
 		catalog = 180

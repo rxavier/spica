@@ -5,6 +5,7 @@
 package gain
 
 import (
+	"math"
 	"strconv"
 	"strings"
 
@@ -25,13 +26,21 @@ const Annotation = "liq_amplify"
 // the true-peak headroom below config.LoudnessPeakCeilingDB; cuts are not
 // clamped and the target loudness decides them.
 func DB(m *Measurement) *float64 {
-	if !config.Loudness || m == nil {
+	if !config.Loudness || m == nil ||
+		math.IsNaN(m.IntegratedLUFS) || math.IsInf(m.IntegratedLUFS, 0) {
 		return nil
 	}
 	gain := config.LoudnessTargetLUFS - m.IntegratedLUFS
-	headroom := config.LoudnessPeakCeilingDB - m.TruePeakDBTP
-	if gain > headroom {
-		gain = headroom
+	if math.IsNaN(m.TruePeakDBTP) || math.IsInf(m.TruePeakDBTP, 0) {
+		// Unknown true peak: allow cuts, never a boost.
+		if gain > 0 {
+			gain = 0
+		}
+	} else {
+		headroom := config.LoudnessPeakCeilingDB - m.TruePeakDBTP
+		if gain > headroom {
+			gain = headroom
+		}
 	}
 	gain = round1(gain)
 	return &gain

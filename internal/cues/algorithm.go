@@ -21,16 +21,21 @@ type Cue struct {
 // Compute ports Liquidsoap 2.4.6's internal autocue algorithm to Go. Keeping the
 // exact step semantics matters: it is what makes the picker-side cues match the
 // numbers the mixer's autocue produced.
-func Compute(env *Envelope, p Policy) (Cue, bool) {
-	if env == nil || len(env.Momentary) < 2 || p.Disabled() {
+func Compute(scan *Loudness, p Policy) (Cue, bool) {
+	if scan == nil || len(scan.Momentary) < 2 || p.Disabled() || math.IsNaN(scan.Integrated) {
 		return Cue{}, false
 	}
-	m := env.Momentary
+	m := scan.Momentary
 	n := len(m)
-	step := env.stepSeconds()
-	ts := func(i int) float64 { return float64(i) * step }
+	step := scan.stepSeconds()
+	ts := func(i int) float64 {
+		if len(scan.Times) == n {
+			return scan.Times[i]
+		}
+		return float64(i) * step
+	}
 
-	lufs := env.Integrated
+	lufs := scan.Integrated
 	inThr := lufs + p.CueInThreshold
 	outThr := lufs + p.CueOutThreshold
 	crossThr := lufs + p.CrossThreshold
@@ -151,9 +156,9 @@ func Compute(env *Envelope, p Policy) (Cue, bool) {
 		}
 	}
 
-	duration := env.Duration
+	duration := scan.Duration
 	if duration <= 0 {
-		duration = float64(n) * step
+		duration = ts(n-1) + step
 	}
 	if cueOut == 0 {
 		cueOut = duration
@@ -233,6 +238,7 @@ func (c Cue) metadata(cueIn float64) string {
 		maxStart = 0
 	}
 	parts := []string{
+		`liq_autocue="picker"`,
 		"liq_cue_in=" + fmtNum(cueIn),
 		"liq_cue_out=" + fmtNum(c.CueOut),
 		"liq_cross_start_duration=" + fmtNum(c.FadeIn),

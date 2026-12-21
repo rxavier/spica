@@ -336,9 +336,10 @@ func Todo(indexConn, conn *sql.DB, limit int, version string, skip map[string]st
 	return out, nil
 }
 
-// EnvelopeTodo returns playable tracks with current features but no loudness
-// envelope of the requested version. A negative limit means all matching rows.
-func EnvelopeTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.PlayableRow, error) {
+// LoudnessTodo returns playable tracks with current features but no current
+// loudness scan (wrong version or changed audio md5). A negative limit means
+// all matching rows.
+func LoudnessTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.PlayableRow, error) {
 	if limit == 0 {
 		return []store.PlayableRow{}, nil
 	}
@@ -346,13 +347,26 @@ func EnvelopeTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.P
 	if err != nil {
 		return nil, err
 	}
-	versions, err := store.EnvelopeVersions(conn)
+	md5s, err := store.FeatureMD5s(conn, FeatureVersion)
+	if err != nil {
+		return nil, err
+	}
+	states, err := store.LoudnessStates(conn)
 	if err != nil {
 		return nil, err
 	}
 	skipped, err := store.SkipIDs(conn, FeatureVersion)
 	if err != nil {
 		return nil, err
+	}
+	if version != "" && version != FeatureVersion {
+		extra, err := store.SkipIDs(conn, version)
+		if err != nil {
+			return nil, err
+		}
+		for id := range extra {
+			skipped[id] = struct{}{}
+		}
 	}
 	rows, err := store.PlayableRows(indexConn)
 	if err != nil {
@@ -366,8 +380,11 @@ func EnvelopeTodo(indexConn, conn *sql.DB, limit int, version string) ([]store.P
 		if _, ok := skipped[row.ID]; ok {
 			continue
 		}
-		if versions[row.ID] == version {
-			continue
+		if state, ok := states[row.ID]; ok && state.Version == version {
+			storedMD5, featureMD5 := state.AudioMD5, md5s[row.ID]
+			if storedMD5 == "" || featureMD5 == "" || storedMD5 == featureMD5 {
+				continue
+			}
 		}
 		out = append(out, row)
 		if limit > 0 && len(out) >= limit {

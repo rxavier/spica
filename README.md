@@ -36,13 +36,13 @@ Three things shape Spica.
   current track cue-in'ed at its position, cutting straight to the new track instead of
   crossfading the parked old one. Encoders only run while a mount is open.
 - **Outro-aware crossfades, controlled per station.** The worker stores one compact
-  loudness envelope per track; the picker turns it into cue points using the station's
+  loudness scan per track; the picker turns it into cue points using the station's
   preset (`off`, `gentle`, `standard`, `aggressive`) and optional intro/outro trim
   caps. Leading and trailing quiet sections are trimmed, and the next track starts where
   the current track's outro begins. Changing a station's transition policy needs no
-  re-analysis. Tracks without an envelope fall back to the mixer's own autocue, while
-  fallback rotations and synthetic handoffs never decode audio for analysis. See
-  [Streams and station identity](docs/streams.md).
+  re-analysis. Tracks without a scan play the fixed crossfade with no gain, and the
+  picker's queue, fallback rotations and synthetic handoffs never decode audio for
+  analysis. See [Streams and station identity](docs/streams.md).
 - **Trained ranker.** Each track is picked from the acoustic features of the tracks
   before it with a ranker trained from the ground up on real radio stations. The model
   is tiny and runs on any small system with minimal CPU use. See

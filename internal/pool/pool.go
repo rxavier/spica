@@ -326,13 +326,49 @@ func RewindTo(st *config.Station, trackID string, log func(string)) bool {
 	return false
 }
 
-// ApplyCues brings existing fallback rotations up to date with the picker's
-// cue metadata. Pools written by an older build carry neither cue points nor
-// the autocue opt-out; lines that already have picker cues are left alone. A
-// track without an envelope gets the opt-out, because the mixer resolves a
-// playlist head even while the station is off air and must not decode it for
-// analysis.
+func loadLoudnessRows() map[string]store.LoudnessRow {
+	if !config.Analysis {
+		return nil
+	}
+	storeConn, err := features.Connect("", false, true)
+	if err != nil || storeConn == nil {
+		return nil
+	}
+	defer storeConn.Close()
+	rows, err := store.LoudnessRows(storeConn, cues.LoudnessVersion)
+	if err != nil {
+		return nil
+	}
+	return rows
+}
+
+func rawPoolURL(line string) string {
+	line = strings.TrimSpace(line)
+	if !strings.HasPrefix(line, "annotate:") {
+		return line
+	}
+	for _, scheme := range []string{"http://", "https://"} {
+		if idx := strings.Index(line, scheme); idx >= 0 {
+			return line[idx:]
+		}
+	}
+	return ""
+}
+
+func poolLine(st *config.Station, id, raw string, row *store.LoudnessRow) string {
+	var measure *gain.Measurement
+	if row != nil {
+		measure = &gain.Measurement{IntegratedLUFS: row.Integrated, TruePeakDBTP: row.TruePeak}
+	}
+	return cues.ForPoolURIWithRow(st, id, gain.Annotate(raw, measure), row)
+}
+
+// ApplyCues rebuilds every fallback rotation line from its raw track URI and
+// the current loudness scan, gain and station cue policy, dropping any stale
+// annotations from an older build or policy. Unscanned tracks stay on the
+// fixed crossfade with no gain.
 func ApplyCues(stations []*config.Station) {
+	rows := loadLoudnessRows()
 	for _, st := range stations {
 		lines := readPool(st)
 		if len(lines) == 0 {
@@ -340,14 +376,17 @@ func ApplyCues(stations []*config.Station) {
 		}
 		changed := false
 		for i, line := range lines {
-			if cues.HasCues(line) {
-				continue
-			}
 			id := subsonic.SongID(line)
-			if id == "" {
+			raw := rawPoolURL(line)
+			if id == "" || raw == "" {
 				continue
 			}
-			marked := cues.ForPoolURI(st, id, line)
+			var row *store.LoudnessRow
+			if r, ok := rows[id]; ok {
+				copyRow := r
+				row = &copyRow
+			}
+			marked := poolLine(st, id, raw, row)
 			if marked != line {
 				lines[i] = marked
 				changed = true
@@ -445,14 +484,7 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		log = func(string) {}
 	}
 	counts := map[string]int{}
-	loudness := map[string]store.EnvelopeMeasurement{}
-	storeConn, err := features.Connect("", false, true)
-	if err == nil && storeConn != nil {
-		defer storeConn.Close()
-		if vals, err := store.EnvelopeMeasurements(storeConn, cues.EnvelopeVersion); err == nil {
-			loudness = vals
-		}
-	}
+	loudness := loadLoudnessRows()
 	for _, st := range stations {
 		rows := rules.RowsForStation(conn, st)
 		known := rows
@@ -478,14 +510,12 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) map[
 		pairs := make([][2]string, 0, len(ordered))
 		seen := map[string]bool{}
 		for _, r := range ordered {
-			var measure *gain.Measurement
+			var row *store.LoudnessRow
 			if v, ok := loudness[r.ID]; ok {
-				measure = &gain.Measurement{IntegratedLUFS: v.Integrated, TruePeakDBTP: v.TruePeak}
+				copyRow := v
+				row = &copyRow
 			}
-			// The fallback rotation carries picker-computed cues; tracks without
-			// an envelope get the autocue opt-out so an off-air station does not
-			// decode its playlist head for analysis.
-			uri := cues.ForPoolURI(st, r.ID, gain.Annotate(r.URI, measure))
+			uri := poolLine(st, r.ID, r.URI, row)
 			if seen[r.ID] {
 				continue
 			}
