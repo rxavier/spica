@@ -184,8 +184,9 @@
 
   <section class="panel">
     <h2>Tags</h2>
-    <p class="hint">Post-hoc tag ranges from the tagger model. Empty means no bound; tracks
-      that have not been tagged yet pass so a station can air while analysis runs.</p>
+    <p class="hint">Post-hoc tag ranges from the tagger model. Scores range from 0 to 1;
+      loudness is in dB, typically -40 to 0. Empty means no bound; tracks that have not
+      been tagged yet pass so a station can air while analysis runs.</p>
     <div class="tag-rule-grid">
       {{range .tag_rules}}
       <div class="field">

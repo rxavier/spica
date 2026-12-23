@@ -833,6 +833,7 @@ func TestStationLibraryFiltersAndActions(t *testing.T) {
 	page := form.Body.String()
 	for _, want := range []string{
 		"AlphaSong", "BetaSong", "Include all 3", "whole library",
+		"Post-hoc tag ranges from the tagger model. Scores range from 0 to 1;",
 		`name="include_tracks"`, `hx-post="/admin/stations/example/library`,
 		`id="confirm-dialog"`, `id="library-facets"`,
 	} {
@@ -1977,8 +1978,9 @@ func TestStationLibraryTagFilters(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(body, "Bright") || strings.Contains(body, "Dark") {
 		t.Fatalf("valence filter => %d %s", rec.Code, body)
 	}
-	if !strings.Contains(body, "0.90") || !strings.Contains(body, "2 of 2 tracks tagged") {
-		t.Fatalf("tag column/coverage missing: %s", body)
+	if !strings.Contains(body, "0.90") || !strings.Contains(body, "2 of 2 tracks tagged") ||
+		!strings.Contains(body, "Tag scores range from 0 to 1; loudness is in dB") {
+		t.Fatalf("tag column/coverage/range note missing: %s", body)
 	}
 	rec = e.do(http.MethodGet, "/admin/stations/example/library", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Dark") || !strings.Contains(rec.Body.String(), "0.10") {

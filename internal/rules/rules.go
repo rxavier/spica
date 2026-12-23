@@ -15,13 +15,12 @@ import (
 	"math"
 	"strings"
 
-	"golang.org/x/text/cases"
-
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/models"
+	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/popularity"
 	"github.com/rxavier/spica/internal/store"
@@ -56,10 +55,8 @@ var Warnf = func(format string, args ...any) {
 // TaggerModelID resolves the installed tagger model id; tests may replace it.
 var TaggerModelID = models.TaggerModelID
 
-var foldCase = cases.Fold().String
-
 func foldArtist(name string) string {
-	return foldCase(strings.TrimSpace(name))
+	return names.NameKey(name)
 }
 
 func uniqueTrimmed(values []string) []string {
@@ -75,7 +72,8 @@ func uniqueTrimmed(values []string) []string {
 	return out
 }
 
-// ArtistKey folds an artist name the way station rules match it.
+// ArtistKey folds an artist name the way station rules match it, using the
+// same accent, case, quote and dash folding as the library view.
 func ArtistKey(name string) string { return foldArtist(name) }
 
 // AlbumKey identifies the album a track belongs to. It prefers the Navidrome

@@ -94,7 +94,7 @@
   <p class="hint">No tags yet: audio analysis has not produced tag rows for this
     library. Tag filters stay disabled until it does; see <a href="/admin/library">Library</a>.</p>
 {{else}}
-  <p class="hint">{{.library.Tagged}} of {{.library.TrackTotal}} tracks tagged ({{printf "%.1f" .library.TagPercent}}%). Tag ranges only match tagged rows.</p>
+  <p class="hint">{{.library.Tagged}} of {{.library.TrackTotal}} tracks tagged ({{printf "%.1f" .library.TagPercent}}%). Tag scores range from 0 to 1; loudness is in dB. Tag ranges only match tagged rows.</p>
 {{end}}
 
 <div class="scroll-box lineup-scroll">
