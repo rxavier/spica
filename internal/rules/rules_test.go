@@ -74,6 +74,31 @@ func TestRuleSpecificity(t *testing.T) {
 	}
 }
 
+func TestArtistRulesFoldAccentsQuotesAndDashes(t *testing.T) {
+	// The library view groups artists with names.NameKey. Station rules must use
+	// the same folding so an artist excluded from the table matches every
+	// spelling of their name in the library.
+	for _, pair := range [][2]string{
+		{"Fernando Ruiz Díaz", "Fernando Ruíz Díaz"},
+		{"Jane’s Addiction", "Jane's Addiction"},
+		{"blink‐182", "blink-182"},
+	} {
+		if ArtistKey(pair[0]) != ArtistKey(pair[1]) {
+			t.Fatalf("ArtistKey(%q) = %q, want %q", pair[0], ArtistKey(pair[0]), ArtistKey(pair[1]))
+		}
+	}
+
+	row := track("t1", "Fernando Ruíz Díaz, Laura Manzella", "Fernando Ruíz Díaz")
+	st := &config.Station{ID: "s", ExcludeArtists: []string{"Fernando Ruiz Díaz"}}
+	if d := evaluate(st, row, Data{}); d.Plays || d.Winner != "artist" || d.Action != "exclude" {
+		t.Fatalf("accented artist spelling escaped exclude rule: %+v", d)
+	}
+	st = &config.Station{ID: "s", IncludeArtists: []string{"Fernando Ruiz Díaz"}}
+	if d := evaluate(st, row, Data{}); !d.Plays || d.Winner != "artist" || d.Action != "include" {
+		t.Fatalf("accented artist spelling missed include rule: %+v", d)
+	}
+}
+
 func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 	mk := func(id string, year, dur int) *model.Track {
 		row := track(id, "Alpha", "Alpha")
