@@ -50,9 +50,6 @@ CREATE TABLE IF NOT EXISTS track_tags (
     danceability    REAL,
     instrumentalness REAL,
     acousticness    REAL,
-    speechiness     REAL,
-    liveness        REAL,
-    tempo           REAL,
     loudness        REAL,
     tagged_at       INTEGER NOT NULL DEFAULT 0
 );

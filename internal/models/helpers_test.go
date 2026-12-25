@@ -157,7 +157,7 @@ func syntheticTagger(t *testing.T) *Tagger {
 	weights := Weights{}
 	addLinear(wrng, weights, "net.0", 5, 7)
 	addLinear(wrng, weights, "net.3", 4, 5)
-	addLinear(wrng, weights, "net.6", 9, 4)
+	addLinear(wrng, weights, "net.6", 6, 4)
 
 	srng := newTestRNG(7)
 	featureMean := make([]float32, 4)
@@ -176,11 +176,11 @@ func syntheticTagger(t *testing.T) *Tagger {
 	for i := range vectorStd {
 		vectorStd[i] = srng.std()
 	}
-	targetMean := make([]float32, 9)
+	targetMean := make([]float32, 6)
 	for i := range targetMean {
 		targetMean[i] = srng.sym(0.5)
 	}
-	targetStd := make([]float32, 9)
+	targetStd := make([]float32, 6)
 	for i := range targetStd {
 		targetStd[i] = srng.std()
 	}

@@ -228,10 +228,10 @@ func TestLoadTagger(t *testing.T) {
 		"schema": "tagger-1",
 		"feature_columns": ["a"],
 		"targets": ["valence", "energy", "danceability", "instrumentalness",
-			"acousticness", "speechiness", "liveness", "tempo", "loudness"],
+			"acousticness", "loudness"],
 		"feature_mean": [0], "feature_std": [1],
-		"target_mean": [0,0,0,0,0,0,0,0,0],
-		"target_std": [1,1,1,1,1,1,1,1,1]
+		"target_mean": [0,0,0,0,0,0],
+		"target_std": [1,1,1,1,1,1]
 	}`
 	if err := os.WriteFile(filepath.Join(goodDir, ConfigFile), []byte(cfg), 0o644); err != nil {
 		t.Fatal(err)
@@ -280,7 +280,7 @@ func syntheticTaggerForBenchmark() *Tagger {
 	weights := Weights{}
 	addLinear(wrng, weights, "net.0", 5, 7)
 	addLinear(wrng, weights, "net.3", 4, 5)
-	addLinear(wrng, weights, "net.6", 9, 4)
+	addLinear(wrng, weights, "net.6", 6, 4)
 	srng := newTestRNG(7)
 	featureMean := make([]float32, 4)
 	for i := range featureMean {
@@ -298,11 +298,11 @@ func syntheticTaggerForBenchmark() *Tagger {
 	for i := range vectorStd {
 		vectorStd[i] = srng.std()
 	}
-	targetMean := make([]float32, 9)
+	targetMean := make([]float32, 6)
 	for i := range targetMean {
 		targetMean[i] = srng.sym(0.5)
 	}
-	targetStd := make([]float32, 9)
+	targetStd := make([]float32, 6)
 	for i := range targetStd {
 		targetStd[i] = srng.std()
 	}

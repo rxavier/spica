@@ -117,7 +117,7 @@ func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 	short.URI = "http://n/short"
 
 	tag := func(energy float32) []float32 {
-		return []float32{0, energy, 0, 0, 0, 0, 0, 0, 0}
+		return []float32{0, energy, 0, 0, 0, 0}
 	}
 	labels := map[string][]string{}
 	for _, row := range []*model.Track{t1, t2, t3, t4, t5, unknown, short} {

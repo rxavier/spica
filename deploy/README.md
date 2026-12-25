@@ -109,9 +109,11 @@ the worker image can still fetch the published binary at runtime.
 The MIT ranker weights (~7 MB) and the Spotify-style tagger weights (~1.3 MB,
 research licence) are fetched into `state/models/` on first use. The released ranker
 uses the 377 low-level descriptors, the 133 vector means and the year; the old
-high-level classifier models are not fetched or run. The tagger supplies the station's
-post-hoc tag ranges (and the table's tag filters) plus the energy, valence,
-acousticness and danceability transition axes; BPM comes directly from Essentia. Set
+high-level classifier models are not fetched or run. The tagger supplies six
+attributes (valence, energy, danceability, instrumentalness, acousticness, loudness)
+for the station's post-hoc tag ranges and the table's tag filters, plus the energy,
+valence, acousticness and danceability transition axes; BPM comes directly from
+Essentia. Set
 `SPICA_EXTRACTOR=/path/to/streaming_extractor_music` to override the bundled binary.
 See [`docs/models.md`](../docs/models.md) and
 [`docs/extractor.md`](../docs/extractor.md) for the analysis pipeline, model
@@ -174,10 +176,10 @@ that file to `state/models/manifest.json` and edit it:
 
 ```json
 {
- "ranker": {"repo": "rxavier/spica-ranker", "revision": "b31e0048",
-            "sha256": "094a000bc34de34e..."},
- "tagger": {"repo": "rxavier/spica-tagger", "revision": "df324b5f",
-            "sha256": "8c0efef23a589400..."}
+ "ranker": {"repo": "rxavier/spica-ranker", "revision": "5fb2f96a",
+            "sha256": "c3dec77f5d10fc78..."},
+ "tagger": {"repo": "rxavier/spica-tagger", "revision": "bcd896ac",
+            "sha256": "c7adf352829e2626..."}
 }
 ```
 

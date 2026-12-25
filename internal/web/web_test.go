@@ -995,8 +995,8 @@ func TestStationLibraryTagRuleReasons(t *testing.T) {
 	defer storeConn.Close()
 	version := features.TagVersion("fake")
 	if err := store.InsertTags(storeConn, []store.TagRow{
-		{TrackID: "t1", Version: version, Values: [9]float32{0.9, 0.8, 0.7, 0.1, 0.2, 0.1, 0.1, 120, -8}},
-		{TrackID: "t2", Version: version, Values: [9]float32{0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+		{TrackID: "t1", Version: version, Values: [6]float32{0.9, 0.8, 0.7, 0.1, 0.2, -8}},
+		{TrackID: "t2", Version: version, Values: [6]float32{0.1, 0.2, 0.3, 0.1, 0.2, -8}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1967,8 +1967,8 @@ func TestStationLibraryTagFilters(t *testing.T) {
 	defer storeConn.Close()
 	version := features.TagVersion("fake")
 	if err := store.InsertTags(storeConn, []store.TagRow{
-		{TrackID: "t1", Version: version, Values: [9]float32{0.9, 0.8, 0.7, 0.1, 0.2, 0.1, 0.1, 120, -8}},
-		{TrackID: "t2", Version: version, Values: [9]float32{0.1, 0.2, 0.3, 0.1, 0.2, 0.1, 0.1, 120, -8}},
+		{TrackID: "t1", Version: version, Values: [6]float32{0.9, 0.8, 0.7, 0.1, 0.2, -8}},
+		{TrackID: "t2", Version: version, Values: [6]float32{0.1, 0.2, 0.3, 0.1, 0.2, -8}},
 	}); err != nil {
 		t.Fatal(err)
 	}

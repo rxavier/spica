@@ -30,7 +30,7 @@ func (f *fakeRanker) VectorColumns() []string   { return []string{"mfcc_00"} }
 type fakeTagger struct{}
 
 func (fakeTagger) ScoreLow(low []float32, dims []string, vec []float32, vectorDims []string) ([]float32, error) {
-	return []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9}, nil
+	return []float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6}, nil
 }
 
 func testDoc() map[string]any {

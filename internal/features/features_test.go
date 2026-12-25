@@ -173,8 +173,8 @@ func TestEnsureTagsErrorsOnShortScorerBatch(t *testing.T) {
 	}
 	defer func() { SelectRows = oldSelect }()
 	if _, err := EnsureTags(conn, "v1", 0, nil,
-		func(selected [][]float32) ([][9]float32, error) {
-			return [][9]float32{}, nil
+		func(selected [][]float32) ([][6]float32, error) {
+			return [][6]float32{}, nil
 		}); err == nil {
 		t.Fatal("short scorer result must error")
 	}
@@ -182,10 +182,10 @@ func TestEnsureTagsErrorsOnShortScorerBatch(t *testing.T) {
 		t.Fatalf("short result should not tag rows: pending=%d err=%v", pending, err)
 	}
 	if n, err := EnsureTags(conn, "v1", 0, nil,
-		func(selected [][]float32) ([][9]float32, error) {
-			out := make([][9]float32, len(selected))
+		func(selected [][]float32) ([][6]float32, error) {
+			out := make([][6]float32, len(selected))
 			for i := range out {
-				out[i] = [9]float32{1, 2, 3, 4, 5, 6, 7, 8, 9}
+				out[i] = [6]float32{1, 2, 3, 4, 5, 6}
 			}
 			return out, nil
 		}); err != nil || n != 1 {
@@ -239,18 +239,18 @@ func TestCurrentTagsSharedCacheInvalidatesOnModelAndStoreStamp(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if err := SaveTags(conn, "t1", [9]float32{1, 2, 3, 4, 5, 6, 7, 8, 9}, TagVersion("model-a")); err != nil {
+	if err := SaveTags(conn, "t1", [6]float32{1, 2, 3, 4, 5, 6}, TagVersion("model-a")); err != nil {
 		t.Fatal(err)
 	}
 	got := CurrentTags("model-a")
-	if len(got) != 1 || len(got["t1"]) != 9 || got["t1"][0] != 1 || got["t1"][8] != 9 {
+	if len(got) != 1 || len(got["t1"]) != 6 || got["t1"][0] != 1 || got["t1"][5] != 6 {
 		t.Fatalf("model-a tags = %v", got)
 	}
 	if other := CurrentTags("model-b"); len(other) != 0 {
 		t.Fatalf("model-b tags should be empty, got %v", other)
 	}
 	// A store change invalidates the shared cache without waiting for the TTL.
-	if err := SaveTags(conn, "t2", [9]float32{2, 2, 2, 2, 2, 2, 2, 2, 2}, TagVersion("model-a")); err != nil {
+	if err := SaveTags(conn, "t2", [6]float32{2, 2, 2, 2, 2, 2}, TagVersion("model-a")); err != nil {
 		t.Fatal(err)
 	}
 	future := time.Now().Add(2 * time.Second)
@@ -262,7 +262,7 @@ func TestCurrentTagsSharedCacheInvalidatesOnModelAndStoreStamp(t *testing.T) {
 		t.Fatalf("model-a tags after store change = %v", got)
 	}
 	// Changing the tagger model invalidates independently of the store stamp.
-	if err := SaveTags(conn, "t3", [9]float32{3, 3, 3, 3, 3, 3, 3, 3, 3}, TagVersion("model-b")); err != nil {
+	if err := SaveTags(conn, "t3", [6]float32{3, 3, 3, 3, 3, 3}, TagVersion("model-b")); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chtimes(StorePath(), future.Add(time.Second), future.Add(time.Second)); err != nil {

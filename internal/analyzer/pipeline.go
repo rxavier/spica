@@ -196,8 +196,8 @@ func (a *Analyzer) Tag(conn *sql.DB, feature *features.Feature) error {
 	if len(values) < len(tags.Targets) {
 		return fmt.Errorf("tagger returned %d values, expected %d", len(values), len(tags.Targets))
 	}
-	var arr [9]float32
-	copy(arr[:], values[:9])
+	var arr [tags.TargetCount]float32
+	copy(arr[:], values[:len(arr)])
 	return features.SaveTags(conn, feature.TrackID, arr, a.TaggerVersion)
 }
 

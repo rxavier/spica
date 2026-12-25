@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/tags"
 )
 
 // TagVersion is the tag table version for an installed tagger model id.
@@ -17,13 +18,13 @@ func TagVersion(modelID string) string {
 	return "rxavier/spica-tagger/" + modelID
 }
 
-func SaveTags(conn *sql.DB, trackID string, values [9]float32, version string) error {
+func SaveTags(conn *sql.DB, trackID string, values [tags.TargetCount]float32, version string) error {
 	return store.InsertTag(conn, store.TagRow{
 		TrackID: trackID, Version: version, Values: values, TaggedAt: time.Now().Unix(),
 	})
 }
 
-func TagsByTrack(conn *sql.DB, version string) (map[string][9]float32, error) {
+func TagsByTrack(conn *sql.DB, version string) (map[string][tags.TargetCount]float32, error) {
 	return store.TagsByTrack(conn, version)
 }
 
@@ -104,8 +105,8 @@ func PendingTags(conn *sql.DB, version string) (int, error) {
 	return store.PendingTagCount(conn, version)
 }
 
-// ScoreRows scores selected tagger input rows, returning one 9-value array per row.
-type ScoreRows func(selected [][]float32) ([][9]float32, error)
+// ScoreRows scores selected tagger input rows, returning one tag array per row.
+type ScoreRows func(selected [][]float32) ([][tags.TargetCount]float32, error)
 
 // EnsureTags tags every feature row that has no current tags, batching rows per
 // score call.

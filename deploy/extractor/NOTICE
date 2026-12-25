@@ -40,8 +40,7 @@ that runs it are AGPL-3.0-or-later. The picker binary does not import it.
 3. The Spotify-style tagger
 
    rxavier/spica-tagger, Hugging Face licence "other". It is a small tabular
-   student of nine Spotify audio attributes (valence, energy, danceability,
-   instrumentalness, acousticness, speechiness, liveness, tempo, loudness)
-   trained on Spotify-derived targets. It is published for research use with
+   student of six Spotify audio attributes (valence, energy, danceability,
+   instrumentalness, acousticness, loudness) trained on Spotify-derived targets. It is published for research use with
    no licence granted over the underlying Spotify data. The weights are
    fetched at runtime, never vendored, and are not MIT.

@@ -36,7 +36,6 @@ var libTagMeta = map[string]libTagSpec{
 	"danceability":     {Label: "Dance", Format: "float2", Step: 0.01},
 	"instrumentalness": {Label: "Instr.", Format: "float2", Step: 0.01},
 	"acousticness":     {Label: "Acoustic", Format: "float2", Step: 0.01},
-	"speechiness":      {Label: "Speech", Format: "float2", Step: 0.01},
 	"loudness":         {Label: "Loudness", Unit: "dB", Format: "float1", Step: 0.1},
 }
 
@@ -389,7 +388,7 @@ func truncate(s string, n int) string {
 
 // currentTagMap returns the current tag rows through the shared picker library
 // cache, converted to fixed rows for the table view. Nil means no current tags.
-func currentTagMap() map[string][9]float32 {
+func currentTagMap() map[string][tagpkg.TargetCount]float32 {
 	lib, err := state.Library()
 	if err != nil || lib == nil {
 		return nil
@@ -398,9 +397,9 @@ func currentTagMap() map[string][9]float32 {
 	if len(rows) == 0 {
 		return nil
 	}
-	data := make(map[string][9]float32, len(rows))
+	data := make(map[string][tagpkg.TargetCount]float32, len(rows))
 	for trackID, vals := range rows {
-		var row [9]float32
+		var row [tagpkg.TargetCount]float32
 		copy(row[:], vals)
 		data[trackID] = row
 	}

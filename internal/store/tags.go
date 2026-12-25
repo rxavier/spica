@@ -28,7 +28,7 @@ var TagColumns = strings.Join(Targets[:], ", ")
 type TagRow struct {
 	TrackID  string
 	Version  string
-	Values   [9]float32
+	Values   [tags.TargetCount]float32
 	TaggedAt int64
 }
 
@@ -40,7 +40,7 @@ type PendingTagRow struct {
 }
 
 func tagInsertArgs(row TagRow) []any {
-	args := make([]any, 0, 12)
+	args := make([]any, 0, len(row.Values)+3)
 	args = append(args, row.TrackID, row.Version)
 	for _, v := range row.Values {
 		args = append(args, float64(v))
@@ -51,16 +51,16 @@ func tagInsertArgs(row TagRow) []any {
 
 var tagInsertSQL = "INSERT OR REPLACE INTO track_tags" +
 	" (track_id, version, " + TagColumns + ", tagged_at)" +
-	" VALUES (?,?,?,?,?,?,?,?,?,?,?,?)"
+	" VALUES (" + strings.TrimSuffix(strings.Repeat("?,", TargetCount+3), ",") + ")"
 
-func scanTagValues(scanner interface{ Scan(...any) error }, prefix ...any) ([9]float32, error) {
-	var raw [9]sql.NullFloat64
+func scanTagValues(scanner interface{ Scan(...any) error }, prefix ...any) ([tags.TargetCount]float32, error) {
+	var raw [tags.TargetCount]sql.NullFloat64
 	dest := make([]any, 0, len(prefix)+len(raw))
 	dest = append(dest, prefix...)
 	for i := range raw {
 		dest = append(dest, &raw[i])
 	}
-	var out [9]float32
+	var out [tags.TargetCount]float32
 	if err := scanner.Scan(dest...); err != nil {
 		return out, err
 	}
@@ -103,7 +103,7 @@ func InsertTags(conn *sql.DB, rows []TagRow) error {
 }
 
 // TagForTrack returns a track's stored tags for one version, or nil when absent.
-func TagForTrack(conn *sql.DB, trackID, version string) (*[9]float32, error) {
+func TagForTrack(conn *sql.DB, trackID, version string) (*[tags.TargetCount]float32, error) {
 	row := conn.QueryRow(
 		"SELECT "+TagColumns+" FROM track_tags WHERE track_id = ? AND version = ?",
 		trackID, version)
@@ -118,10 +118,10 @@ func TagForTrack(conn *sql.DB, trackID, version string) (*[9]float32, error) {
 }
 
 // TagsByTrack returns all stored tags for one version keyed by track id.
-func TagsByTrack(conn *sql.DB, version string) (map[string][9]float32, error) {
+func TagsByTrack(conn *sql.DB, version string) (map[string][tags.TargetCount]float32, error) {
 	type row struct {
 		id     string
-		values [9]float32
+		values [tags.TargetCount]float32
 	}
 	found, err := queryRows(conn,
 		"SELECT track_id, "+TagColumns+" FROM track_tags WHERE version = ?",
@@ -136,7 +136,7 @@ func TagsByTrack(conn *sql.DB, version string) (map[string][9]float32, error) {
 	if err != nil {
 		return nil, err
 	}
-	out := map[string][9]float32{}
+	out := map[string][tags.TargetCount]float32{}
 	for _, r := range found {
 		out[r.id] = r.values
 	}

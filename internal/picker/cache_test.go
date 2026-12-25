@@ -120,7 +120,7 @@ func TestLibraryTagsUseSharedStoreCacheAndModelID(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer conn.Close()
-	if err := features.SaveTags(conn, "t1", [9]float32{1, 2, 3, 4, 5, 6, 7, 8, 9}, features.TagVersion("m1")); err != nil {
+	if err := features.SaveTags(conn, "t1", [6]float32{1, 2, 3, 4, 5, 6}, features.TagVersion("m1")); err != nil {
 		t.Fatal(err)
 	}
 	TaggerModelID = func(string) (string, error) { return "m1", nil }
@@ -129,7 +129,7 @@ func TestLibraryTagsUseSharedStoreCacheAndModelID(t *testing.T) {
 	if len(tags) != 1 || tags["t1"][0] != 1 {
 		t.Fatalf("m1 tags = %v", tags)
 	}
-	if err := features.SaveTags(conn, "t2", [9]float32{2, 2, 2, 2, 2, 2, 2, 2, 2}, features.TagVersion("m2")); err != nil {
+	if err := features.SaveTags(conn, "t2", [6]float32{2, 2, 2, 2, 2, 2}, features.TagVersion("m2")); err != nil {
 		t.Fatal(err)
 	}
 	TaggerModelID = func(string) (string, error) { return "m2", nil }

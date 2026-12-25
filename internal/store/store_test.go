@@ -721,7 +721,7 @@ func TestFeatureStore(t *testing.T) {
 		t.Fatalf("embedding ids = %v, %v", embIDs, err)
 	}
 
-	if err := InsertTag(conn, TagRow{TrackID: "t4", Version: "v1", Values: [9]float32{1}, TaggedAt: 1}); err != nil {
+	if err := InsertTag(conn, TagRow{TrackID: "t4", Version: "v1", Values: [6]float32{1}, TaggedAt: 1}); err != nil {
 		t.Fatal(err)
 	}
 	if err := InsertLoudness(conn, LoudnessRow{TrackID: "t1", Version: "v1", Momentary: []byte{1, 2}}); err != nil {
@@ -804,9 +804,9 @@ func TestTags(t *testing.T) {
 	conn := openAnalysis(t)
 	want := []string{
 		"valence", "energy", "danceability", "instrumentalness",
-		"acousticness", "speechiness", "liveness", "tempo", "loudness",
+		"acousticness", "loudness",
 	}
-	if len(Targets) != 9 || TargetCount != 9 {
+	if len(Targets) != 6 || TargetCount != 6 {
 		t.Fatalf("targets length = %d", len(Targets))
 	}
 	for i, name := range want {
@@ -814,12 +814,12 @@ func TestTags(t *testing.T) {
 			t.Errorf("target %d = %q, want %q", i, Targets[i], name)
 		}
 	}
-	if TagColumns != "valence, energy, danceability, instrumentalness, acousticness, speechiness, liveness, tempo, loudness" {
+	if TagColumns != "valence, energy, danceability, instrumentalness, acousticness, loudness" {
 		t.Fatalf("TagColumns = %q", TagColumns)
 	}
 
-	vals1 := [9]float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9}
-	vals2 := [9]float32{1, 2, 3, 4, 5, 6, 7, 8, 9}
+	vals1 := [6]float32{0.1, 0.2, 0.3, 0.4, 0.5, 0.6}
+	vals2 := [6]float32{1, 2, 3, 4, 5, 6}
 	if err := InsertTag(conn, TagRow{TrackID: "t1", Version: "v1", Values: vals1, TaggedAt: 100}); err != nil {
 		t.Fatal(err)
 	}
@@ -842,7 +842,7 @@ func TestTags(t *testing.T) {
 		t.Fatalf("missing tag = %v, %v", got, err)
 	}
 	all, err := TagsByTrack(conn, "v1")
-	if err != nil || len(all) != 2 || all["t2"][8] != 9 {
+	if err != nil || len(all) != 2 || all["t2"][5] != 6 {
 		t.Fatalf("TagsByTrack = %v, %v", all, err)
 	}
 	if _, err := conn.Exec(

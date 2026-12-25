@@ -106,13 +106,13 @@ func TestEmbeddedPins(t *testing.T) {
 		t.Fatalf("EmbeddedPins: %v", err)
 	}
 	ranker := pins[KindRanker]
-	if ranker.Repo != "rxavier/spica-ranker" || ranker.Revision != "b31e0048" ||
-		ranker.SHA256 != "094a000bc34de34e2e159c5ecd2f07cd7b2ec574db89c2f56edf1730d37293e3" {
+	if ranker.Repo != "rxavier/spica-ranker" || ranker.Revision != "5fb2f96a" ||
+		ranker.SHA256 != "c3dec77f5d10fc787f63c5c56af05009458918012da2dbd1ae634bb381ae5486" {
 		t.Fatalf("unexpected ranker pin: %+v", ranker)
 	}
 	tagger := pins[KindTagger]
-	if tagger.Repo != "rxavier/spica-tagger" || tagger.Revision != "df324b5f" ||
-		tagger.SHA256 != "8c0efef23a589400a24f17d16c00412ec59028c7dee5d5faaa98bd7783a5e477" {
+	if tagger.Repo != "rxavier/spica-tagger" || tagger.Revision != "bcd896ac" ||
+		tagger.SHA256 != "c7adf352829e26262515ac94def2919680640779b619282f14339d212d28628a" {
 		t.Fatalf("unexpected tagger pin: %+v", tagger)
 	}
 }
