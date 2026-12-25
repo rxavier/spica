@@ -18,6 +18,7 @@ import (
 	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/tags"
 	"github.com/rxavier/spica/internal/years"
 )
 
@@ -28,7 +29,7 @@ func configureTaggerGlobals(tagger *models.Tagger) {
 }
 
 func scoreRowsWithTagger(tagger *models.Tagger) features.ScoreRows {
-	return func(selected [][]float32) ([][9]float32, error) {
+	return func(selected [][]float32) ([][tags.TargetCount]float32, error) {
 		if len(selected) == 0 {
 			return nil, nil
 		}
@@ -44,7 +45,7 @@ func scoreRowsWithTagger(tagger *models.Tagger) features.ScoreRows {
 		if err != nil {
 			return nil, err
 		}
-		rows := make([][9]float32, out.Rows)
+		rows := make([][tags.TargetCount]float32, out.Rows)
 		for i := 0; i < out.Rows; i++ {
 			copy(rows[i][:], out.Row(i))
 		}

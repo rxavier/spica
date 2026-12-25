@@ -21,11 +21,10 @@ The worker analyses each track once and stores what the picker needs:
    columns the ranker selects, plus the 133 vector means the ranker reads (`mfcc`,
    `gfcc`, `barkbands`, `erbbands`, `melbands`), replay gain and the audio md5. See
    [The bundled Essentia extractor](extractor.md) for the build, parity and speed.
-3. **Spotify-style tags.** The small tagger predicts nine attributes from the same
+3. **Spotify-style tags.** The small tagger predicts six attributes from the same
    low-level features: valence, energy, danceability, instrumentalness,
-   acousticness, speechiness, liveness, tempo and loudness. `liveness` and `tempo`
-   are weak and unused; the rest drive the station's post-hoc tag ranges, the table's
-   tag filters and the transition smoothness penalty.
+   acousticness and loudness. They drive the station's post-hoc tag ranges, the
+   table's tag filters and the transition smoothness penalty.
 4. **The embedding.** The ranker's track encoder turns `377 + 133 + year` into one
    256-d vector, stored beside the features. The 71 AcousticBrainz high-level
    classifier probabilities are not used.
@@ -53,8 +52,8 @@ shows both percentages and has the **Analyze** button; `POST /admin/api/jobs` wi
 
 | model | Hugging Face | licence | pinned revision | role |
 |---|---|---|---|---|
-| next-track ranker | [rxavier/spica-ranker](https://huggingface.co/rxavier/spica-ranker) | MIT | `b31e0048` | ranks candidate tracks against recent listening context |
-| tag student | [rxavier/spica-tagger](https://huggingface.co/rxavier/spica-tagger) | `other` (research use) | `df324b5f` | predicts nine Spotify-style audio attributes |
+| next-track ranker | [rxavier/spica-ranker](https://huggingface.co/rxavier/spica-ranker) | MIT | `5fb2f96a` | ranks candidate tracks against recent listening context |
+| tag student | [rxavier/spica-tagger](https://huggingface.co/rxavier/spica-tagger) | `other` (research use) | `bcd896ac` | predicts six Spotify-style audio attributes |
 
 ### `rxavier/spica-ranker`
 
@@ -68,21 +67,23 @@ per candidate track.
   earliest official MusicBrainz release year (encoded as standardised year plus a
   known flag; `0` means unknown). It does **not** use the 71 high-level
   classifier probabilities, artist or genre ids.
-- **Training:** multi-positive in-batch objective over 1,624,446 context rows
-  (1,091,481 recordings, 42 sources) from
-  [`rxavier/spica-transitions` at revision `8b2fc299`](https://huggingface.co/datasets/rxavier/spica-transitions).
+- **Training:** multi-positive in-batch objective over 4,213,997 context rows
+  (1,590,639 recordings, 690,174 distinct MBIDs, 46 sources) from
+  [`rxavier/spica-transitions` at revision `fb277fbe`](https://huggingface.co/datasets/rxavier/spica-transitions).
   The positive next track carries weight 1; other recorded successors of the
   context's anchor in the batch also receive target mass, renormalised per row.
+  Low-level features use robust median / q84−q16 scaling; the vector block uses
+  train-split mean/std.
 - **Evaluation (pooled 256-candidate sets, chance = .0039):**
 
 | evaluation | R@1 | other |
 |---|---:|---|
-| validation, 464,106 rows | **.0941** | macro R@1 .1008; Essentia cosine ~.01 |
-| test, 229,474 rows | **.0912** | NDCG@10 .1807; macro R@1 .0977 |
+| validation, 842,779 rows | **.0779** | macro R@1 .0882; Essentia cosine ~.01 |
+| test, 419,180 rows | **.0756** | hit@10 .2714; NDCG@10 .1600; macro R@1 .0845 |
 
-  Validation R@1 by available history: one track .0853, two tracks .0996, three
-  or more .1261. Cold-start (unseen artist) .0920, warm .0943, track-disjoint
-  .1290.
+  Validation R@1 by available history: one track .0707, two tracks .0809, three
+  or more .0967. Cold-start (unseen artist) .0708, warm .0786, track-disjoint
+  .1337.
 - **In Spica:** the worker computes the embedding during analysis and stores it
   in `state/analysis.db`; the picker scores the station's eligible candidates
   with Go float32 kernels. The weights are fetched into `state/models/ranker`.
@@ -90,41 +91,39 @@ per candidate track.
 
 ### `rxavier/spica-tagger`
 
-A tabular student that predicts nine continuous Spotify-style audio attributes
+A tabular student that predicts six continuous Spotify-style audio attributes
 from the same 377 low-level scalars and 133 vector means. No audio is decoded at
 inference.
 
-- **Training data:** 273,981 recordings from
-  [`rxavier/spica-tags`](https://huggingface.co/datasets/rxavier/spica-tags),
-  split 80/10/10 grouped by artist.
+- **Training data:** 702,325 recordings from
+  [`rxavier/spica-tags` at revision `b97d25a`](https://huggingface.co/datasets/rxavier/spica-tags),
+  split 559,703 train / 72,222 validation / 70,400 test, grouped by artist.
 - **Targets:** `valence, energy, danceability, instrumentalness, acousticness,
-  speechiness, liveness, tempo, loudness` — Spotify's own model outputs, not
-  human annotations.
+  loudness` — Spotify's own model outputs, not human annotations. `liveness`,
+  `tempo` and `speechiness` are dropped: not used by Spica and weak on these
+  features (test R² ≈ .33, .24, .65 in the nine-target model).
 - **Held-out quality:**
 
 | target | MAE | R² | r |
 |---|---:|---:|---:|
-| valence | 0.102 | 0.751 | 0.867 |
-| energy | 0.065 | 0.887 | 0.942 |
-| danceability | 0.058 | 0.820 | 0.906 |
-| instrumentalness | 0.112 | 0.744 | 0.863 |
-| acousticness | 0.060 | 0.923 | 0.961 |
-| speechiness | 0.026 | 0.655 | 0.810 |
-| liveness | 0.099 | 0.353 | 0.595 |
-| tempo | 17.774 | 0.226 | 0.476 |
-| loudness | 1.677 | 0.799 | 0.894 |
+| valence | 0.097 | 0.773 | 0.879 |
+| energy | 0.063 | 0.889 | 0.943 |
+| danceability | 0.055 | 0.836 | 0.914 |
+| instrumentalness | 0.104 | 0.775 | 0.880 |
+| acousticness | 0.054 | 0.929 | 0.964 |
+| loudness | 1.698 | 0.780 | 0.883 |
 
-  Mean R² is .684 with the vector block (up from .681 without it);
-  instrumentalness gains .713 → .744 and acousticness .912 → .923, while
-  danceability loses .002 and tempo .007. `tempo` and `liveness` are documented
-  as weak and should not be used.
+  Mean R² is .830 over the six targets. Dropping the three weak targets also
+  improved every remaining target by +0.005–0.013. Low-level features use the
+  same robust median / q84−q16 scaling as the ranker; the vector block uses the
+  same train-split mean/std.
 - **In Spica:** the worker runs the tagger alongside analysis and stores the
-  nine outputs. Stations expose the seven reliable tags as post-hoc ranges and the
-  library table shows them as columns and filters (including instrumentalness;
-  the legacy `exclude_instrumental` flag loads as an instrumentalness ≤ 0.8
-  range). The picker uses energy, valence, acousticness and danceability for the
-  transition penalty; BPM comes directly from Essentia, not from this model's
-  `tempo` target. The weights are fetched into `state/models/tagger`.
+  six outputs. Stations expose all six as post-hoc ranges and the library table
+  shows them as columns and filters (including instrumentalness; the legacy
+  `exclude_instrumental` flag loads as an instrumentalness ≤ 0.8 range). The
+  picker uses energy, valence, acousticness and danceability for the transition
+  penalty; BPM comes directly from Essentia. The weights are fetched into
+  `state/models/tagger`.
 - **Licence:** the model card grants no licence over the underlying
   Spotify-derived targets; it is published for research use, not as an MIT
   artifact.
@@ -139,9 +138,9 @@ property of their stations and are included only as sequence metadata, never
 audio.
 
 - **Hugging Face:** <https://huggingface.co/datasets/rxavier/spica-transitions>
-- **Pinned revision used by the shipped ranker:** `8b2fc299`
-- **Rows:** 1,624,446 train, 464,106 validation, 229,474 test; catalogue
-  `features/tracks.parquet` has 1,091,481 recordings and 668 columns
+- **Pinned revision used by the shipped ranker:** `fb277fbe`
+- **Rows:** 2,952,038 train, 842,779 validation, 419,180 test; catalogue
+  `features/tracks.parquet` has 1,590,639 recordings and 668 columns
   (metadata + 527 low-level scalars + 133 vector means).
 - **Task format:** one row is a position in a broadcast/playlist sequence: up to
   six preceding tracks (`ctx_ids`, oldest first) plus the positive next track
@@ -153,25 +152,28 @@ audio.
   catalogue. There are no high-level classifier dims. Tracks without low-level
   features are dropped; tracks with features but no vector block are kept (the
   trainer zeroes that block).
-- **Sources:** 42 radio, playlist and DJ-show sources. Training rows include
-  KEXP (325,664), WXYC (78,715), SRF 3 (76,478), WMBR (74,003), SRF Virus
-  (72,907), NTS (61,098), The North 103.3 (59,587), Spinitron WQSV (59,580), ABC
-  Double J (56,447) and BFFM (55,111). Sources include KEXP, Deezer editorial
-  playlists, BBC Radio 1/2/6 Music, WXYC, ABC Triple J and Double J, NTS, WMBR,
-  WFMU, KSDS, BFFM, Swiss SRF 1/3/Virus, 13 NPR Cadence stations and 13 Spinitron
-  community stations.
-- **Excluded source:** 89.3 The Current was deliberately left out — its tight
-  rotation cost 22% on KEXP and 42% on Deezer in evaluation. ListenBrainz was
-  considered and not used.
+- **Sources:** 46 radio and programme archives. Training rows include KEXP
+  (324,655), WFMU (185,844), SRF 3 (171,835), BBC 6 Music (151,016), WUVT
+  (128,857), SRF Virus (126,567), Spinitron WQSV (119,592), ABC Double J
+  (117,890), WXYC (117,830), SRF 1 (113,530), WMBR (112,794) and BBC 2 (95,530).
+  The corpus includes KEXP, BBC Radio 1/2/6 Music, WXYC, ABC Triple J and Double
+  J, NTS, WMBR, WFMU (full 2000–2026 archive), KSDS, WREK, WPFW and WSLR,
+  WUVT, Echoes, Hearts of Space, BFFM, Swiss SRF 1/3/Virus, 12 NPR Cadence
+  stations and 13 Spinitron community stations.
+- **Excluded sources:** 89.3 The Current was deliberately left out — its tight
+  rotation cost 22% on KEXP and 42% on Deezer in evaluation. Deezer editorial
+  playlists and Jazz24 were removed as non-DJ/editorial sources; BBC 1Xtra and
+  the Asian Network were rejected on measured yield. ListenBrainz was considered
+  and not used.
 - **Splits:** whole sequences hashed with `crc32("<source>|<sequence>") % 10`;
   `< 7` train, `< 9` validation, else test (70/20/10). No sequence straddles two
   splits.
 - **Assembly:** ordered sequences from each source are resolved to MusicBrainz
-  recordings; years are the earliest official MusicBrainz release year (or the
-  source-reported year); genres are the top six from recording → artist →
-  canonical artist → alias; AcousticBrainz features are joined; plays are
-  collapsed to one catalogue row per recording; contexts are built with up to
-  six predecessors.
+  recordings, with release-aware disambiguation for ambiguous keys; years are
+  the earliest official MusicBrainz release year (unknown stays null); genres are
+  the top six from recording → artist → canonical artist → alias; AcousticBrainz
+  features are joined; plays are collapsed to one catalogue row per recording;
+  contexts are built with up to six predecessors.
 - **Training conventions:** no negatives are materialised. The recommended setup
   is in-batch negatives over positives from all rows in a batch; mining negatives
   from the same distribution and excluding recorded successors of the context's
@@ -187,22 +189,25 @@ are CC0, but the Spotify-derived targets are not licensed for redistribution by
 the dataset publisher; published for research use only.
 
 - **Hugging Face:** <https://huggingface.co/datasets/rxavier/spica-tags>
-- **Size:** 273,981 recordings, 9 continuous targets, 377 standardised
-  low-level features, artist-grouped 80/10/10 split (seed 0).
-- **Files:** `tracks.parquet` (`mbid`, `artist`, `split`, nine targets, 377
-  standardised feature columns) and `meta.json` (feature order, standardisation
-  mean/std and clip, target list, split seed).
+- **Size:** 702,325 recordings, 9 continuous targets, 377 standardised
+  low-level features, artist-grouped 80/10/10 split (seed 0): 559,703 train /
+  72,222 validation / 70,400 test.
+- **Files:** `tracks.parquet` (`mbid`, `artist`, `split`, `match_method`, nine
+  targets, 377 standardised feature columns) and `meta.json` (feature order,
+  standardisation mean/std and clip, target list, split seed, match counts).
 - **Built from:** Spotify audio features in
   [`GD-Studio/embeat_45m_spotify_tracks`](https://huggingface.co/datasets/GD-Studio/embeat_45m_spotify_tracks)
-  (by ISRC), the MusicBrainz ISRC → recording map, and AcousticBrainz low-level
-  descriptors fetched by recording MBID. Of 4,043,263 MBIDs with Spotify labels,
-  273,981 also have AcousticBrainz features.
+  matched by ISRC (431,223 rows) or exact normalised artist/title with year-gated
+  ambiguity (271,102 rows), the MusicBrainz ISRC / recording index, and
+  AcousticBrainz low-level descriptors fetched by recording MBID. Of 1,067,110
+  AcousticBrainz recordings with both feature blocks, 702,325 received Spotify
+  labels.
 - **Vector block for the shipped tagger:** the published table carries the 377
-  scalar features; the shipped tagger also requires the 133 AcousticBrainz
-  vector means, joined by MBID during training with `data.tags.add_vectors` and
-  standardised on the training split. A future rebuild reproduces that join
-  from the AcousticBrainz cache.
-- **Caveats:** targets are Spotify's model outputs, not human annotations;
-  `tempo` and `liveness` do not transfer well to this tabular student and should
-  not be relied on. Splitting by track would leak artists; the published split
-  is by artist.
+  scalar features, standardised with the ranker's robust median / q84−q16
+  scaling; the shipped tagger also requires the 133 AcousticBrainz vector means,
+  joined by MBID during training with `data.tags.add_vectors`, using the vector
+  stats carried from the matching ranker meta.
+- **Caveats:** targets are Spotify's model outputs, not human annotations. The
+  shipped model drops `liveness`, `tempo` and `speechiness`; they transfer
+  poorly from these features. Splitting by track would leak artists; the
+  published split is by artist.

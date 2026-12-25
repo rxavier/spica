@@ -48,8 +48,7 @@ Applied to tracks that passed raw membership (and not to track overrides):
   artist's own tracks (0–100). Artists with too few figures, a low ceiling or
   mostly zero plays have no profile.
 - `tag_ranges` — inclusive min/max bounds for the reliable tagger outputs:
-  valence, energy, danceability, instrumentalness, acousticness, speechiness and
-  loudness.
+  valence, energy, danceability, instrumentalness, acousticness and loudness.
 
 Unknown values pass every post-hoc filter: a track with no year, duration,
 popularity profile or not-yet-analysed tag is left alone. The legacy
@@ -92,7 +91,7 @@ Genres stay as wide rules in the station form. The library table can be viewed b
   every track is excluded, and Partial where some tracks are in and some are out.
 
 Search, multi-select dropdowns for artist, album and track (OR within one dropdown,
-AND across filters) and ranges for year, length, popularity and the seven reliable
+AND across filters) and ranges for year, length, popularity and the six reliable
 tags shape only the table; they never become station rules. **Include all** and
 **Exclude all** add rules or overrides for every row in the current filtered view,
 not just the visible page.

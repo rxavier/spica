@@ -11,16 +11,13 @@ import (
 	"github.com/rxavier/spica/internal/tags"
 )
 
-// The nine audio attributes in the tag table's fixed order.
+// The six audio attributes in the tag table's fixed order.
 const (
 	TargetValence          = tags.TargetValence
 	TargetEnergy           = tags.TargetEnergy
 	TargetDanceability     = tags.TargetDanceability
 	TargetInstrumentalness = tags.TargetInstrumentalness
 	TargetAcousticness     = tags.TargetAcousticness
-	TargetSpeechiness      = tags.TargetSpeechiness
-	TargetLiveness         = tags.TargetLiveness
-	TargetTempo            = tags.TargetTempo
 	TargetLoudness         = tags.TargetLoudness
 )
 
@@ -30,8 +27,7 @@ var Targets = append([]string(nil), tags.Targets...)
 // UnitTargets are the attributes clipped to [0, 1].
 var UnitTargets = map[string]bool{
 	"valence": true, "energy": true, "danceability": true,
-	"instrumentalness": true, "acousticness": true, "speechiness": true,
-	"liveness": true,
+	"instrumentalness": true, "acousticness": true,
 }
 
 // Target maps each output name to its column index.
@@ -58,7 +54,7 @@ type TaggerConfig struct {
 	TargetStd      []float32 `json:"target_std"`
 }
 
-// Tagger scores scalar (and, for tagger-2, vector) descriptors into nine tags.
+// Tagger scores scalar (and, for tagger-2, vector) descriptors into six tags.
 type Tagger struct {
 	Config         TaggerConfig
 	Weights        Weights
@@ -331,7 +327,7 @@ func (t *Tagger) Select(lowlevel []float32, dims []string, vectors []float32,
 	return out, nil
 }
 
-// Score maps selected input rows (n x 377 [+ 133]) to (n, 9) tags.
+// Score maps selected input rows (n x 377 [+ 133]) to (n, 6) tags.
 func (t *Tagger) Score(features *Matrix) (*Matrix, error) {
 	if features == nil {
 		return nil, fmt.Errorf("features is nil")
@@ -409,7 +405,7 @@ func (t *Tagger) Score(features *Matrix) (*Matrix, error) {
 	return y, nil
 }
 
-// ScoreLow selects one track's raw features and scores them into nine tags.
+// ScoreLow selects one track's raw features and scores them into six tags.
 func (t *Tagger) ScoreLow(lowlevel []float32, dims []string, vectors []float32,
 	vectorDims []string) ([]float32, error) {
 	selected, err := t.Select(lowlevel, dims, vectors, vectorDims)

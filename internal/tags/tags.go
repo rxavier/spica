@@ -8,9 +8,6 @@ const (
 	TargetDanceability
 	TargetInstrumentalness
 	TargetAcousticness
-	TargetSpeechiness
-	TargetLiveness
-	TargetTempo
 	TargetLoudness
 	TargetCount
 )
@@ -23,17 +20,14 @@ var Targets = func() []string {
 	out[TargetDanceability] = "danceability"
 	out[TargetInstrumentalness] = "instrumentalness"
 	out[TargetAcousticness] = "acousticness"
-	out[TargetSpeechiness] = "speechiness"
-	out[TargetLiveness] = "liveness"
-	out[TargetTempo] = "tempo"
 	out[TargetLoudness] = "loudness"
 	return out
 }()
 
-// ReliableTargets are the tagger outputs that transfer well enough to filter on.
+// ReliableTargets are the tagger outputs exposed as station filters.
 var ReliableTargets = []string{
 	"valence", "energy", "danceability", "instrumentalness",
-	"acousticness", "speechiness", "loudness",
+	"acousticness", "loudness",
 }
 
 // Target maps a target name to its column index.
