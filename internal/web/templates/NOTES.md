@@ -211,7 +211,7 @@ Base/page context keys:
     - `score`, `post`, `ceiling`: `float64` or `nil` (0.0 is not nil; render with
       `printf3`; `ceiling` nil falls back to `0.0`)
     - `penalty_detail map[string]float64` (iterated sorted by Go; optional/empty)
-    - `year_escape bool`, `vibe_escape bool`, `artist_rank int|nil`, `penalties []string`
+    - `year_escape bool`, `style_escape bool`, `artist_rank int|nil`, `penalties []string`
     - `top []{id, score float64, raw float64|nil, artist, title, year}`
       (`raw`/`year` accessed via `get`, so keys may be absent/nil; a candidate is
       marked `picked` when `id` matches the pick's `id`).
@@ -245,7 +245,7 @@ Base/page context keys:
   - `pick_mode string` (`nil`/empty/"topk" selects topk, "argmax" selects argmax)
   - `pick_k int` (0/missing → 16), `pick_temperature float64` (0/missing → 0.5)
   - `always_pick bool` (missing → **true** via `get .item "always_pick" true`)
-  - `penalize_artist`, `penalize_vibe`, `penalize_transition` bool
+  - `penalize_artist`, `prevent_style_anchoring`, `penalize_transition` bool
   - `year_from`, `year_to` int|nil (empty rendered as `""`)
   - `min_duration`, `max_duration`, `min_popularity`, `max_popularity`
     int|nil; `nil` renders `""`, `0` renders `"0"` (no `with`/truthiness

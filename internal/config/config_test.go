@@ -121,20 +121,20 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	}
 }
 
-func TestVibeDefaultsOnAndCanBeDisabled(t *testing.T) {
-	on, err := StationFromMap(map[string]any{"id": "vibe"})
+func TestStyleAnchorDefaultsOnAndCanBeDisabled(t *testing.T) {
+	on, err := StationFromMap(map[string]any{"id": "style-anchor"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !on.PenalizeVibeVal {
-		t.Fatal("vibe penalty should default on")
+	if !on.PreventStyleAnchoringVal {
+		t.Fatal("style anchoring should default on")
 	}
-	off, err := StationFromMap(map[string]any{"id": "vibe-off", "penalize_vibe": false})
+	off, err := StationFromMap(map[string]any{"id": "style-anchor-off", "prevent_style_anchoring": false})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if off.PenalizeVibeVal {
-		t.Fatal("explicit penalize_vibe=false should disable it")
+	if off.PreventStyleAnchoringVal {
+		t.Fatal("explicit prevent_style_anchoring=false should disable it")
 	}
 }
 

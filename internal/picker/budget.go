@@ -8,36 +8,36 @@ import (
 )
 
 const (
-	FatigueCapacityDefault = 6.0
-	FatigueHalfLifeDefault = 8.0
-	FatigueWindowDefault   = 8
-	FatigueHoldDefault     = 4
-	FatigueMinWeightShare  = 0.25
+	BudgetCapacityDefault = 6.0
+	BudgetHalfLifeDefault = 8.0
+	BudgetWindowDefault   = 8
+	BudgetHoldDefault     = 4
+	BudgetMinWeightShare  = 0.25
 )
 
-type fatigueParams struct {
+type budgetParams struct {
 	Movement float64
 	Capacity float64
 	HalfLife float64
 	Window   int
 }
 
-type fatigueCore[P any] struct {
-	params    fatigueParams
+type budgetCore[P any] struct {
+	params    budgetParams
 	ids       []string
 	refIDs    []string
 	refPoints []P
 	refValid  []bool
 	points    []P
 	valid     []bool
-	fatigue   float64
+	spent     float64
 	distance  func(a, b P) (float64, bool)
 	pointOf   func(id string) (P, bool)
 }
 
-func newFatigueCore[P any](params fatigueParams, pickIDs []string,
-	distance func(a, b P) (float64, bool), pointOf func(id string) (P, bool)) *fatigueCore[P] {
-	core := &fatigueCore[P]{
+func newBudgetCore[P any](params budgetParams, pickIDs []string,
+	distance func(a, b P) (float64, bool), pointOf func(id string) (P, bool)) *budgetCore[P] {
+	core := &budgetCore[P]{
 		params:   params,
 		ids:      append([]string(nil), pickIDs...),
 		distance: distance,
@@ -84,26 +84,26 @@ func newFatigueCore[P any](params fatigueParams, pickIDs []string,
 				continue
 			}
 			w := math.Pow(0.5, float64(i-1-j)/params.HalfLife)
-			proxSum += w * fatigueKernel(d, params.Movement)
+			proxSum += w * budgetKernel(d, params.Movement)
 			weightSum += w
 		}
 		if weightSum <= 0 {
 			continue
 		}
 		spend := proxSum / weightSum
-		core.fatigue += math.Pow(0.5, float64(n-1-i)/params.HalfLife) * spend
+		core.spent += math.Pow(0.5, float64(n-1-i)/params.HalfLife) * spend
 	}
 	return core
 }
 
-func (c *fatigueCore[P]) pressure() float64 {
+func (c *budgetCore[P]) pressure() float64 {
 	if c == nil {
 		return 0
 	}
-	return fatiguePressure(c.fatigue, c.params.Capacity)
+	return budgetPressure(c.spent, c.params.Capacity)
 }
 
-func (c *fatigueCore[P]) proximity(point P, valid bool) float64 {
+func (c *budgetCore[P]) proximity(point P, valid bool) float64 {
 	if c == nil || !valid || len(c.refPoints) == 0 {
 		return 0
 	}
@@ -118,7 +118,7 @@ func (c *fatigueCore[P]) proximity(point P, valid bool) float64 {
 			continue
 		}
 		w := math.Pow(0.5, float64(n-1-i)/c.params.HalfLife)
-		proxSum += w * fatigueKernel(d, c.params.Movement)
+		proxSum += w * budgetKernel(d, c.params.Movement)
 		weightSum += w
 	}
 	if weightSum <= 0 {
@@ -127,8 +127,8 @@ func (c *fatigueCore[P]) proximity(point P, valid bool) float64 {
 	return proxSum / weightSum
 }
 
-func (c *fatigueCore[P]) holdPoints(flags []bool) ([]P, bool) {
-	refs, hold := fatigueHoldRefs(c.ids, flags, c.params.Window, FatigueHoldDefault)
+func (c *budgetCore[P]) holdPoints(flags []bool) ([]P, bool) {
+	refs, hold := budgetHoldRefs(c.ids, flags, c.params.Window, BudgetHoldDefault)
 	if !hold {
 		return nil, false
 	}
@@ -147,7 +147,7 @@ func (c *fatigueCore[P]) holdPoints(flags []bool) ([]P, bool) {
 	return out, true
 }
 
-func fatigueKernel(movement, threshold float64) float64 {
+func budgetKernel(movement, threshold float64) float64 {
 	if threshold <= 0 {
 		return 0
 	}
@@ -160,14 +160,14 @@ func fatigueKernel(movement, threshold float64) float64 {
 	return 1 - movement/threshold
 }
 
-func fatiguePressure(fatigue, capacity float64) float64 {
+func budgetPressure(spent, capacity float64) float64 {
 	if capacity <= 0 {
 		return 0
 	}
-	return math.Min(1, math.Max(0, fatigue/capacity))
+	return math.Min(1, math.Max(0, spent/capacity))
 }
 
-func fatiguePenalty(proximity, pressure float64) float64 {
+func budgetPenalty(proximity, pressure float64) float64 {
 	if proximity <= 0 || pressure <= 0 {
 		return 0
 	}
@@ -182,15 +182,15 @@ func pickEscapeFlags(picks []map[string]any, key string) []bool {
 	return flags
 }
 
-// fatigueHoldRefs reconstructs an active guardrail hold from the ledger. flags
+// budgetHoldRefs reconstructs an active guardrail hold from the ledger. flags
 // is aligned with ids and marks the picks where the guardrail fired; the hold
 // reference is the recent window immediately before the newest escape pick.
-func fatigueHoldRefs(ids []string, flags []bool, window, hold int) ([]string, bool) {
+func budgetHoldRefs(ids []string, flags []bool, window, hold int) ([]string, bool) {
 	if window <= 0 {
-		window = FatigueWindowDefault
+		window = BudgetWindowDefault
 	}
 	if hold <= 0 {
-		hold = FatigueHoldDefault
+		hold = BudgetHoldDefault
 	}
 	if len(ids) == 0 || len(flags) != len(ids) {
 		return nil, false
@@ -212,7 +212,7 @@ func fatigueHoldRefs(ids []string, flags []bool, window, hold int) ([]string, bo
 	return nil, false
 }
 
-func fatiguePenalties[P any](core *fatigueCore[P], rows []*model.Track, pointOf func(*model.Track) (P, bool)) []float64 {
+func budgetPenalties[P any](core *budgetCore[P], rows []*model.Track, pointOf func(*model.Track) (P, bool)) []float64 {
 	penalty := make([]float64, len(rows))
 	if core == nil || core.pressure() <= 0 {
 		return penalty
@@ -224,12 +224,12 @@ func fatiguePenalties[P any](core *fatigueCore[P], rows []*model.Track, pointOf 
 		if row != nil && pointOf != nil {
 			point, valid = pointOf(row)
 		}
-		penalty[i] = fatiguePenalty(core.proximity(point, valid), pressure)
+		penalty[i] = budgetPenalty(core.proximity(point, valid), pressure)
 	}
 	return penalty
 }
 
-func fatigueEscapePool(rows []*model.Track, start float64, keep int,
+func budgetEscapePool(rows []*model.Track, start float64, keep int,
 	outside func(movement float64, includeUnknown bool) []*model.Track) ([]*model.Track, bool) {
 	if len(rows) == 0 {
 		return nil, false
@@ -252,7 +252,7 @@ func fatigueEscapePool(rows []*model.Track, start float64, keep int,
 	return nil, false
 }
 
-func fatigueGuardrail[P any](core *fatigueCore[P], rows []*model.Track, flags []bool, keep int,
+func budgetGuardrail[P any](core *budgetCore[P], rows []*model.Track, flags []bool, keep int,
 	outside func(refs []P, movement float64, includeUnknown bool) []*model.Track) ([]*model.Track, bool) {
 	if core == nil || len(rows) == 0 {
 		return rows, false
@@ -261,7 +261,7 @@ func fatigueGuardrail[P any](core *fatigueCore[P], rows []*model.Track, flags []
 		if len(refs) == 0 {
 			return nil, false
 		}
-		return fatigueEscapePool(rows, core.params.Movement, keep, func(movement float64, includeUnknown bool) []*model.Track {
+		return budgetEscapePool(rows, core.params.Movement, keep, func(movement float64, includeUnknown bool) []*model.Track {
 			return outside(refs, movement, includeUnknown)
 		})
 	}

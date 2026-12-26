@@ -59,7 +59,7 @@
 
 <div class="lineup-stats">
   <div class="track">{{.library.DraftStats.Tracks}} tracks</div>
-  <div class="sub">{{.library.DraftStats.Artists}} artists · {{.library.DraftStats.Albums}} albums{{if .library.DraftStats.YearFrom}} · {{.library.DraftStats.YearFrom}}–{{.library.DraftStats.YearTo}}{{end}} under these rules</div>
+  <div class="sub">{{.library.DraftStats.Artists}} artists · {{.library.DraftStats.Albums}} albums</div>
 </div>
 
 <div class="lib-bar">
@@ -94,7 +94,7 @@
   <p class="hint">No tags yet: audio analysis has not produced tag rows for this
     library. Tag filters stay disabled until it does; see <a href="/admin/library">Library</a>.</p>
 {{else}}
-  <p class="hint">{{.library.Tagged}} of {{.library.TrackTotal}} tracks tagged ({{printf "%.1f" .library.TagPercent}}%). Tag scores range from 0 to 1; loudness is in dB. Tag ranges only match tagged rows.</p>
+  <p class="hint">{{.library.Tagged}} of {{.library.TrackTotal}} tracks tagged ({{printf "%.1f" .library.TagPercent}}%).</p>
 {{end}}
 
 <div class="scroll-box lineup-scroll">

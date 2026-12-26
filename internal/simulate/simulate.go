@@ -120,20 +120,20 @@ func meanWindow(values []float64, lo, hi int) *float64 {
 }
 
 type options struct {
-	steps        int
-	seed         int64
-	start        []string
-	chain        bool
-	minP         float64
-	pool         int
-	vibeBudget   float64
-	vibeMovement float64
-	vibeHalfLife float64
-	vibeWindow   int
-	yearBudget   float64
-	yearMovement float64
-	yearHalfLife float64
-	yearWindow   int
+	steps         int
+	seed          int64
+	start         []string
+	chain         bool
+	minP          float64
+	pool          int
+	styleBudget   float64
+	styleMovement float64
+	styleHalfLife float64
+	styleWindow   int
+	yearBudget    float64
+	yearMovement  float64
+	yearHalfLife  float64
+	yearWindow    int
 }
 
 // Run simulates ordinary picker picks and returns the Python-compatible report.
@@ -159,18 +159,18 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			history = append(history, copyEntry)
 		}
 	}
-	vibeParams := picker.DefaultVibeParams()
-	if opts.vibeBudget > 0 {
-		vibeParams.Capacity = opts.vibeBudget
+	styleAnchorParams := picker.DefaultStyleAnchorParams()
+	if opts.styleBudget > 0 {
+		styleAnchorParams.Capacity = opts.styleBudget
 	}
-	if opts.vibeMovement > 0 {
-		vibeParams.Movement = opts.vibeMovement
+	if opts.styleMovement > 0 {
+		styleAnchorParams.Movement = opts.styleMovement
 	}
-	if opts.vibeHalfLife > 0 {
-		vibeParams.HalfLife = opts.vibeHalfLife
+	if opts.styleHalfLife > 0 {
+		styleAnchorParams.HalfLife = opts.styleHalfLife
 	}
-	if opts.vibeWindow > 0 {
-		vibeParams.Window = opts.vibeWindow
+	if opts.styleWindow > 0 {
+		styleAnchorParams.Window = opts.styleWindow
 	}
 	yearParams := picker.YearParams{
 		Movement: opts.yearMovement,
@@ -178,7 +178,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		HalfLife: opts.yearHalfLife,
 		Window:   opts.yearWindow,
 	}
-	pickOpts := &picker.PickOptions{Vibe: &vibeParams, Year: &yearParams}
+	pickOpts := &picker.PickOptions{StyleAnchor: &styleAnchorParams, Year: &yearParams}
 	if opts.minP > 0 {
 		poolSize := opts.pool
 		if poolSize < 1 {
@@ -216,8 +216,8 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		if pick.YearEscape {
 			entry["year_escape"] = true
 		}
-		if pick.VibeEscape {
-			entry["vibe_escape"] = true
+		if pick.StyleEscape {
+			entry["style_escape"] = true
 		}
 		history = append(history, entry)
 		if len(history) > historyLimit {
@@ -295,7 +295,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	}
 	movements := make([]float64, 0, len(ids))
 	for i := 1; i < len(ids); i++ {
-		if d, ok := picker.VibeDistance(ids[i-1], ids[i], tagMap, bpmMap, &movementScale, nil); ok {
+		if d, ok := picker.StyleAnchorDistance(ids[i-1], ids[i], tagMap, bpmMap, &movementScale, nil); ok {
 			movements = append(movements, d)
 		}
 	}
@@ -314,24 +314,24 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			yearSteps = append(yearSteps, float64(d))
 		}
 	}
-	vibeFires, vibePenalized := 0, 0
-	vibePenSum, vibePenMax := 0.0, 0.0
+	styleFires, stylePenalized := 0, 0
+	stylePenSum, stylePenMax := 0.0, 0.0
 	yearFires, yearPenalized := 0, 0
 	yearPenSum, yearPenMax := 0.0, 0.0
 	for _, p := range picks {
-		if p.VibeEscape {
-			vibeFires++
+		if p.StyleEscape {
+			styleFires++
 		}
 		if p.YearEscape {
 			yearFires++
 		}
-		if v, ok := p.PenaltyDetail["vibe"]; ok {
+		if v, ok := p.PenaltyDetail["style anchoring"]; ok {
 			if v > 0 {
-				vibePenalized++
+				stylePenalized++
 			}
-			vibePenSum += v
-			if v > vibePenMax {
-				vibePenMax = v
+			stylePenSum += v
+			if v > stylePenMax {
+				stylePenMax = v
 			}
 		}
 		if v, ok := p.PenaltyDetail["year"]; ok {
@@ -344,9 +344,9 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			}
 		}
 	}
-	vibePenMean, yearPenMean := 0.0, 0.0
+	stylePenMean, yearPenMean := 0.0, 0.0
 	if len(picks) > 0 {
-		vibePenMean = vibePenSum / float64(len(picks))
+		stylePenMean = stylePenSum / float64(len(picks))
 		yearPenMean = yearPenSum / float64(len(picks))
 	}
 	artistSeq := make([]string, len(ids))
@@ -441,8 +441,8 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	if station.PenalizeTransitionVal() {
 		penaltyLabels = append(penaltyLabels, "transition")
 	}
-	if station.PenalizeVibeVal {
-		penaltyLabels = append(penaltyLabels, "vibe")
+	if station.PreventStyleAnchoringVal {
+		penaltyLabels = append(penaltyLabels, "style anchoring")
 	}
 	var sampler any
 	if opts.minP > 0 {
@@ -483,10 +483,10 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		"year_movement_head":        meanWindow(yearSteps, 0, 50),
 		"year_movement_mid":         meanWindow(yearSteps, 50, 100),
 		"year_movement_tail":        meanWindow(yearSteps, 100, len(yearSteps)),
-		"vibe_escape_fires":         vibeFires,
-		"vibe_penalized_picks":      vibePenalized,
-		"vibe_penalty_mean":         picker.Round3(vibePenMean),
-		"vibe_penalty_max":          picker.Round3(vibePenMax),
+		"style_escape_fires":        styleFires,
+		"style_penalized_picks":     stylePenalized,
+		"style_penalty_mean":        picker.Round3(stylePenMean),
+		"style_penalty_max":         picker.Round3(stylePenMax),
 		"year_escape_fires":         yearFires,
 		"year_penalized_picks":      yearPenalized,
 		"year_penalty_mean":         picker.Round3(yearPenMean),
@@ -548,9 +548,9 @@ func reportText(result map[string]any) string {
 	fmt.Fprintf(&b, "  year movement: consecutive %v, head %v mid %v tail %v\n",
 		result["year_movement_consecutive"], result["year_movement_head"],
 		result["year_movement_mid"], result["year_movement_tail"])
-	fmt.Fprintf(&b, "  vibe: %v escape fires, %v/%v penalized, mean penalty %v max %v\n",
-		result["vibe_escape_fires"], result["vibe_penalized_picks"], result["steps"],
-		result["vibe_penalty_mean"], result["vibe_penalty_max"])
+	fmt.Fprintf(&b, "  style anchoring: %v escape fires, %v/%v penalized, mean penalty %v max %v\n",
+		result["style_escape_fires"], result["style_penalized_picks"], result["steps"],
+		result["style_penalty_mean"], result["style_penalty_max"])
 	fmt.Fprintf(&b, "  year: %v escape fires, %v/%v penalized, mean penalty %v max %v\n",
 		result["year_escape_fires"], result["year_penalized_picks"], result["steps"],
 		result["year_penalty_mean"], result["year_penalty_max"])
@@ -578,11 +578,11 @@ func Main(args []string) int {
 	temperature := fs.Float64("temperature", -1, "sampling temperature")
 	penalizeArtist := fs.Bool("penalize-artist", false, "")
 	penalizeTransition := fs.Bool("penalize-transition", false, "")
-	penalizeVibe := fs.Bool("penalize-vibe", false, "")
-	vibeBudget := fs.Float64("vibe-budget", 0, "")
-	vibeMovement := fs.Float64("vibe-movement", 0, "")
-	vibeHalfLife := fs.Float64("vibe-half-life", 0, "")
-	vibeWindow := fs.Int("vibe-window", 0, "")
+	preventStyleAnchoring := fs.Bool("prevent-style-anchoring", false, "")
+	styleBudget := fs.Float64("style-budget", 0, "")
+	styleMovement := fs.Float64("style-movement", 0, "")
+	styleHalfLife := fs.Float64("style-half-life", 0, "")
+	styleWindow := fs.Int("style-window", 0, "")
 	yearBudget := fs.Float64("year-budget", 0, "")
 	yearMovement := fs.Float64("year-movement", 0, "")
 	yearHalfLife := fs.Float64("year-half-life", 0, "")
@@ -630,8 +630,8 @@ func Main(args []string) int {
 	if *penalizeTransition {
 		st.PenalizeTransition = true
 	}
-	if *penalizeVibe {
-		st.PenalizeVibeVal = true
+	if *preventStyleAnchoring {
+		st.PreventStyleAnchoringVal = true
 	}
 	var start []string
 	for _, part := range strings.Split(*startRaw, ",") {
@@ -647,8 +647,8 @@ func Main(args []string) int {
 	result, err := Run(&st, picker.NewLibrary(conn), options{
 		steps: *steps, seed: *seed, start: start,
 		chain: !*noChain, minP: *minP, pool: *pool,
-		vibeBudget: *vibeBudget, vibeMovement: *vibeMovement,
-		vibeHalfLife: *vibeHalfLife, vibeWindow: *vibeWindow,
+		styleBudget: *styleBudget, styleMovement: *styleMovement,
+		styleHalfLife: *styleHalfLife, styleWindow: *styleWindow,
 		yearBudget: *yearBudget, yearMovement: *yearMovement,
 		yearHalfLife: *yearHalfLife, yearWindow: *yearWindow,
 	})

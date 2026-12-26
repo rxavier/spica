@@ -154,36 +154,36 @@ type TagRange struct {
 
 // Station is one row of stations.json.
 type Station struct {
-	ID                 string              `json:"id"`
-	Name               string              `json:"name"`
-	Tagline            string              `json:"tagline,omitempty"`
-	Tags               []string            `json:"tags,omitempty"`
-	Language           string              `json:"language,omitempty"`
-	Country            string              `json:"country,omitempty"`
-	Logo               string              `json:"logo,omitempty"`
-	IncludeGenres      []string            `json:"include_genres,omitempty"`
-	ExcludeGenres      []string            `json:"exclude_genres,omitempty"`
-	IncludeArtists     []string            `json:"include_artists,omitempty"`
-	ExcludeArtists     []string            `json:"exclude_artists,omitempty"`
-	IncludeAlbums      []string            `json:"include_albums,omitempty"`
-	ExcludeAlbums      []string            `json:"exclude_albums,omitempty"`
-	YearFrom           *int                `json:"year_from,omitempty"`
-	YearTo             *int                `json:"year_to,omitempty"`
-	MinDuration        *int                `json:"min_duration,omitempty"`
-	MaxDuration        *int                `json:"max_duration,omitempty"`
-	MinPopularity      *int                `json:"min_popularity,omitempty"`
-	MaxPopularity      *int                `json:"max_popularity,omitempty"`
-	TagRanges          map[string]TagRange `json:"tag_ranges,omitempty"`
-	IncludeTracks      []string            `json:"include_tracks,omitempty"`
-	ExcludeTracks      []string            `json:"exclude_tracks,omitempty"`
-	Streams            []string            `json:"streams,omitempty"`
-	PickMode           string              `json:"pick_mode,omitempty"`
-	PickK              int                 `json:"pick_k,omitempty"`
-	PickTemperature    float64             `json:"pick_temperature,omitempty"`
-	AlwaysPick         *bool               `json:"always_pick,omitempty"`
-	PenalizeArtist     *bool               `json:"penalize_artist,omitempty"`
-	PenalizeTransition bool                `json:"penalize_transition,omitempty"`
-	PenalizeVibe       *bool               `json:"penalize_vibe,omitempty"`
+	ID                    string              `json:"id"`
+	Name                  string              `json:"name"`
+	Tagline               string              `json:"tagline,omitempty"`
+	Tags                  []string            `json:"tags,omitempty"`
+	Language              string              `json:"language,omitempty"`
+	Country               string              `json:"country,omitempty"`
+	Logo                  string              `json:"logo,omitempty"`
+	IncludeGenres         []string            `json:"include_genres,omitempty"`
+	ExcludeGenres         []string            `json:"exclude_genres,omitempty"`
+	IncludeArtists        []string            `json:"include_artists,omitempty"`
+	ExcludeArtists        []string            `json:"exclude_artists,omitempty"`
+	IncludeAlbums         []string            `json:"include_albums,omitempty"`
+	ExcludeAlbums         []string            `json:"exclude_albums,omitempty"`
+	YearFrom              *int                `json:"year_from,omitempty"`
+	YearTo                *int                `json:"year_to,omitempty"`
+	MinDuration           *int                `json:"min_duration,omitempty"`
+	MaxDuration           *int                `json:"max_duration,omitempty"`
+	MinPopularity         *int                `json:"min_popularity,omitempty"`
+	MaxPopularity         *int                `json:"max_popularity,omitempty"`
+	TagRanges             map[string]TagRange `json:"tag_ranges,omitempty"`
+	IncludeTracks         []string            `json:"include_tracks,omitempty"`
+	ExcludeTracks         []string            `json:"exclude_tracks,omitempty"`
+	Streams               []string            `json:"streams,omitempty"`
+	PickMode              string              `json:"pick_mode,omitempty"`
+	PickK                 int                 `json:"pick_k,omitempty"`
+	PickTemperature       float64             `json:"pick_temperature,omitempty"`
+	AlwaysPick            *bool               `json:"always_pick,omitempty"`
+	PenalizeArtist        *bool               `json:"penalize_artist,omitempty"`
+	PenalizeTransition    bool                `json:"penalize_transition,omitempty"`
+	PreventStyleAnchoring *bool               `json:"prevent_style_anchoring,omitempty"`
 	// Transition cue policy: off/gentle/standard/aggressive. Empty means standard.
 	// Intro/outro trim caps are optional limits in seconds; 0 means no cap.
 	// CueMaxOverlap 0 keeps the preset's maximum overlap.
@@ -193,10 +193,10 @@ type Station struct {
 	CueMaxOverlap   float64 `json:"cue_max_overlap,omitempty"`
 
 	// resolved defaults
-	StreamSet         []string `json:"-"`
-	AlwaysPickVal     bool     `json:"-"`
-	PenalizeArtistVal bool     `json:"-"`
-	PenalizeVibeVal   bool     `json:"-"`
+	StreamSet                []string `json:"-"`
+	AlwaysPickVal            bool     `json:"-"`
+	PenalizeArtistVal        bool     `json:"-"`
+	PreventStyleAnchoringVal bool     `json:"-"`
 }
 
 var stationIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
@@ -607,7 +607,7 @@ func StationFromMap(item map[string]any) (*Station, error) {
 	}
 	st.AlwaysPickVal = boolField(item, "always_pick", true)
 	st.PenalizeArtistVal = boolField(item, "penalize_artist", true)
-	st.PenalizeVibeVal = boolField(item, "penalize_vibe", true)
+	st.PreventStyleAnchoringVal = boolField(item, "prevent_style_anchoring", true)
 	st.StreamSet = st.Streams
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("station %s: %w", st.ID, err)

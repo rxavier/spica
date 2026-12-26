@@ -1,4 +1,4 @@
 {{define "_station_summary.html"}}<div class="notice" id="station-summary"{{if .oob}} hx-swap-oob="outerHTML"{{end}}>
   <div class="track">{{.preview.tracks}} tracks</div>
-  <div class="sub">{{.preview.artists}} artists · {{.preview.albums}} albums{{if index .preview.years 0}} · {{index .preview.years 0}}–{{index .preview.years 1}}{{end}} under the saved rules</div>
+  <div class="sub">{{.preview.artists}} artists · {{.preview.albums}} albums</div>
 </div>{{end}}

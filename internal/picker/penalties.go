@@ -223,7 +223,7 @@ func TransitionScaleOf(rows []*model.Track, tagMap map[string][]float32, bpmMap 
 }
 
 // Enabled returns the penalty labels recorded on picks, in stable order. Year
-// fatigue is always active; the artist repeat penalty is station-configurable.
+// the style anchoring budget is always active; the artist repeat penalty is station-configurable.
 func Enabled(station *config.Station) []string {
 	axes := []string{"year"}
 	if station.PenalizeArtistVal {

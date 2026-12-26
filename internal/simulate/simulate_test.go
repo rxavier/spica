@@ -23,7 +23,7 @@ func (constantScorer) Score(context [][]float32, candidates [][]float32, chunk i
 	return out, nil
 }
 
-func TestRunReportsFatigueMetricsWithSeededHistory(t *testing.T) {
+func TestRunReportsStyleMetricsWithSeededHistory(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldAnalysis := config.StateDir, config.Analysis
 	oldRankerModel, oldTaggerModel, oldLoadRanker := picker.RankerModelID, picker.TaggerModelID, picker.LoadRanker
@@ -72,7 +72,7 @@ func TestRunReportsFatigueMetricsWithSeededHistory(t *testing.T) {
 
 	station := &config.Station{
 		ID: "s", Name: "S", PickMode: "topk", PickK: 4, PickTemperature: 0.5,
-		IncludeGenres: []string{"Test"}, PenalizeArtistVal: true, PenalizeVibeVal: true,
+		IncludeGenres: []string{"Test"}, PenalizeArtistVal: true, PreventStyleAnchoringVal: true,
 	}
 	result, err := Run(station, picker.NewLibrary(conn), options{
 		steps: 20, seed: 7, start: []string{"ta", "tb"}, chain: false,
@@ -85,14 +85,14 @@ func TestRunReportsFatigueMetricsWithSeededHistory(t *testing.T) {
 	}
 	for _, key := range []string{
 		"tag_movement_consecutive", "year_movement_consecutive",
-		"vibe_penalized_picks", "year_penalized_picks",
-		"vibe_escape_fires", "year_escape_fires",
+		"style_penalized_picks", "year_penalized_picks",
+		"style_escape_fires", "year_escape_fires",
 	} {
 		if _, ok := result[key]; !ok {
 			t.Fatalf("missing %s in report", key)
 		}
 	}
 	if result["year_penalized_picks"].(int) == 0 {
-		t.Fatal("year fatigue should penalize seeded repeats")
+		t.Fatal("year budget should penalize seeded repeats")
 	}
 }

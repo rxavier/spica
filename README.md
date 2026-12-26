@@ -105,7 +105,7 @@ each published stream. `/admin` is the console:
 - **Library** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
 - **Queue** — what is on air, what's next, and the last picks with their strategy,
-  raw and post-penalty scores, per-axis penalty costs, year/vibe escape flags,
+  raw and post-penalty scores, per-axis penalty costs, year/style-escape flags,
   candidate years and the ranked alternatives.
 - **Genres** — merge/rename labels and maintain canonical alias rules; station genre
   selection follows the canonical rollup.
