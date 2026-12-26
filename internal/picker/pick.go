@@ -19,6 +19,8 @@ type Pick struct {
 	Candidates    int
 	Penalties     []string
 	Top           []map[string]any
+	// DirectiveApplied records that an admin directive filtered this pick.
+	DirectiveApplied bool
 }
 
 // Detail is the pick-log detail object (omitting nil values as Python does).

@@ -20,6 +20,12 @@ func IsPick(entry map[string]any) bool {
 	return source == "" || source == "dj"
 }
 
+// IsSkipped reports an admin-skipped play. It stays in the ledger for guards
+// and audit, but never enters the ranking context.
+func IsSkipped(entry map[string]any) bool {
+	return jsonval.Truthy(entry["skipped"])
+}
+
 func (r Recent) Picks() []map[string]any {
 	out := make([]map[string]any, 0, len(r.Plays))
 	for _, entry := range r.Plays {
@@ -28,6 +34,51 @@ func (r Recent) Picks() []map[string]any {
 		}
 	}
 	return out
+}
+
+// RankingPicks returns the picks that may inform ranking, oldest first.
+func (r Recent) RankingPicks() []map[string]any {
+	picks := r.Picks()
+	out := picks[:0]
+	for _, entry := range picks {
+		if !IsSkipped(entry) {
+			out = append(out, entry)
+		}
+	}
+	return out
+}
+
+// LatestPlay returns the newest non-skipped play, if any.
+func (r Recent) LatestPlay() map[string]any {
+	for i := len(r.Plays) - 1; i >= 0; i-- {
+		if !IsSkipped(r.Plays[i]) {
+			return r.Plays[i]
+		}
+	}
+	return nil
+}
+
+// WithSkipped clones the play slice marking the given ids skipped in memory,
+// so a skip pick can be computed before the history ledger is rewritten.
+func (r Recent) WithSkipped(ids map[string]bool) Recent {
+	if len(ids) == 0 {
+		return r
+	}
+	plays := make([]map[string]any, len(r.Plays))
+	for i, entry := range r.Plays {
+		if !ids[entryID(entry)] {
+			plays[i] = entry
+			continue
+		}
+		copied := make(map[string]any, len(entry)+1)
+		for k, v := range entry {
+			copied[k] = v
+		}
+		copied["skipped"] = true
+		plays[i] = copied
+	}
+	r.Plays = plays
+	return r
 }
 
 // Guards is the live exclusion set.

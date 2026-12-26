@@ -290,6 +290,101 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 	return nil
 }
 
+// MarkSkipped flags the most recent play of trackID as skipped in the history
+// ledger so the picker can leave it out of the ranking context.
+func MarkSkipped(station *config.Station, trackID string) error {
+	trackID = strings.TrimSpace(trackID)
+	if trackID == "" {
+		return nil
+	}
+	historyLock.Lock()
+	defer historyLock.Unlock()
+	path := station.HistoryFile()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	data = bytes.TrimRight(data, "\n")
+	if len(data) == 0 {
+		return nil
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	latest := -1
+	var latestStamp *float64
+	for i := len(lines) - 1; i >= 0; i-- {
+		var entry map[string]any
+		if err := json.Unmarshal(lines[i], &entry); err != nil {
+			continue
+		}
+		if jsonval.MapString(entry, "id") != trackID {
+			continue
+		}
+		latest = i
+		latestStamp = ledger.ParseStamp(jsonval.String(entry["t"]))
+		break
+	}
+	if latest < 0 {
+		return nil
+	}
+	changed := false
+	for i := latest; i >= 0; i-- {
+		var entry map[string]any
+		if err := json.Unmarshal(lines[i], &entry); err != nil {
+			continue
+		}
+		if jsonval.MapString(entry, "id") != trackID {
+			continue
+		}
+		if i != latest && latestStamp != nil {
+			stamp := ledger.ParseStamp(jsonval.String(entry["t"]))
+			if stamp == nil || math.Abs(*latestStamp-*stamp) > DupeAnnounceS {
+				break
+			}
+		}
+		entry["skipped"] = true
+		encoded, err := encodeJSONLine(entry)
+		if err != nil {
+			return err
+		}
+		lines[i] = bytes.TrimSuffix(encoded, []byte("\n"))
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+	info, statErr := os.Stat(path)
+	mode := os.FileMode(0o644)
+	if statErr == nil {
+		mode = info.Mode().Perm()
+	}
+	out := append(bytes.Join(lines, []byte("\n")), '\n')
+	return atomic.WriteBytes(path, out, &mode)
+}
+
+// LatestUnskippedID returns the id of the most recent play not marked skipped,
+// optionally ignoring the given ids.
+func LatestUnskippedID(station *config.Station, exclude ...string) string {
+	ignored := map[string]bool{}
+	for _, id := range exclude {
+		if id != "" {
+			ignored[id] = true
+		}
+	}
+	entries := Recent(station, 16)
+	for i := len(entries) - 1; i >= 0; i-- {
+		if jsonval.Truthy(entries[i]["skipped"]) {
+			continue
+		}
+		if id := jsonval.MapString(entries[i], "id"); id != "" && !ignored[id] {
+			return id
+		}
+	}
+	return ""
+}
+
 // Recent returns the last n plays, newest last, collapsing a restart's
 // re-announce of the same track within DupeAnnounceS.
 func Recent(station *config.Station, count ...int) []map[string]any {
@@ -314,7 +409,8 @@ func Recent(station *config.Station, count ...int) []map[string]any {
 			}
 			if len(out) > 0 {
 				last := out[len(out)-1]
-				if jsonval.String(last["artist"]) == jsonval.String(entry["artist"]) &&
+				if jsonval.Truthy(last["skipped"]) == jsonval.Truthy(entry["skipped"]) &&
+					jsonval.String(last["artist"]) == jsonval.String(entry["artist"]) &&
 					jsonval.String(last["title"]) == jsonval.String(entry["title"]) {
 					first := ledger.ParseStamp(jsonval.String(last["t"]))
 					second := ledger.ParseStamp(jsonval.String(entry["t"]))

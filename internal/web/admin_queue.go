@@ -7,6 +7,7 @@ import (
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -156,6 +157,8 @@ func buildStationQueueView(st *config.Station, states map[string]icecast.MountSt
 		"next":           queueNextTrack(st),
 		"listeners":      listeners,
 		"present_reason": presence.Reason(st.ID, listeners),
+		"directive":      currentDirectiveView(st),
+		"stick_picks":    picker.ContextSize,
 		"picks":          pickRows(st),
 	}
 }

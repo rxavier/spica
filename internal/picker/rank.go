@@ -5,6 +5,7 @@ import (
 	"math/rand"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/model"
 )
 
@@ -137,9 +138,18 @@ func ContextVectors(lib LibraryView, station *config.Station, embeddings *Embedd
 	if len(plays) == 0 {
 		return nil
 	}
-	ids := []string{entryID(plays[len(plays)-1])}
-	for i := len(plays) - 2; i >= 0; i-- {
+	ids := make([]string, 0, ContextSize)
+	started := false
+	for i := len(plays) - 1; i >= 0; i-- {
 		entry := plays[i]
+		if IsSkipped(entry) {
+			continue
+		}
+		if !started {
+			started = true
+			ids = append(ids, entryID(entry))
+			continue
+		}
 		if !IsPick(entry) {
 			break
 		}
@@ -176,6 +186,9 @@ type PickOptions struct {
 	Draw          func(scores []float32, top []int, station *config.Station, rng *rand.Rand) int
 	StyleAnchor   *StyleAnchorParams
 	Year          *YearParams
+	Directive     *directive.State
+	ExcludeIDs    map[string]bool
+	SkipIDs       map[string]bool
 }
 
 // PickNext chooses one track for the station, or nil when nothing is playable.
@@ -200,6 +213,9 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		need = stationShape.TrackRepeatWindow
 	}
 	recent := lib.ReadRecent(station, history, queued, need)
+	if opts != nil {
+		recent = recent.WithSkipped(opts.SkipIDs)
+	}
 	rows, err := Candidates(lib, station, &recent, &stationShape, history, queued, logf)
 	if err != nil {
 		return nil, err
@@ -207,34 +223,77 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if len(rows) == 0 {
 		return nil, nil
 	}
-
-	picks := recent.Picks()
-	pickIDs := make([]string, 0, len(picks))
-	for _, e := range picks {
-		pickIDs = append(pickIDs, entryID(e))
+	var dir *directive.State
+	var excluded map[string]bool
+	if opts != nil {
+		dir = opts.Directive
+		excluded = opts.ExcludeIDs
 	}
-	axes := Enabled(station)
-	artistEnabled := hasAxis(axes, "artist")
-	styleAnchorEnabled := station.PreventStyleAnchoringVal
-	needsTags := station.PenalizeTransitionVal() || styleAnchorEnabled
+	rows = filterExcluded(rows, excluded)
+	if len(rows) == 0 {
+		return nil, nil
+	}
+	directiveActive := dir != nil && dir.Active()
+	embeddings, err := lib.Embeddings()
+	if err != nil {
+		return nil, err
+	}
+	stationRows := lib.StationRows(station)
+	if len(stationRows) == 0 {
+		stationRows, err = lib.PlayableTracks()
+		if err != nil {
+			return nil, err
+		}
+	}
 	var tagMap map[string][]float32
-	if needsTags {
-		var err error
+	if station.PenalizeTransitionVal() || station.PreventStyleAnchoringVal ||
+		(directiveActive && dir.Kind == directive.KindEnergy) {
 		tagMap, err = lib.Tags()
 		if err != nil {
 			return nil, err
 		}
 	}
+	if directiveActive {
+		switch dir.Kind {
+		case directive.KindEnergy:
+			if !hasEnergyTag(tagMap, dir.ReferenceID) {
+				directiveActive = false
+			}
+		case directive.KindStyle:
+			if embeddings == nil || !embeddings.Has(dir.ReferenceID) {
+				directiveActive = false
+			}
+		}
+	}
+
+	picks := recent.RankingPicks()
+	pickIDs := make([]string, 0, len(picks))
+	for _, e := range picks {
+		pickIDs = append(pickIDs, entryID(e))
+	}
+	axes := Enabled(station)
+	if directiveActive {
+		axes = withoutAxis(axes, "year")
+	}
+	artistEnabled := hasAxis(axes, "artist")
+	styleAnchorEnabled := station.PreventStyleAnchoringVal && !directiveActive
+	transitionEnabled := station.PenalizeTransitionVal() && !directiveActive
+	if tagMap == nil && (transitionEnabled || styleAnchorEnabled) {
+		tagMap, err = lib.Tags()
+		if err != nil {
+			return nil, err
+		}
+	}
+	needsBPM := transitionEnabled || styleAnchorEnabled
 	var bpmMap map[string]float64
-	if needsTags {
-		var err error
+	if needsBPM {
 		bpmMap, err = lib.BPM()
 		if err != nil {
 			return nil, err
 		}
 	}
 	var transitionScale *TransitionScale
-	if needsTags {
+	if needsBPM {
 		s, err := lib.TransitionScale(station)
 		if err != nil {
 			return nil, err
@@ -248,13 +307,16 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	}
 	baseKeep := keepAtLeast(rows)
 	yearFired := false
-	yearParams := DefaultYearParams(stationShape)
-	if opts != nil && opts.Year != nil {
-		yearParams = opts.Year.withDefaults(stationShape)
+	var yearSnap *YearSnapshot
+	if !directiveActive {
+		yearParams := DefaultYearParams(stationShape)
+		if opts != nil && opts.Year != nil {
+			yearParams = opts.Year.withDefaults(stationShape)
+		}
+		yearSnap = ComputeYear(pickIDs, tracksByID, yearParams)
+		yearFlags := pickEscapeFlags(picks, "year_escape")
+		rows, yearFired = ApplyYearEscape(yearSnap, rows, yearFlags, baseKeep)
 	}
-	yearSnap := ComputeYear(pickIDs, tracksByID, yearParams)
-	yearFlags := pickEscapeFlags(picks, "year_escape")
-	rows, yearFired = ApplyYearEscape(yearSnap, rows, yearFlags, baseKeep)
 
 	styleFired := false
 	var styleAnchorSnap *StyleAnchorSnapshot
@@ -269,16 +331,24 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	}
 
 	labels := append([]string(nil), axes...)
-	if station.PenalizeTransitionVal() {
+	if transitionEnabled {
 		labels = append(labels, "transition")
 	}
 	if styleAnchorEnabled {
 		labels = append(labels, "style anchoring")
 	}
 
-	embeddings, err := lib.Embeddings()
-	if err != nil {
-		return nil, err
+	var dirOutcome directiveOutcome
+	if directiveActive {
+		dirOutcome = applyDirective(rows, stationRows, embeddings, tagMap, dir)
+		rows = dirOutcome.Rows
+		if len(rows) == 0 {
+			return nil, nil
+		}
+	}
+	directedReason := ""
+	if dirOutcome.Applied {
+		directedReason = dirOutcome.Reason
 	}
 	ranker, err := lib.Ranker()
 	if err != nil {
@@ -302,10 +372,13 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		row := choice[rng.Intn(len(choice))]
 		yr := EffectiveYear(row)
 		cov := Round3(coverage)
+		if dirOutcome.Applied {
+			reason = directedReason
+		}
 		return &Pick{
 			Track: lib.Full(row), Reason: reason, Strategy: strategy,
 			Coverage: &cov, Year: &yr, YearEscape: yearFired, StyleEscape: styleFired,
-			Candidates: len(rows), Penalties: labels,
+			Candidates: len(rows), Penalties: labels, DirectiveApplied: dirOutcome.Applied,
 		}
 	}
 
@@ -361,9 +434,9 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		}
 	}
 	currentIDs := []string{}
-	if station.PenalizeTransitionVal() && (len(tagMap) > 0 || len(bpmMap) > 0) {
-		if len(recent.Plays) > 0 {
-			currentIDs = []string{entryID(recent.Plays[len(recent.Plays)-1])}
+	if transitionEnabled && (len(tagMap) > 0 || len(bpmMap) > 0) {
+		if latest := recent.LatestPlay(); latest != nil {
+			currentIDs = []string{entryID(latest)}
 		}
 		pen := TransitionPenalty(analysed, tagMap, bpmMap, transitionScale, currentIDs, 0, 0, nil)
 		for i := range scores {
@@ -388,8 +461,8 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 
 	var chainScores []float64
 	chainActive := false
-	if chain && len(recent.Plays) > 0 {
-		lastID := entryID(recent.Plays[len(recent.Plays)-1])
+	if latest := recent.LatestPlay(); chain && latest != nil {
+		lastID := entryID(latest)
 		cdf := lib.DurationCDF(station)
 		lastDuration, err := lib.DurationOf(lastID)
 		if err != nil {
@@ -442,7 +515,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 			penaltyDetail["year"] = 0
 		}
 	}
-	if station.PenalizeTransitionVal() && (len(tagMap) > 0 || len(bpmMap) > 0) {
+	if transitionEnabled && (len(tagMap) > 0 || len(bpmMap) > 0) {
 		pen := TransitionPenalty([]*model.Track{row}, tagMap, bpmMap, transitionScale, currentIDs, 0, 0, nil)
 		penaltyDetail["transition"] = Round3(pen[0])
 	}
@@ -507,13 +580,28 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	post := Round3(float64(scores[index]))
 	ceil := Round3(float64(ceiling))
 	year := EffectiveYear(row)
+	reason := "Ranker"
+	if dirOutcome.Applied {
+		reason = directedReason
+	}
 	return &Pick{
-		Track: lib.Full(row), Reason: "Ranker", Strategy: station.PickMode,
+		Track: lib.Full(row), Reason: reason, Strategy: station.PickMode,
 		Coverage: &cov, Score: &score, Post: &post, Ceiling: &ceil,
 		Year: &year, ArtistRank: artistRank, PenaltyDetail: penaltyDetail,
 		YearEscape: yearFired, StyleEscape: styleFired,
 		Candidates: len(rows), Penalties: labels, Top: top,
+		DirectiveApplied: dirOutcome.Applied,
 	}, nil
+}
+
+func withoutAxis(axes []string, axis string) []string {
+	out := make([]string, 0, len(axes))
+	for _, a := range axes {
+		if a != axis {
+			out = append(out, a)
+		}
+	}
+	return out
 }
 
 func hasAxis(axes []string, axis string) bool {

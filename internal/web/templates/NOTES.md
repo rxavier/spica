@@ -207,6 +207,11 @@ Base/page context keys:
   - `now`: `{artist, song, title, album, year}`
   - `next`: `{artist, title, album, year}`
   - `listeners int`, `present_reason string`
+  - `directive map|nil`: active pick directive `{kind, direction, label, remaining,
+    reference, reference_id}` from `stationQueueView`; `nil` when none
+  - `stick_picks int`: number of picks a directive applies for (`picker.ContextSize`)
+  - `control_message`, `control_error` strings (optional, set by
+    `POST /admin/stations/{id}/control` fragment responses)
   - `picks []pick`:
     - `at`, `t`, `id`, `title`, `artist`, `year` (display strings/ints),
       `why`, `strategy` strings
@@ -259,7 +264,9 @@ Base/page context keys:
   `/static/multiselect.js`, `/static/station-library.js`, `/static/station-tabs.js`.
 - Tabs: `.active_tab` picks the visible panel (`general`, `tracks`, `picker`,
   `queue`). The form wraps all panels; the logo and delete forms live outside it
-  and their controls reference them with `form="..."`.
+  and their controls reference them with `form="..."`. Queue pick-control buttons
+  use `hx-post="/admin/stations/{id}/control"` with `hx-vals` for `skip`, `energy`
+  (`direction` up/down), `style` and `clear`, targeting `#queue-view`.
 
 ### `admin_stations.html`
 

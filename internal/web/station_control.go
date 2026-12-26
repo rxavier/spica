@@ -1,0 +1,361 @@
+package web
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log"
+	"math/rand"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/rxavier/spica/internal/air"
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
+	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/queue"
+	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/synthetic"
+	"github.com/rxavier/spica/internal/tags"
+)
+
+type controlError struct{ msg string }
+
+func (e *controlError) Error() string { return e.msg }
+
+var stationOps sync.Map // station id -> *sync.Mutex
+
+func lockStationOps(stationID string) func() {
+	value, _ := stationOps.LoadOrStore(stationID, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func currentTrackID(st *config.Station) string {
+	if id := synthetic.CurrentTrackID(st); id != "" {
+		return id
+	}
+	if now := NowPlaying(st); now != nil {
+		if id := pyStr(now["track_id"]); id != "" {
+			return id
+		}
+	}
+	return queue.LatestUnskippedID(st)
+}
+
+func hasEnergyValue(tagMap map[string][]float32, id string) bool {
+	vals, ok := tagMap[id]
+	idx, hasIdx := tags.Target["energy"]
+	return ok && hasIdx && idx < len(vals)
+}
+
+func validateDirectiveReference(st *config.Station, kind, ref string) error {
+	lib, err := state.Library()
+	if err != nil {
+		return err
+	}
+	switch kind {
+	case directive.KindEnergy:
+		tagMap, err := lib.Tags()
+		if err != nil {
+			return err
+		}
+		if len(tagMap) > 0 && !hasEnergyValue(tagMap, ref) {
+			return &controlError{"current track has no energy tag yet"}
+		}
+	case directive.KindStyle:
+		emb, err := lib.Embeddings()
+		if err != nil {
+			return err
+		}
+		if emb != nil && len(emb.IDs) > 0 && !emb.Has(ref) {
+			return &controlError{"current track has no embedding yet"}
+		}
+	}
+	return nil
+}
+
+func controlDirective(st *config.Station, kind, direction string) (*directive.State, error) {
+	switch kind {
+	case directive.KindEnergy:
+		if direction != directive.DirUp && direction != directive.DirDown {
+			return nil, &controlError{"energy direction must be up or down"}
+		}
+	case directive.KindStyle:
+		direction = ""
+	default:
+		return nil, &controlError{"unknown directive " + kind}
+	}
+	ref := currentTrackID(st)
+	if ref == "" {
+		return nil, &controlError{"nothing is on air"}
+	}
+	if err := validateDirectiveReference(st, kind, ref); err != nil {
+		return nil, err
+	}
+	saved, err := directive.Save(st, directive.State{
+		Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize,
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &saved, nil
+}
+
+func inMemoryReanchor(dir *directive.State, skipped, previous string) *directive.State {
+	if dir == nil {
+		return nil
+	}
+	copied := *dir
+	if skipped != "" {
+		copied.OnSkip(skipped, previous)
+	}
+	if !copied.Active() {
+		return nil
+	}
+	return &copied
+}
+
+func waitQueued(st *config.Station, trackID string, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for {
+		uris := mixer.PendingURIs(st)
+		if uris == nil {
+			return false
+		}
+		for _, uri := range uris {
+			if subsonic.SongID(uri) == trackID {
+				return true
+			}
+		}
+		if time.Now().After(deadline) {
+			return false
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+}
+
+func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
+	if synthetic.IsSynthetic(st) {
+		pick, err := synthetic.SkipNow(st)
+		return pick, err == nil, err
+	}
+	unlock := lockStationOps(st.ID)
+	defer unlock()
+	skipped := currentTrackID(st)
+	logf := func(s string) { log.Printf("[%s] skip: %s", st.ID, s) }
+	dir, err := directive.Load(st)
+	if err != nil {
+		return nil, false, err
+	}
+	previous := ""
+	if dir != nil && skipped != "" {
+		previous = queue.LatestUnskippedID(st, skipped)
+	}
+	pickDir := inMemoryReanchor(dir, skipped, previous)
+	opts := &picker.PickOptions{Directive: pickDir}
+	if skipped != "" {
+		opts.ExcludeIDs = map[string]bool{skipped: true}
+		opts.SkipIDs = opts.ExcludeIDs
+	}
+	lib, err := state.Library()
+	if err != nil {
+		return nil, false, err
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	pick, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, logf, opts)
+	if err != nil {
+		return nil, false, err
+	}
+	if pick == nil {
+		return nil, false, &controlError{"nothing playable"}
+	}
+	if !mixer.ClearWaiting(st) {
+		return nil, false, errors.New("could not clear the waiting mixer queue")
+	}
+	aired := air.AirPick(st, air.Pick{Track: pick.Track, Reason: pick.Reason, Detail: pick.Detail()}, true, logf)
+	if !aired.OK {
+		return nil, false, errors.New(aired.Why)
+	}
+	if skipped != "" {
+		if err := queue.MarkSkipped(st, skipped); err != nil {
+			return pick, false, err
+		}
+	}
+	committed := dir
+	if committed != nil && skipped != "" {
+		committed, err = directive.ReanchorOnSkip(st, skipped, previous, dir.Generation)
+		if err != nil {
+			return pick, false, err
+		}
+	}
+	advanceDir := committed
+	if !directive.Same(advanceDir, pickDir) {
+		advanceDir = nil
+	}
+	if pick.DirectiveApplied && advanceDir != nil {
+		if err := directive.Advance(st, advanceDir.Generation, pick.Track.ID); err != nil {
+			log.Printf("[%s] skip: advance directive: %v", st.ID, err)
+		}
+	}
+	if !waitQueued(st, pick.Track.ID, time.Second) {
+		log.Printf("[%s] skip: fresh picker choice was not confirmed ready in the mixer", st.ID)
+		return pick, false, nil
+	}
+	cut := mixer.Skip(st)
+	if !cut {
+		log.Printf("[%s] skip: mixer did not confirm the skip", st.ID)
+	}
+	return pick, cut, nil
+}
+
+func trackLabel(st *config.Station, trackID string) string {
+	conn, err := state.Conn()
+	if err != nil {
+		return trackID
+	}
+	row, err := store.TrackByID(conn, trackID)
+	if err != nil || row == nil {
+		return trackID
+	}
+	if row.Artist != "" && row.Title != "" {
+		return row.Artist + " — " + row.Title
+	}
+	if row.Title != "" {
+		return row.Title
+	}
+	return trackID
+}
+
+func directiveStatus(st *config.Station, dir *directive.State) map[string]any {
+	if dir == nil {
+		return nil
+	}
+	return map[string]any{
+		"kind":         dir.Kind,
+		"direction":    dir.Direction,
+		"label":        dir.Label(),
+		"remaining":    dir.Remaining,
+		"reference":    trackLabel(st, dir.ReferenceID),
+		"reference_id": dir.ReferenceID,
+	}
+}
+
+func currentDirectiveView(st *config.Station) map[string]any {
+	dir, err := directive.Load(st)
+	if err != nil {
+		log.Printf("web: load directive for %s: %v", st.ID, err)
+		return nil
+	}
+	return directiveStatus(st, dir)
+}
+
+func controlAPIError(w http.ResponseWriter, r *http.Request, msg string, err error) {
+	var ce *controlError
+	if errors.As(err, &ce) {
+		fastAPIError(w, http.StatusUnprocessableEntity, ce.msg)
+		return
+	}
+	apiServerError(w, r, msg, err)
+}
+
+func handleSetDirective(w http.ResponseWriter, r *http.Request) {
+	st, ok := StationOr404(w, r.PathValue("station_id"))
+	if !ok {
+		return
+	}
+	var body struct {
+		Kind      string `json:"kind"`
+		Direction string `json:"direction"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		fastAPIError(w, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	if body.Kind == "clear" {
+		if err := directive.Clear(st); err != nil {
+			apiServerError(w, r, "could not clear directive", err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"station": st.ID, "directive": nil})
+		return
+	}
+	dir, err := controlDirective(st, body.Kind, body.Direction)
+	if err != nil {
+		controlAPIError(w, r, "could not set directive", err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"station": st.ID, "directive": directiveStatus(st, dir)})
+}
+
+func handleSkipNow(w http.ResponseWriter, r *http.Request) {
+	st, ok := StationOr404(w, r.PathValue("station_id"))
+	if !ok {
+		return
+	}
+	pick, cut, err := skipCurrent(st)
+	if err != nil {
+		controlAPIError(w, r, "could not skip current track", err)
+		return
+	}
+	out := map[string]any{
+		"station":   st.ID,
+		"cut":       cut,
+		"directive": currentDirectiveView(st),
+	}
+	if pick != nil {
+		out["id"] = pick.Track.ID
+		out["track"] = pick.Track.AsLine()
+		out["why"] = pick.Reason
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func handleStationControl(w http.ResponseWriter, r *http.Request) {
+	if !parseURLFormOK(w, r) {
+		return
+	}
+	st, ok := StationOr404(w, r.PathValue("station_id"))
+	if !ok {
+		return
+	}
+	action := postValue(r, "action")
+	var message string
+	var err error
+	switch action {
+	case "skip":
+		_, cut, skipErr := skipCurrent(st)
+		err = skipErr
+		if err == nil {
+			if cut {
+				message = "Skipped to a fresh picker choice."
+			} else {
+				message = "Fresh picker choice queued; the mixer did not confirm cutting the current track."
+			}
+		}
+	case directive.KindEnergy, directive.KindStyle:
+		_, err = controlDirective(st, action, postValue(r, "direction"))
+		if err == nil {
+			message = "Pick directive set for the next " + fmt.Sprint(picker.ContextSize) + " picks."
+		}
+	case "clear":
+		err = directive.Clear(st)
+		if err == nil {
+			message = "Pick directive cleared."
+		}
+	default:
+		err = &controlError{"unknown action " + action}
+	}
+	view := stationQueueView(st)
+	if err != nil {
+		view["control_error"] = err.Error()
+	} else if message != "" {
+		view["control_message"] = message
+	}
+	renderFragment(w, r, "_station_queue.html", map[string]any{"queue": view})
+}

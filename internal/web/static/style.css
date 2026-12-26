@@ -864,7 +864,9 @@ details summary { cursor: pointer; }
 }
 .deletebar .sub { margin: 0; }
 
-/* --- the pick log on a station's queue tab ---------------------------------- */
+/* --- admin pick controls and the pick log on the queue tab ------------------ */
+.queue-controls .queue-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+.queue-controls .queue-actions button { font-size: .7rem; padding: .45rem .7rem; }
 .picklog { margin: .6rem 0 1.6rem; }
 .picklog details { border-bottom: 1px solid var(--line-soft); }
 .picklog summary {

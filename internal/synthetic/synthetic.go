@@ -13,6 +13,7 @@ import (
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/ledger"
@@ -227,10 +228,18 @@ func splitLines(s string) []string {
 	return lines
 }
 
-func choose(st *config.Station, lib *picker.Library) *picker.Pick {
+func choose(st *config.Station, lib *picker.Library, dir *directive.State, skipID string) *picker.Pick {
 	if st.AlwaysPickVal {
 		rng := rand.New(rand.NewSource(nowFn().UnixNano()))
-		p, err := picker.PickNext(lib, st, rng, nil, []string{}, true, nil)
+		var opts *picker.PickOptions
+		if dir != nil || skipID != "" {
+			opts = &picker.PickOptions{Directive: dir}
+			if skipID != "" {
+				opts.ExcludeIDs = map[string]bool{skipID: true}
+				opts.SkipIDs = opts.ExcludeIDs
+			}
+		}
+		p, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, nil, opts)
 		if err == nil && p != nil {
 			return p
 		}
@@ -238,13 +247,22 @@ func choose(st *config.Station, lib *picker.Library) *picker.Pick {
 	return pickFromPool(st, lib)
 }
 
-func advance(st *config.Station, lib *picker.Library, start *float64) {
+func advance(st *config.Station, lib *picker.Library, start *float64) (*picker.Pick, error) {
+	dir, err := directive.Load(st)
+	if err != nil {
+		Logf("[%s] load directive: %v", st.ID, err)
+	}
+	chosen := choose(st, lib, dir, "")
+	return advanceWithChoice(st, lib, start, chosen, dir)
+}
+
+func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
+	chosen *picker.Pick, dir *directive.State) (*picker.Pick, error) {
 	startAt := now()
 	if start != nil {
 		startAt = *start
 	}
 	e := entryFor(st)
-	chosen := choose(st, lib)
 	if chosen == nil {
 		Logf("[%s] synthetic clock has nothing playable", st.ID)
 		e.Duration = 0
@@ -252,7 +270,7 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 		e.RetryAt = startAt + FailBackoffS
 		e.TrackID, e.URI, e.Line = "", "", ""
 		storeState(st.ID, e)
-		return
+		return nil, nil
 	}
 	track := chosen.Track
 	picked := chosen.Reason != "Rotation" || chosen.Strategy != "random"
@@ -294,7 +312,77 @@ func advance(st *config.Station, lib *picker.Library, start *float64) {
 	e.Duration = duration
 	e.RetryAt = 0
 	storeState(st.ID, e)
+	if picked && dir != nil && chosen.DirectiveApplied {
+		if err := directive.Advance(st, dir.Generation, track.ID); err != nil {
+			Logf("[%s] advance directive: %v", st.ID, err)
+		}
+	}
 	Logf("[%s] synthetic %s — %s", st.ID, track.Artist, track.Title)
+	return chosen, nil
+}
+
+// CurrentTrackID returns the track the synthetic clock is currently holding.
+func CurrentTrackID(st *config.Station) string {
+	e := entryFor(st)
+	if e.Mode != "synth" {
+		return ""
+	}
+	return e.TrackID
+}
+
+// SkipNow cuts the synthetic current track and advances straight to the next
+// picker choice, without the skipped track.
+func SkipNow(st *config.Station) (*picker.Pick, error) {
+	op := lockFor(st.ID)
+	op.Lock()
+	defer op.Unlock()
+	e := entryFor(st)
+	if e.Mode != "synth" {
+		return nil, fmt.Errorf("station is not synthetic")
+	}
+	dir, err := directive.Load(st)
+	if err != nil {
+		return nil, err
+	}
+	skipped := e.TrackID
+	previous := ""
+	var pickDir *directive.State
+	if dir != nil {
+		copied := *dir
+		if skipped != "" {
+			previous = queue.LatestUnskippedID(st, skipped)
+			copied.OnSkip(skipped, previous)
+		}
+		if copied.Active() {
+			pickDir = &copied
+		}
+	}
+	lib, err := state.Library()
+	if err != nil {
+		return nil, err
+	}
+	chosen := choose(st, lib, pickDir, skipped)
+	if chosen == nil {
+		return nil, fmt.Errorf("nothing playable")
+	}
+	if skipped != "" {
+		if err := queue.MarkSkipped(st, skipped); err != nil {
+			return nil, err
+		}
+	}
+	committed := dir
+	if committed != nil && skipped != "" {
+		committed, err = directive.ReanchorOnSkip(st, skipped, previous, dir.Generation)
+		if err != nil {
+			return nil, err
+		}
+	}
+	advanceDir := committed
+	if !directive.Same(advanceDir, pickDir) {
+		advanceDir = nil
+	}
+	at := now()
+	return advanceWithChoice(st, lib, &at, chosen, advanceDir)
 }
 
 // Enter takes over a station that has just gone off air.
