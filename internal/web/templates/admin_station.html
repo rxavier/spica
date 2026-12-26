@@ -23,8 +23,7 @@
       <img src="/logo/{{.item.id}}.png?v={{.logo_tag}}" alt=""
            style="width:180px;height:180px;object-fit:cover;border-radius:12px">
       <p class="hint">The station picture used by M3U/XSPF, <code>streaminfo.json</code>
-        and link previews. PNG, JPEG or WebP; square, 300 px or more. The public URL
-        always ends in <code>.png</code>; the Content-Type follows the uploaded file.</p>
+        and link previews. PNG, JPEG or WebP; square, 300 px or more.</p>
     </div>
     <form method="post" action="/admin/stations/{{.item.id}}/logo"
           enctype="multipart/form-data" class="field">
@@ -207,8 +206,7 @@
     <h2>Library</h2>
     <p class="hint">View the library as tracks, artists or albums. Including an artist or
       album row creates a rule for all its existing and future tracks; including a track row
-      is an explicit override that ignores every rule and post-hoc filter. Table filters shape
-      only this view, and draft changes stay in the form until you save.</p>
+      is an explicit override that ignores every rule and post-hoc filter.</p>
 
     {{template "_station_lineup_state.html" .}}
     {{template "_station_library_controls.html" .}}
@@ -256,16 +254,16 @@
         <p class="hint">Lowers the score of a candidate whose artist is common in the station's repeat window, weighted toward the newest. Nothing is removed.</p>
       </div>
       <div>
-        <h3>Movement budgets</h3>
+        <h3>Style flow</h3>
         <div class="toggles">
-          <label class="toggle"><input type="checkbox" name="penalize_vibe" value="on"
-                 {{if get .item "penalize_vibe" true}}checked{{end}}>
-            <span>vibe fatigue</span><em>ledger budget</em></label>
+          <label class="toggle"><input type="checkbox" name="prevent_style_anchoring" value="on"
+                 {{if get .item "prevent_style_anchoring" true}}checked{{end}}>
+            <span>prevent style anchoring</span><em>ledger budget</em></label>
           <label class="toggle"><input type="checkbox" name="penalize_transition" value="on"
                  {{if .item.penalize_transition}}checked{{end}}>
             <span>smooth transitions</span><em>five axes</em></label>
         </div>
-        <p class="hint">Vibe fatigue spends a ledger-derived budget when picks stay near the same sound, penalising that side as the budget empties and filtering a jump at zero. Year fatigue is always on in the same shape. Smooth transitions lower candidates far from the last track across energy, valence, acousticness, danceability and BPM.</p>
+        <p class="hint">Prevent style anchoring lowers tracks that stay too close to the recent sound. Picks near the same style spend a budget; as it empties the penalty grows, and when it is gone the picker must move to a different style. Smooth transitions lower tracks that jump too far from the last track in energy, valence, acousticness, danceability or BPM. Together they keep the station moving without jarring changes.</p>
       </div>
     </div>
   </section>
@@ -309,8 +307,7 @@
 
   <section class="panel">
     <h2>Streams</h2>
-    <p class="hint">Each stream is its own encoder and mount, and costs a core-percent
-      or so <em>only while somebody is listening to it</em>. The first ticked stream
+    <p class="hint">Each stream is its own encoder and mount. The first ticked stream
       is the default for <code>/listen/{{.item.id}}</code> and the play button. At
       least one stays on.</p>
     <div id="streams" class="toggles">

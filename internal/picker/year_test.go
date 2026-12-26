@@ -45,12 +45,12 @@ func TestComputeYearStillDepletesBudget(t *testing.T) {
 	}
 	moving := ComputeYear(movingIDs, movingByID, params)
 	if moving.Pressure() >= still.Pressure() {
-		t.Fatalf("moving years should fatigue less: moving %v still %v", moving.Pressure(), still.Pressure())
+		t.Fatalf("moving years should spend less budget: moving %v still %v", moving.Pressure(), still.Pressure())
 	}
 	unknown := ComputeYear([]string{"unknown"}, map[string]*model.Track{},
 		YearParams{Movement: 10, Capacity: 2, HalfLife: 4, Window: 8})
 	if unknown.Pressure() != 0 {
-		t.Fatalf("unknown years must not build fatigue: %v", unknown.Pressure())
+		t.Fatalf("unknown years must not spend budget: %v", unknown.Pressure())
 	}
 }
 
@@ -99,9 +99,9 @@ func TestYearGuardrailHoldExpiresFromLedger(t *testing.T) {
 	}
 }
 
-func TestFatigueHoldRefsExpiryAndAlignment(t *testing.T) {
+func TestBudgetHoldRefsExpiryAndAlignment(t *testing.T) {
 	ids := []string{"a", "b", "c", "d", "e", "f"}
-	refs, hold := fatigueHoldRefs(ids, []bool{true, false, false, false, false, false}, 3, 4)
+	refs, hold := budgetHoldRefs(ids, []bool{true, false, false, false, false, false}, 3, 4)
 	if !hold || len(refs) != 0 {
 		// Escape at index 0 has no pre-escape reference window.
 		if hold {
@@ -109,15 +109,15 @@ func TestFatigueHoldRefsExpiryAndAlignment(t *testing.T) {
 		}
 	}
 	flags := []bool{false, false, true, false, false, false}
-	refs, hold = fatigueHoldRefs(ids, flags, 3, 4)
+	refs, hold = budgetHoldRefs(ids, flags, 3, 4)
 	if !hold || len(refs) != 2 || refs[0] != "a" || refs[1] != "b" {
 		t.Fatalf("hold=%v refs=%v", hold, refs)
 	}
 	// The flag at index 2 is 4 picks old at len 6: outside the hold.
-	if _, hold = fatigueHoldRefs(ids, flags, 3, 3); hold {
+	if _, hold = budgetHoldRefs(ids, flags, 3, 3); hold {
 		t.Fatal("flag outside hold window should be ignored")
 	}
-	if _, hold = fatigueHoldRefs(ids, flags[:5], 3, 4); hold {
+	if _, hold = budgetHoldRefs(ids, flags[:5], 3, 4); hold {
 		t.Fatal("misaligned flags must not hold")
 	}
 }

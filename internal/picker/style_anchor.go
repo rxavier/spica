@@ -7,30 +7,30 @@ import (
 	"github.com/rxavier/spica/internal/tags"
 )
 
-// VibeMovementDefault is the station-normalised tag/BPM distance that counts
+// StyleAnchorMovementDefault is the station-normalised tag/BPM distance that counts
 // as a full move: 0 is the same sound, 1 IQR on every weighted axis averages to 1.
-const VibeMovementDefault = 0.80
+const StyleAnchorMovementDefault = 0.80
 
-// VibeParams tunes the vibe-fatigue axis.
-type VibeParams struct {
+// StyleAnchorParams tunes the style-anchoring budget.
+type StyleAnchorParams struct {
 	Movement float64
 	Capacity float64
 	HalfLife float64
 	Window   int
 }
 
-// DefaultVibeParams returns the default vibe-fatigue parameters.
-func DefaultVibeParams() VibeParams {
-	return VibeParams{
-		Movement: VibeMovementDefault,
-		Capacity: FatigueCapacityDefault,
-		HalfLife: FatigueHalfLifeDefault,
-		Window:   FatigueWindowDefault,
+// DefaultStyleAnchorParams returns the default style-anchoring parameters.
+func DefaultStyleAnchorParams() StyleAnchorParams {
+	return StyleAnchorParams{
+		Movement: StyleAnchorMovementDefault,
+		Capacity: BudgetCapacityDefault,
+		HalfLife: BudgetHalfLifeDefault,
+		Window:   BudgetWindowDefault,
 	}
 }
 
-func (p VibeParams) withDefaults() VibeParams {
-	d := DefaultVibeParams()
+func (p StyleAnchorParams) withDefaults() StyleAnchorParams {
+	d := DefaultStyleAnchorParams()
 	if p.Movement <= 0 {
 		p.Movement = d.Movement
 	}
@@ -46,8 +46,8 @@ func (p VibeParams) withDefaults() VibeParams {
 	return p
 }
 
-func (p VibeParams) fatigueParams() fatigueParams {
-	return fatigueParams{
+func (p StyleAnchorParams) budgetParams() budgetParams {
+	return budgetParams{
 		Movement: p.Movement,
 		Capacity: p.Capacity,
 		HalfLife: p.HalfLife,
@@ -55,7 +55,7 @@ func (p VibeParams) fatigueParams() fatigueParams {
 	}
 }
 
-func vibeAxisScale(scale TransitionScale, name string) float64 {
+func styleAnchorAxisScale(scale TransitionScale, name string) float64 {
 	switch name {
 	case "energy":
 		return scale.Energy
@@ -71,9 +71,9 @@ func vibeAxisScale(scale TransitionScale, name string) float64 {
 	return 0
 }
 
-// VibeDistance is the normalised tag/BPM movement between two tracks. It
+// StyleAnchorDistance is the normalised tag/BPM movement between two tracks. It
 // returns ok=false when too few comparable axes are available.
-func VibeDistance(a, b string, tagMap map[string][]float32, bpmMap map[string]float64,
+func StyleAnchorDistance(a, b string, tagMap map[string][]float32, bpmMap map[string]float64,
 	scale *TransitionScale, axes []TransitionAxis) (float64, bool) {
 	if axes == nil {
 		axes = TransitionAxes
@@ -106,7 +106,7 @@ func VibeDistance(a, b string, tagMap map[string][]float32, bpmMap map[string]fl
 		if !ok || !aHas || !bHas || idx >= len(aTags) || idx >= len(bTags) {
 			continue
 		}
-		axisScale := vibeAxisScale(*sc, axis.Name)
+		axisScale := styleAnchorAxisScale(*sc, axis.Name)
 		if axisScale <= 0 {
 			continue
 		}
@@ -114,25 +114,25 @@ func VibeDistance(a, b string, tagMap map[string][]float32, bpmMap map[string]fl
 		cost += axis.Weight * (delta / axisScale)
 		weightSum += axis.Weight
 	}
-	if totalWeight <= 0 || weightSum < FatigueMinWeightShare*totalWeight {
+	if totalWeight <= 0 || weightSum < BudgetMinWeightShare*totalWeight {
 		return 0, false
 	}
 	return cost / weightSum, true
 }
 
-// VibeSnapshot is the ledger-derived fatigue state for one pick.
-type VibeSnapshot struct {
-	core   *fatigueCore[string]
+// StyleAnchorSnapshot is the ledger-derived style-anchoring state for one pick.
+type StyleAnchorSnapshot struct {
+	core   *budgetCore[string]
 	tagMap map[string][]float32
 	bpmMap map[string]float64
 	scale  *TransitionScale
 }
 
-// ComputeVibe derives the recent vibe reference and the still-pick fatigue
+// ComputeStyleAnchor derives the recent style reference and the style-anchoring budget
 // budget from the pick ledger. Every pick spends kernel proximity to the
 // preceding picks, decayed by the half-life.
-func ComputeVibe(pickIDs []string, tagMap map[string][]float32, bpmMap map[string]float64,
-	scale *TransitionScale, params VibeParams) *VibeSnapshot {
+func ComputeStyleAnchor(pickIDs []string, tagMap map[string][]float32, bpmMap map[string]float64,
+	scale *TransitionScale, params StyleAnchorParams) *StyleAnchorSnapshot {
 	params = params.withDefaults()
 	sc := scale
 	if sc == nil {
@@ -140,7 +140,7 @@ func ComputeVibe(pickIDs []string, tagMap map[string][]float32, bpmMap map[strin
 		sc = &d
 	}
 	distance := func(a, b string) (float64, bool) {
-		return VibeDistance(a, b, tagMap, bpmMap, sc, nil)
+		return StyleAnchorDistance(a, b, tagMap, bpmMap, sc, nil)
 	}
 	pointOf := func(id string) (string, bool) {
 		if id == "" {
@@ -148,16 +148,16 @@ func ComputeVibe(pickIDs []string, tagMap map[string][]float32, bpmMap map[strin
 		}
 		return id, true
 	}
-	return &VibeSnapshot{
-		core:   newFatigueCore(params.fatigueParams(), pickIDs, distance, pointOf),
+	return &StyleAnchorSnapshot{
+		core:   newBudgetCore(params.budgetParams(), pickIDs, distance, pointOf),
 		tagMap: tagMap,
 		bpmMap: bpmMap,
 		scale:  sc,
 	}
 }
 
-// Pressure is how depleted the vibe budget is: 0 fresh, 1 exhausted.
-func (s *VibeSnapshot) Pressure() float64 {
+// Pressure is how depleted the style-anchoring budget is: 0 fresh, 1 exhausted.
+func (s *StyleAnchorSnapshot) Pressure() float64 {
 	if s == nil {
 		return 0
 	}
@@ -165,20 +165,20 @@ func (s *VibeSnapshot) Pressure() float64 {
 }
 
 // Proximity is the recency-weighted kernel proximity of a candidate to the
-// recent vibe reference, in [0, 1].
-func (s *VibeSnapshot) Proximity(id string) float64 {
+// recent style reference, in [0, 1].
+func (s *StyleAnchorSnapshot) Proximity(id string) float64 {
 	if s == nil || id == "" {
 		return 0
 	}
 	return s.core.proximity(id, true)
 }
 
-// Penalties returns the soft vibe logit costs for candidate rows.
-func (s *VibeSnapshot) Penalties(rows []*model.Track) []float64 {
+// Penalties returns the soft style-anchoring logit costs for candidate rows.
+func (s *StyleAnchorSnapshot) Penalties(rows []*model.Track) []float64 {
 	if s == nil {
 		return make([]float64, len(rows))
 	}
-	return fatiguePenalties(s.core, rows, func(row *model.Track) (string, bool) {
+	return budgetPenalties(s.core, rows, func(row *model.Track) (string, bool) {
 		if row == nil || row.ID == "" {
 			return "", false
 		}
@@ -186,7 +186,7 @@ func (s *VibeSnapshot) Penalties(rows []*model.Track) []float64 {
 	})
 }
 
-func vibeOutside(rows []*model.Track, refs []string, snap *VibeSnapshot, movement float64, includeUnknown bool) []*model.Track {
+func styleAnchorOutside(rows []*model.Track, refs []string, snap *StyleAnchorSnapshot, movement float64, includeUnknown bool) []*model.Track {
 	threshold := movement
 	if threshold <= 0 {
 		threshold = snap.core.params.Movement
@@ -195,7 +195,7 @@ func vibeOutside(rows []*model.Track, refs []string, snap *VibeSnapshot, movemen
 	for _, row := range rows {
 		comparable, far := false, true
 		for _, ref := range refs {
-			d, ok := VibeDistance(row.ID, ref, snap.tagMap, snap.bpmMap, snap.scale, nil)
+			d, ok := StyleAnchorDistance(row.ID, ref, snap.tagMap, snap.bpmMap, snap.scale, nil)
 			if !ok {
 				continue
 			}
@@ -214,15 +214,15 @@ func vibeOutside(rows []*model.Track, refs []string, snap *VibeSnapshot, movemen
 	return out
 }
 
-// ApplyVibeEscape enforces the vibe guardrail when the budget is exhausted and
-// holds the escape away from the old vibe for a few picks. flags marks prior
+// ApplyStyleAnchorEscape enforces the style-anchoring guardrail when the budget is exhausted and
+// holds the escape away from the old style for a few picks. flags marks prior
 // picks where the guardrail fired, so the hold survives restarts via the ledger.
-func ApplyVibeEscape(snap *VibeSnapshot, rows []*model.Track, flags []bool, keep int) ([]*model.Track, bool) {
+func ApplyStyleAnchorEscape(snap *StyleAnchorSnapshot, rows []*model.Track, flags []bool, keep int) ([]*model.Track, bool) {
 	if snap == nil {
 		return rows, false
 	}
 	outside := func(refs []string, movement float64, includeUnknown bool) []*model.Track {
-		return vibeOutside(rows, refs, snap, movement, includeUnknown)
+		return styleAnchorOutside(rows, refs, snap, movement, includeUnknown)
 	}
-	return fatigueGuardrail(snap.core, rows, flags, keep, outside)
+	return budgetGuardrail(snap.core, rows, flags, keep, outside)
 }

@@ -9,7 +9,6 @@
   <div class="lineup-summary">
     {{if not .lineup.HasRules}}
       <span class="chip on">no overrides or entity rules</span>
-      <span class="sub">Genres and post-hoc filters above define the station. Artist, album and track row actions add rules here.</span>
     {{else}}
       {{if .lineup.IncludeArtistsCount}}<span class="chip on">{{.lineup.IncludeArtistsText}}</span>{{end}}
       {{if .lineup.ExcludeArtistsCount}}<span class="chip">{{.lineup.ExcludeArtistsText}}</span>{{end}}

@@ -125,14 +125,14 @@ func trim(path string, keep, maxBytes int64) {
 }
 
 type historyEntry struct {
-	T          string `json:"t"`
-	ID         string `json:"id"`
-	Title      string `json:"title"`
-	Artist     string `json:"artist"`
-	Source     string `json:"source"`
-	Why        string `json:"why"`
-	YearEscape bool   `json:"year_escape,omitempty"`
-	VibeEscape bool   `json:"vibe_escape,omitempty"`
+	T           string `json:"t"`
+	ID          string `json:"id"`
+	Title       string `json:"title"`
+	Artist      string `json:"artist"`
+	Source      string `json:"source"`
+	Why         string `json:"why"`
+	YearEscape  bool   `json:"year_escape,omitempty"`
+	StyleEscape bool   `json:"style_escape,omitempty"`
 }
 
 // Record appends one play to a station's history ledger.
@@ -151,7 +151,7 @@ func Record(station *config.Station, trackID, title, artist, source, why string)
 	if source == "dj" || source == "" {
 		if pick := ledger.PickFor(station, trackID, title); len(pick) > 0 {
 			entry.YearEscape = jsonval.Truthy(pick["year_escape"])
-			entry.VibeEscape = jsonval.Truthy(pick["vibe_escape"])
+			entry.StyleEscape = jsonval.Truthy(pick["style_escape"])
 		}
 	}
 	data, err := encodeJSONLine(entry)
@@ -199,7 +199,7 @@ type pickEntry struct {
 	Year          any                `json:"year,omitempty"`
 	PenaltyDetail map[string]float64 `json:"penalty_detail,omitempty"`
 	YearEscape    bool               `json:"year_escape,omitempty"`
-	VibeEscape    bool               `json:"vibe_escape,omitempty"`
+	StyleEscape   bool               `json:"style_escape,omitempty"`
 	ArtistRank    *int               `json:"artist_rank,omitempty"`
 	Candidates    any                `json:"candidates,omitempty"`
 	Penalties     any                `json:"penalties,omitempty"`
@@ -247,8 +247,8 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 		if v, ok := detail["year_escape"]; ok && jsonval.Truthy(v) {
 			entry.YearEscape = true
 		}
-		if v, ok := detail["vibe_escape"]; ok && jsonval.Truthy(v) {
-			entry.VibeEscape = true
+		if v, ok := detail["style_escape"]; ok && jsonval.Truthy(v) {
+			entry.StyleEscape = true
 		}
 		if v, ok := detail["artist_rank"]; ok && v != nil {
 			if n, ok := toInt(v); ok {

@@ -46,7 +46,7 @@ func readJSONLines(t *testing.T, path string) []map[string]any {
 func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
 	st := setupStation(t)
 	if err := RecordPick(st, "t1", "Title", "Artist", "Ranker", "", map[string]any{
-		"year_escape": true, "vibe_escape": true,
+		"year_escape": true, "style_escape": true,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
 	if len(rows) != 2 {
 		t.Fatalf("rows=%v", rows)
 	}
-	if rows[0]["year_escape"] != true || rows[0]["vibe_escape"] != true {
+	if rows[0]["year_escape"] != true || rows[0]["style_escape"] != true {
 		t.Fatalf("pick airing lost escape flags: %v", rows[0])
 	}
 	if _, ok := rows[1]["year_escape"]; ok {
@@ -198,7 +198,7 @@ func TestRecordPickDetailAndOmission(t *testing.T) {
 		"candidates":     120,
 		"penalty_detail": map[string]any{"year": 0.6004, "transition": 0.1},
 		"year_escape":    true,
-		"vibe_escape":    true,
+		"style_escape":   true,
 		"penalties":      penalties,
 		"top":            top,
 	})
@@ -225,8 +225,8 @@ func TestRecordPickDetailAndOmission(t *testing.T) {
 	if entry["year_escape"] != true {
 		t.Errorf("year_escape=%v", entry["year_escape"])
 	}
-	if entry["vibe_escape"] != true {
-		t.Errorf("vibe_escape=%v", entry["vibe_escape"])
+	if entry["style_escape"] != true {
+		t.Errorf("style_escape=%v", entry["style_escape"])
 	}
 	if len(entry["penalties"].([]any)) != 12 {
 		t.Errorf("penalties not truncated: %d", len(entry["penalties"].([]any)))

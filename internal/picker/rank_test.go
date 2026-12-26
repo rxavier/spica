@@ -97,7 +97,7 @@ func wiredTestLibrary() *fakeLibrary {
 		byID:      map[string]*model.Track{},
 		tags:      map[string][]float32{},
 		bpm:       map[string]float64{},
-		scale:     testVibeScale(),
+		scale:     testStyleAnchorScale(),
 		durations: map[string]int{},
 		albums:    map[string]string{},
 		scorer:    flatScorer{},
@@ -107,7 +107,7 @@ func wiredTestLibrary() *fakeLibrary {
 			HalfLife: 15, TrackRepeatWindow: 96, TrackHalfLife: 29,
 		},
 	}
-	tagVector := vibeTestTags(0.5, 0.5, 0.5, 0.5)
+	tagVector := styleAnchorTestTags(0.5, 0.5, 0.5, 0.5)
 	var ids []string
 	var vectors []float32
 	addEmbedding := func(id string) {
@@ -144,13 +144,13 @@ func wiredTestLibrary() *fakeLibrary {
 	return lib
 }
 
-func TestPickNextYearAlwaysOnAndVibeToggle(t *testing.T) {
+func TestPickNextYearAlwaysOnAndStyleAnchorToggle(t *testing.T) {
 	lib := wiredTestLibrary()
 	history := []map[string]any{{"id": "h1"}, {"id": "h2"}, {"id": "h3"}}
 	base := &config.Station{ID: "s", Name: "S", PickMode: "topk", PickK: 8, PickTemperature: 0.5}
 
 	off := *base
-	off.PenalizeVibeVal = false
+	off.PreventStyleAnchoringVal = false
 	pick, err := PickNextWithOptions(lib, &off, rand.New(rand.NewSource(1)), history, nil, false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -158,26 +158,26 @@ func TestPickNextYearAlwaysOnAndVibeToggle(t *testing.T) {
 	if pick.PenaltyDetail["year"] <= 0 {
 		t.Fatalf("year penalty must always apply: %v", pick.PenaltyDetail)
 	}
-	if _, ok := pick.PenaltyDetail["vibe"]; ok {
-		t.Fatalf("vibe disabled but penalized: %v", pick.PenaltyDetail)
+	if _, ok := pick.PenaltyDetail["style anchoring"]; ok {
+		t.Fatalf("style anchoring disabled but penalized: %v", pick.PenaltyDetail)
 	}
 	if _, ok := pick.PenaltyDetail["genre"]; ok {
 		t.Fatalf("genre penalty should be gone: %v", pick.PenaltyDetail)
 	}
-	if hasAxis(pick.Penalties, "vibe") || hasAxis(pick.Penalties, "genre") {
+	if hasAxis(pick.Penalties, "style anchoring") || hasAxis(pick.Penalties, "genre") {
 		t.Fatalf("unexpected labels: %v", pick.Penalties)
 	}
 
 	on := *base
-	on.PenalizeVibeVal = true
+	on.PreventStyleAnchoringVal = true
 	pick, err = PickNextWithOptions(lib, &on, rand.New(rand.NewSource(1)), history, nil, false, nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if pick.PenaltyDetail["vibe"] <= 0 {
-		t.Fatalf("vibe penalty missing: %v", pick.PenaltyDetail)
+	if pick.PenaltyDetail["style anchoring"] <= 0 {
+		t.Fatalf("style anchoring penalty missing: %v", pick.PenaltyDetail)
 	}
-	if !hasAxis(pick.Penalties, "vibe") || !hasAxis(pick.Penalties, "year") {
+	if !hasAxis(pick.Penalties, "style anchoring") || !hasAxis(pick.Penalties, "year") {
 		t.Fatalf("labels = %v", pick.Penalties)
 	}
 }
@@ -194,7 +194,7 @@ func TestCombinedGuardrailsPreserveBaseKeep(t *testing.T) {
 	byID := map[string]*model.Track{}
 	tagMap := map[string][]float32{}
 	history := make([]string, 0, 8)
-	sameTag := vibeTestTags(0.5, 0.5, 0.5, 0.5)
+	sameTag := styleAnchorTestTags(0.5, 0.5, 0.5, 0.5)
 	for i := 0; i < 8; i++ {
 		id := "h" + string(rune('A'+i))
 		history = append(history, id)
@@ -204,18 +204,18 @@ func TestCombinedGuardrailsPreserveBaseKeep(t *testing.T) {
 	for _, row := range rows {
 		tagMap[row.ID] = sameTag
 	}
-	scale := testVibeScale()
+	scale := testStyleAnchorScale()
 	yearSnap := ComputeYear(history, byID, YearParams{Movement: 10, Capacity: 0.1, HalfLife: 4, Window: 8})
-	vibeSnap := ComputeVibe(history, tagMap, nil, &scale, VibeParams{Movement: 0.4, Capacity: 0.1, HalfLife: 4, Window: 8})
+	styleAnchorSnap := ComputeStyleAnchor(history, tagMap, nil, &scale, StyleAnchorParams{Movement: 0.4, Capacity: 0.1, HalfLife: 4, Window: 8})
 	flags := make([]bool, len(history))
 	keep := keepAtLeast(rows)
 	filtered, yearFired := ApplyYearEscape(yearSnap, rows, flags, keep)
 	if !yearFired || len(filtered) != 15 {
 		t.Fatalf("year fired=%v rows=%d", yearFired, len(filtered))
 	}
-	final, vibeFired := ApplyVibeEscape(vibeSnap, filtered, flags, keep)
-	if vibeFired {
-		t.Fatal("vibe should not fire when its pool fails the base keep floor")
+	final, styleFired := ApplyStyleAnchorEscape(styleAnchorSnap, filtered, flags, keep)
+	if styleFired {
+		t.Fatal("style anchoring guardrail should not fire when its pool fails the base keep floor")
 	}
 	if len(final) < keep {
 		t.Fatalf("combined guardrails shrank pool below keep %d: %d", keep, len(final))
@@ -226,7 +226,7 @@ func TestPickNextPropagatesLibraryErrors(t *testing.T) {
 	history := []map[string]any{{"id": "h1"}, {"id": "h2"}, {"id": "h3"}}
 	station := &config.Station{
 		ID: "s", Name: "S", PickMode: "topk", PickK: 8, PickTemperature: 0.5,
-		PenalizeVibeVal: true,
+		PreventStyleAnchoringVal: true,
 	}
 	failures := []struct {
 		name string

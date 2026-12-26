@@ -6,7 +6,7 @@ import (
 	"github.com/rxavier/spica/internal/model"
 )
 
-// YearParams tunes the year-fatigue axis.
+// YearParams tunes the year budget.
 type YearParams struct {
 	Movement float64
 	Capacity float64
@@ -22,9 +22,9 @@ func DefaultYearParams(shape Shape) YearParams {
 	}
 	return YearParams{
 		Movement: movement,
-		Capacity: FatigueCapacityDefault,
-		HalfLife: FatigueHalfLifeDefault,
-		Window:   FatigueWindowDefault,
+		Capacity: BudgetCapacityDefault,
+		HalfLife: BudgetHalfLifeDefault,
+		Window:   BudgetWindowDefault,
 	}
 }
 
@@ -45,8 +45,8 @@ func (p YearParams) withDefaults(shape Shape) YearParams {
 	return p
 }
 
-func (p YearParams) fatigueParams() fatigueParams {
-	return fatigueParams{
+func (p YearParams) budgetParams() budgetParams {
+	return budgetParams{
 		Movement: p.Movement,
 		Capacity: p.Capacity,
 		HalfLife: p.HalfLife,
@@ -54,12 +54,12 @@ func (p YearParams) fatigueParams() fatigueParams {
 	}
 }
 
-// YearSnapshot is the ledger-derived year fatigue state for one pick.
+// YearSnapshot is the ledger-derived year budget state for one pick.
 type YearSnapshot struct {
-	core *fatigueCore[int]
+	core *budgetCore[int]
 }
 
-// ComputeYear derives the recent year reference and still-year fatigue budget
+// ComputeYear derives the recent year reference and year budget
 // from the pick ledger.
 func ComputeYear(pickIDs []string, byID map[string]*model.Track, params YearParams) *YearSnapshot {
 	pointOf := func(id string) (int, bool) {
@@ -77,7 +77,7 @@ func ComputeYear(pickIDs []string, byID map[string]*model.Track, params YearPara
 		return math.Abs(float64(a - b)), true
 	}
 	return &YearSnapshot{
-		core: newFatigueCore(params.fatigueParams(), pickIDs, distance, pointOf),
+		core: newBudgetCore(params.budgetParams(), pickIDs, distance, pointOf),
 	}
 }
 
@@ -107,7 +107,7 @@ func (s *YearSnapshot) Penalties(rows []*model.Track) []float64 {
 	if s == nil {
 		return make([]float64, len(rows))
 	}
-	return fatiguePenalties(s.core, rows, func(row *model.Track) (int, bool) {
+	return budgetPenalties(s.core, rows, func(row *model.Track) (int, bool) {
 		if row == nil {
 			return 0, false
 		}
@@ -157,5 +157,5 @@ func ApplyYearEscape(snap *YearSnapshot, rows []*model.Track, flags []bool, keep
 	outside := func(refs []int, movement float64, includeUnknown bool) []*model.Track {
 		return yearOutside(rows, refs, movement, includeUnknown)
 	}
-	return fatigueGuardrail(snap.core, rows, flags, keep, outside)
+	return budgetGuardrail(snap.core, rows, flags, keep, outside)
 }

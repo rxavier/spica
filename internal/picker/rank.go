@@ -170,11 +170,11 @@ func finite(values []float32) bool {
 }
 
 // PickOptions lets the simulator override the pool/draw sampling stages and
-// fatigue parameters while keeping the production candidate, guard and penalty path.
+// budget parameters while keeping the production candidate, guard and penalty path.
 type PickOptions struct {
 	TopCandidates func(scores []float32, station *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int
 	Draw          func(scores []float32, top []int, station *config.Station, rng *rand.Rand) int
-	Vibe          *VibeParams
+	StyleAnchor   *StyleAnchorParams
 	Year          *YearParams
 }
 
@@ -215,8 +215,8 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	}
 	axes := Enabled(station)
 	artistEnabled := hasAxis(axes, "artist")
-	vibeEnabled := station.PenalizeVibeVal
-	needsTags := station.PenalizeTransitionVal() || vibeEnabled
+	styleAnchorEnabled := station.PreventStyleAnchoringVal
+	needsTags := station.PenalizeTransitionVal() || styleAnchorEnabled
 	var tagMap map[string][]float32
 	if needsTags {
 		var err error
@@ -256,24 +256,24 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	yearFlags := pickEscapeFlags(picks, "year_escape")
 	rows, yearFired = ApplyYearEscape(yearSnap, rows, yearFlags, baseKeep)
 
-	vibeFired := false
-	var vibeSnap *VibeSnapshot
-	if vibeEnabled {
-		vibeParams := DefaultVibeParams()
-		if opts != nil && opts.Vibe != nil {
-			vibeParams = opts.Vibe.withDefaults()
+	styleFired := false
+	var styleAnchorSnap *StyleAnchorSnapshot
+	if styleAnchorEnabled {
+		styleAnchorParams := DefaultStyleAnchorParams()
+		if opts != nil && opts.StyleAnchor != nil {
+			styleAnchorParams = opts.StyleAnchor.withDefaults()
 		}
-		vibeSnap = ComputeVibe(pickIDs, tagMap, bpmMap, transitionScale, vibeParams)
-		vibeFlags := pickEscapeFlags(picks, "vibe_escape")
-		rows, vibeFired = ApplyVibeEscape(vibeSnap, rows, vibeFlags, baseKeep)
+		styleAnchorSnap = ComputeStyleAnchor(pickIDs, tagMap, bpmMap, transitionScale, styleAnchorParams)
+		styleFlags := pickEscapeFlags(picks, "style_escape")
+		rows, styleFired = ApplyStyleAnchorEscape(styleAnchorSnap, rows, styleFlags, baseKeep)
 	}
 
 	labels := append([]string(nil), axes...)
 	if station.PenalizeTransitionVal() {
 		labels = append(labels, "transition")
 	}
-	if vibeEnabled {
-		labels = append(labels, "vibe")
+	if styleAnchorEnabled {
+		labels = append(labels, "style anchoring")
 	}
 
 	embeddings, err := lib.Embeddings()
@@ -304,7 +304,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		cov := Round3(coverage)
 		return &Pick{
 			Track: lib.Full(row), Reason: reason, Strategy: strategy,
-			Coverage: &cov, Year: &yr, YearEscape: yearFired, VibeEscape: vibeFired,
+			Coverage: &cov, Year: &yr, YearEscape: yearFired, StyleEscape: styleFired,
 			Candidates: len(rows), Penalties: labels,
 		}
 	}
@@ -378,11 +378,11 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 			scores[i] -= float32(yearCosts[i])
 		}
 	}
-	var vibeCosts []float64
-	if vibeSnap != nil {
-		vibeCosts = vibeSnap.Penalties(analysed)
+	var styleCosts []float64
+	if styleAnchorSnap != nil {
+		styleCosts = styleAnchorSnap.Penalties(analysed)
 		for i := range scores {
-			scores[i] -= float32(vibeCosts[i])
+			scores[i] -= float32(styleCosts[i])
 		}
 	}
 
@@ -449,11 +449,11 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if chainActive {
 		penaltyDetail["fragment chain"] = Round3(chainScores[index])
 	}
-	if vibeSnap != nil {
-		if index < len(vibeCosts) {
-			penaltyDetail["vibe"] = Round3(vibeCosts[index])
+	if styleAnchorSnap != nil {
+		if index < len(styleCosts) {
+			penaltyDetail["style anchoring"] = Round3(styleCosts[index])
 		} else {
-			penaltyDetail["vibe"] = 0
+			penaltyDetail["style anchoring"] = 0
 		}
 	}
 	trackCost := AxisPenalty("track", trackSeen[row.ID], stationShape.TrackRepeatWindow)
@@ -511,7 +511,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		Track: lib.Full(row), Reason: "Ranker", Strategy: station.PickMode,
 		Coverage: &cov, Score: &score, Post: &post, Ceiling: &ceil,
 		Year: &year, ArtistRank: artistRank, PenaltyDetail: penaltyDetail,
-		YearEscape: yearFired, VibeEscape: vibeFired,
+		YearEscape: yearFired, StyleEscape: styleFired,
 		Candidates: len(rows), Penalties: labels, Top: top,
 	}, nil
 }
