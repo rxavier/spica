@@ -1,13 +1,10 @@
 package picker
 
 import (
-	"sync"
-
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
-	"github.com/rxavier/spica/internal/stats"
 )
 
 const ReadPicks = 80
@@ -60,13 +57,13 @@ func (g Guards) Allows(row *model.Track) bool {
 
 // GuardSources supplies the index lookups guards need.
 type GuardSources interface {
-	ArtistsByIDs(ids []string) map[string]string
-	AlbumOf(trackID string) string
+	ArtistsByIDs(ids []string) (map[string]string, error)
+	AlbumOf(trackID string) (string, error)
 	ShapeOf(station *config.Station) Shape
 }
 
 // GuardsFor builds the exclusion set from an already-read Recent.
-func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) Guards {
+func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
 	shape := src.ShapeOf(station)
 	tp, ap := shape.TrackWindow, shape.ArtistWindow
 	if trackPicks != nil {
@@ -138,7 +135,11 @@ func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPick
 	}
 	nameByID := map[string]string{}
 	if len(known) > 0 {
-		nameByID = src.ArtistsByIDs(known)
+		var err error
+		nameByID, err = src.ArtistsByIDs(known)
+		if err != nil {
+			return Guards{}, err
+		}
 	}
 	blockedArtists := map[string]bool{}
 	for _, name := range nameByID {
@@ -158,138 +159,33 @@ func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPick
 	if albums {
 		if current != nil {
 			if id := entryID(current); id != "" {
-				if album := src.AlbumOf(id); album != "" {
+				album, err := src.AlbumOf(id)
+				if err != nil {
+					return Guards{}, err
+				}
+				if album != "" {
 					blockedAlbums[album] = true
 				}
 			}
 		}
 		if len(queued) > 0 {
-			if album := src.AlbumOf(queued[0]); album != "" {
+			album, err := src.AlbumOf(queued[0])
+			if err != nil {
+				return Guards{}, err
+			}
+			if album != "" {
 				blockedAlbums[album] = true
 			}
 		}
 	}
-	return Guards{IDs: blockedIDs, Artists: blockedArtists, Albums: blockedAlbums}
+	return Guards{IDs: blockedIDs, Artists: blockedArtists, Albums: blockedAlbums}, nil
 }
 
 func entryID(e map[string]any) string {
 	return jsonval.MapString(e, "id")
 }
 
-// --- year escape ---
-
-type escapeState struct {
-	Pick       int
-	LastEscape int
-	Center     *float64
-	Until      int
-	Fired      bool
-}
-
-var (
-	escapeMu     sync.Mutex
-	escapeStates = map[string]*escapeState{}
-)
-
-const (
-	EscapeWindow        = 6
-	EscapeMinKnown      = 4
-	EscapeHold          = 2
-	EscapeMinCandidates = 40
-)
-
-func ResetYearEscape(stationID string) {
-	escapeMu.Lock()
-	defer escapeMu.Unlock()
-	if stationID == "" {
-		escapeStates = map[string]*escapeState{}
-	} else {
-		delete(escapeStates, stationID)
-	}
-}
-
-func escapeFor(stationID string) *escapeState {
-	st := escapeStates[stationID]
-	if st == nil {
-		st = &escapeState{LastEscape: -1000000000, Until: -1}
-		escapeStates[stationID] = st
-	}
-	return st
-}
-
-func YearEscapeFired(stationID string) bool {
-	escapeMu.Lock()
-	defer escapeMu.Unlock()
-	st := escapeStates[stationID]
-	return st != nil && st.Fired
-}
-
-func AllowedSpan(n int, shape Shape) (int, bool) {
-	switch n {
-	case 3:
-		return 0, true
-	case 4:
-		return shape.EscapeShort, true
-	case 6:
-		return shape.EscapeLong, true
-	}
-	return 0, false
-}
-
-// RecentPickYears returns effective years of the newest window picks, 0 when unknown.
-func RecentPickYears(picks []map[string]any, lookup func([]string) map[string]*model.Track, window int) []int {
-	if window <= 0 {
-		window = EscapeWindow
-	}
-	if len(picks) > window {
-		picks = picks[len(picks)-window:]
-	}
-	ids := make([]string, 0, len(picks))
-	for _, e := range picks {
-		ids = append(ids, entryID(e))
-	}
-	filtered := make([]string, 0, len(ids))
-	for _, id := range ids {
-		if id != "" {
-			filtered = append(filtered, id)
-		}
-	}
-	if len(filtered) == 0 {
-		return nil
-	}
-	byID := lookup(filtered)
-	out := make([]int, 0, len(filtered))
-	for _, id := range filtered {
-		row := byID[id]
-		if row == nil {
-			out = append(out, 0)
-			continue
-		}
-		out = append(out, EffectiveYear(row))
-	}
-	return out
-}
-
-func outside(rows []*model.Track, center float64, radius int, includeUnknown bool) []*model.Track {
-	out := make([]*model.Track, 0, len(rows))
-	for _, row := range rows {
-		year := EffectiveYear(row)
-		if year <= 0 {
-			if includeUnknown {
-				out = append(out, row)
-			}
-		} else {
-			diff := float64(year) - center
-			if diff < 0 {
-				diff = -diff
-			}
-			if diff > float64(radius) {
-				out = append(out, row)
-			}
-		}
-	}
-	return out
-}
+const EscapeMinCandidates = 40
 
 func keepAtLeast(rows []*model.Track) int {
 	n := len(rows) / 3
@@ -300,108 +196,4 @@ func keepAtLeast(rows []*model.Track) int {
 		n = 1
 	}
 	return n
-}
-
-// ApplyYearEscape filters rows to leave the current era when the trigger fires.
-func ApplyYearEscape(station *config.Station, shape Shape, rows []*model.Track, recent Recent,
-	lookup func([]string) map[string]*model.Track, enabled bool) []*model.Track {
-	if !enabled || len(rows) == 0 {
-		return rows
-	}
-	escapeMu.Lock()
-	defer escapeMu.Unlock()
-	st := escapeFor(station.ID)
-	now := st.Pick
-	st.Pick++
-	keep := keepAtLeast(rows)
-	st.Fired = false
-	radiiSet := map[int]bool{}
-	for _, r := range []int{shape.EscapeRadius, 8, 6, 4, 2} {
-		if r <= shape.EscapeRadius {
-			radiiSet[r] = true
-		}
-	}
-	radii := make([]int, 0, len(radiiSet))
-	for r := range radiiSet {
-		radii = append(radii, r)
-	}
-	for i := 1; i < len(radii); i++ {
-		for j := i; j > 0 && radii[j] > radii[j-1]; j-- {
-			radii[j], radii[j-1] = radii[j-1], radii[j]
-		}
-	}
-	if now < st.Until && st.Center != nil {
-		for _, radius := range radii {
-			out := outside(rows, *st.Center, radius, false)
-			if len(out) >= keep {
-				return out
-			}
-		}
-		out := outside(rows, *st.Center, 2, true)
-		if len(out) >= keep {
-			return out
-		}
-		return rows
-	}
-	if now-st.LastEscape < shape.EscapeCooldown {
-		return rows
-	}
-	years := RecentPickYears(recent.Picks(), lookup, EscapeWindow)
-	var center *float64
-	for _, n := range []int{3, 4, 6} {
-		span, ok := AllowedSpan(n, shape)
-		if !ok || len(years) < n {
-			continue
-		}
-		suffix := years[len(years)-n:]
-		known := make([]int, 0, len(suffix))
-		for _, y := range suffix {
-			if y > 0 {
-				known = append(known, y)
-			}
-		}
-		minKnown := n
-		if EscapeMinKnown < minKnown {
-			minKnown = EscapeMinKnown
-		}
-		if len(known) < minKnown {
-			continue
-		}
-		minY, maxY := known[0], known[0]
-		for _, y := range known[1:] {
-			if y < minY {
-				minY = y
-			}
-			if y > maxY {
-				maxY = y
-			}
-		}
-		if maxY-minY <= span {
-			c := stats.MedianInt(known)
-			center = &c
-			break
-		}
-	}
-	if center == nil {
-		return rows
-	}
-	for _, radius := range radii {
-		out := outside(rows, *center, radius, false)
-		if len(out) >= keep {
-			st.LastEscape = now
-			st.Center = center
-			st.Until = now + EscapeHold
-			st.Fired = true
-			return out
-		}
-	}
-	out := outside(rows, *center, 2, true)
-	if len(out) >= keep {
-		st.LastEscape = now
-		st.Center = center
-		st.Until = now + EscapeHold
-		st.Fired = true
-		return out
-	}
-	return rows
 }

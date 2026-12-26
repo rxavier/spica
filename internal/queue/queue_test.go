@@ -43,6 +43,31 @@ func readJSONLines(t *testing.T, path string) []map[string]any {
 	return out
 }
 
+func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
+	st := setupStation(t)
+	if err := RecordPick(st, "t1", "Title", "Artist", "Ranker", "", map[string]any{
+		"year_escape": true, "vibe_escape": true,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t1", "Title", "Artist", "dj", "Ranker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t2", "Other", "Artist", "fallback_rotation", ""); err != nil {
+		t.Fatal(err)
+	}
+	rows := readJSONLines(t, st.HistoryFile())
+	if len(rows) != 2 {
+		t.Fatalf("rows=%v", rows)
+	}
+	if rows[0]["year_escape"] != true || rows[0]["vibe_escape"] != true {
+		t.Fatalf("pick airing lost escape flags: %v", rows[0])
+	}
+	if _, ok := rows[1]["year_escape"]; ok {
+		t.Fatalf("rotation airing inherited escape flags: %v", rows[1])
+	}
+}
+
 func TestPushFirstWriterWinsAndLabelExistsFirst(t *testing.T) {
 	st := setupStation(t)
 	uri := "http://navidrome/rest/stream?id=abc123"
@@ -173,6 +198,7 @@ func TestRecordPickDetailAndOmission(t *testing.T) {
 		"candidates":     120,
 		"penalty_detail": map[string]any{"year": 0.6004, "transition": 0.1},
 		"year_escape":    true,
+		"vibe_escape":    true,
 		"penalties":      penalties,
 		"top":            top,
 	})
@@ -198,6 +224,9 @@ func TestRecordPickDetailAndOmission(t *testing.T) {
 	}
 	if entry["year_escape"] != true {
 		t.Errorf("year_escape=%v", entry["year_escape"])
+	}
+	if entry["vibe_escape"] != true {
+		t.Errorf("vibe_escape=%v", entry["vibe_escape"])
 	}
 	if len(entry["penalties"].([]any)) != 12 {
 		t.Errorf("penalties not truncated: %d", len(entry["penalties"].([]any)))

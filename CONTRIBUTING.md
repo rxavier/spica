@@ -29,9 +29,9 @@ Fix the ledger's clock across an off-air gap
 Add artist shortlists to stations
 ```
 
-The body says *why*, and quotes numbers when there are numbers to quote ("prog 2,210,
-prog + guest 2,248"). Documentation is part of the change: if behaviour moves, the
-README moves in the same PR.
+The body says *why*, and quotes numbers when there are numbers to quote ("12 failures
+down to 2"). Documentation is part of the change: if behaviour moves, the README moves
+in the same PR.
 
 ## Tests
 
@@ -85,8 +85,7 @@ SPICA_CONFIG=./config SPICA_STATE=./state \
 `./spica bootstrap` writes the three config files a fresh install needs if they are
 missing, and `./spica-worker` runs background jobs. The CLI also exposes `spica models
 status|sync|rollback`, `spica liqgen`, `spica audit` and `spica simulate`; the worker
-binary exposes `reflatten` and `compare-extractor`. Package responsibilities mirror the
-plan in [`docs/go-port-plan.md`](docs/go-port-plan.md): `cmd/spica` is MIT and must not
+binary exposes `reflatten` and `compare-extractor`. `cmd/spica` is MIT and must not
 import `internal/analyzer`; `cmd/spica-worker` carries the AGPL analyzer path. The containers are described in
 `deploy/README.md`; the full picture of how a pick happens is in `README.md`.
 

@@ -129,12 +129,6 @@ docker build --target worker -t ghcr.io/rxavier/spica:dev-worker .
 Then set `SPICA_TAG=dev` so compose picks `dev` for the picker/init and `dev-worker`
 for the worker.
 
-**Upgrading from 0.19 or earlier:** `stations.json` written by an older `init` has no
-`penalize_year` or `penalize_artist` keys, so those stations gain both penalties on the
-first 0.20 start. `pick_k` and `pick_temperature` keep their old values because older
-bootstrap wrote them. Add `"penalize_year": false` and/or `"penalize_artist": false` to a
-station before upgrading if you want to keep either off.
-
 **Upgrading an existing install to the radio-metadata release:** the new UTF-8 and CORS
 blocks are written only by a fresh `init`. An existing `config/icecast.xml` keeps
 Icecast's Latin-1 default, so non-Latin-1 track titles still reach players as `*` and
@@ -314,8 +308,8 @@ process.
 
 Genres live in `track_genres` (canonical, with source) and `track_raw_genres` (as the
 library spells it). The console merges and renames labels and keeps canonical alias
-rules; station genre selection and the genre repeat penalty both follow those canonical
-rollups, and the station dropdown groups raw labels under the mapped genre. A removed
+rules; station genre selection follows those canonical rollups, and the station
+dropdown groups raw labels under the mapped genre. A removed
 label is a veto a rebuild will not put back. Genres are the station rule; file tags,
 MusicBrainz artist genres and release-group genres fill the gaps, then the artist's own
 labels are copied onto the last untagged tracks. File-tag inheritance runs at rebuild

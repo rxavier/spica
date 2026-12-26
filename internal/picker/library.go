@@ -344,11 +344,13 @@ func (l *Library) withFeatureStore(fn func(*sql.DB) error) error {
 			_ = l.featureConn.Close()
 			l.featureConn = nil
 		}
-		l.featureAt = time.Now()
 		opened, err := features.Connect("", false, true)
-		if err == nil {
-			l.featureConn = opened
+		if err != nil {
+			l.featureMu.Unlock()
+			return err
 		}
+		l.featureConn = opened
+		l.featureAt = time.Now()
 	}
 	conn = l.featureConn
 	l.featureMu.Unlock()
@@ -360,13 +362,16 @@ func (l *Library) withFeatureStore(fn func(*sql.DB) error) error {
 	return fn(conn)
 }
 
-func (l *Library) modelID() string {
+func (l *Library) modelID() (string, error) {
 	if !config.Analysis || RankerModelID == nil {
-		return ""
+		return "", nil
 	}
 	id, err := RankerModelID(config.RankerDir)
 	if err != nil {
-		return ""
+		return "", err
+	}
+	if id == "" {
+		return "", nil
 	}
 	l.mu.Lock()
 	if id != l.rankModel {
@@ -375,95 +380,120 @@ func (l *Library) modelID() string {
 		l.rankModel = id
 	}
 	l.mu.Unlock()
-	return id
+	return id, nil
 }
 
-func (l *Library) Ranker() Scorer {
-	if !config.Analysis || l.modelID() == "" || LoadRanker == nil {
-		return nil
+func (l *Library) Ranker() (Scorer, error) {
+	if !config.Analysis || LoadRanker == nil {
+		return nil, nil
+	}
+	model, err := l.modelID()
+	if err != nil {
+		return nil, err
+	}
+	if model == "" {
+		return nil, nil
 	}
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.ranker == nil {
 		ranker, err := LoadRanker(config.RankerDir)
 		if err != nil {
-			return nil
+			return nil, err
 		}
 		l.ranker = ranker
 	}
-	return l.ranker
+	return l.ranker, nil
 }
 
-func (l *Library) Embeddings() *EmbeddingsView {
-	model := l.modelID()
+func (l *Library) Embeddings() (*EmbeddingsView, error) {
+	model, err := l.modelID()
+	if err != nil {
+		return nil, err
+	}
 	if model == "" {
-		return nil
+		return nil, nil
 	}
 	l.mu.Lock()
 	if l.embeddings != nil && time.Since(l.embAt) <= time.Minute {
 		v := l.embeddings
 		l.mu.Unlock()
-		return v
+		return v, nil
 	}
 	l.mu.Unlock()
 	var emb *features.Embeddings
-	err := l.withFeatureStore(func(conn *sql.DB) error {
+	err = l.withFeatureStore(func(conn *sql.DB) error {
 		var qerr error
 		emb, qerr = features.EmbeddingsFor(conn, model)
 		return qerr
 	})
-	if err != nil || emb == nil {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if emb == nil {
+		return nil, nil
 	}
 	view := &EmbeddingsView{IDs: emb.IDs, Rows: emb.Rows, Vectors: emb.Vectors, Width: emb.Width}
 	l.mu.Lock()
 	l.embeddings = view
 	l.embAt = time.Now()
 	l.mu.Unlock()
-	return view
+	return view, nil
 }
 
 // Tags returns the installed tagger's tag vectors indexed by track id. The
 // returned map comes from the shared feature-store cache and must be read-only.
-func (l *Library) Tags() map[string][]float32 {
+func (l *Library) Tags() (map[string][]float32, error) {
 	if !config.Analysis || TaggerModelID == nil {
-		return map[string][]float32{}
+		return map[string][]float32{}, nil
 	}
 	id, err := TaggerModelID(config.TaggerDir)
-	if err != nil || id == "" {
-		return map[string][]float32{}
+	if err != nil {
+		return nil, err
 	}
-	tags := features.CurrentTags(id)
+	if id == "" {
+		return map[string][]float32{}, nil
+	}
+	tags, err := features.CurrentTagsE(id)
+	if err != nil {
+		return nil, err
+	}
 	if tags == nil {
-		return map[string][]float32{}
+		return map[string][]float32{}, nil
 	}
-	return tags
+	return tags, nil
 }
 
-func (l *Library) BPM() map[string]float64 {
+func (l *Library) BPM() (map[string]float64, error) {
 	l.mu.Lock()
 	if l.bpmCache != nil && time.Since(l.bpmAt) <= time.Minute {
 		v := l.bpmCache
 		l.mu.Unlock()
-		return v
+		return v, nil
 	}
 	l.mu.Unlock()
 	out := map[string]float64{}
-	_ = l.withFeatureStore(func(conn *sql.DB) error {
+	err := l.withFeatureStore(func(conn *sql.DB) error {
 		vals, err := features.ScalarByTrack(conn, "ll_rhythm_bpm")
-		if err == nil && vals != nil {
+		if err != nil {
+			return err
+		}
+		if vals != nil {
 			out = vals
 		}
 		return nil
 	})
+	if err != nil {
+		return nil, err
+	}
 	l.mu.Lock()
 	l.bpmCache = out
 	l.bpmAt = time.Now()
 	l.mu.Unlock()
-	return out
+	return out, nil
 }
 
-func (l *Library) TransitionScale(station *config.Station) TransitionScale {
+func (l *Library) TransitionScale(station *config.Station) (TransitionScale, error) {
 	stamp := l.indexStamp()
 	rev := "nil"
 	if station != nil {
@@ -474,39 +504,47 @@ func (l *Library) TransitionScale(station *config.Station) TransitionScale {
 	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.transCache[key]; ok && time.Since(l.transAt[key]) < transitionCacheTTL {
 		l.mu.Unlock()
-		return v
+		return v, nil
 	}
 	l.mu.Unlock()
 	rows := l.stationRowsCached(station, stamp, rev, key)
 	if len(rows) == 0 {
 		rows, _ = l.PlayableTracks()
 	}
-	v := TransitionScaleOf(rows, l.Tags(), l.BPM())
+	tagMap, err := l.Tags()
+	if err != nil {
+		return TransitionScale{}, err
+	}
+	bpmMap, err := l.BPM()
+	if err != nil {
+		return TransitionScale{}, err
+	}
+	v := TransitionScaleOf(rows, tagMap, bpmMap)
 	l.mu.Lock()
 	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.transCache[key] = v
 		l.transAt[key] = time.Now()
 	}
 	l.mu.Unlock()
-	return v
+	return v, nil
 }
 
-func (l *Library) TracksByIDs(ids []string) map[string]*model.Track {
+func (l *Library) TracksByIDs(ids []string) (map[string]*model.Track, error) {
 	rows, err := store.TracksByIDs(l.Conn, ids)
 	if err != nil {
-		return map[string]*model.Track{}
+		return nil, err
 	}
 	out := make(map[string]*model.Track, len(rows))
 	for i := range rows {
 		out[rows[i].ID] = &rows[i]
 	}
-	return out
+	return out, nil
 }
 
-func (l *Library) ArtistsByIDs(ids []string) map[string]string {
+func (l *Library) ArtistsByIDs(ids []string) (map[string]string, error) {
 	rows, err := store.TracksByIDs(l.Conn, ids)
 	if err != nil {
-		return map[string]string{}
+		return nil, err
 	}
 	out := make(map[string]string, len(rows))
 	for _, row := range rows {
@@ -516,23 +554,26 @@ func (l *Library) ArtistsByIDs(ids []string) map[string]string {
 		}
 		out[row.ID] = name
 	}
-	return out
+	return out, nil
 }
 
-func (l *Library) AlbumOf(trackID string) string {
+func (l *Library) AlbumOf(trackID string) (string, error) {
 	row, err := store.TrackByID(l.Conn, trackID)
-	if err != nil || row == nil {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return row.AlbumID
+	if row == nil {
+		return "", nil
+	}
+	return row.AlbumID, nil
 }
 
-func (l *Library) DurationOf(trackID string) int {
+func (l *Library) DurationOf(trackID string) (int, error) {
 	d, err := store.TrackDurationByID(l.Conn, trackID)
 	if err != nil {
-		return 0
+		return 0, err
 	}
-	return d
+	return d, nil
 }
 
 func (l *Library) measurement(trackID string) *gain.Measurement {

@@ -51,8 +51,7 @@ Applied to tracks that passed raw membership (and not to track overrides):
   valence, energy, danceability, instrumentalness, acousticness and loudness.
 
 Unknown values pass every post-hoc filter: a track with no year, duration,
-popularity profile or not-yet-analysed tag is left alone. The legacy
-`exclude_instrumental` key loads as an instrumentalness max-0.8 range.
+popularity profile or not-yet-analysed tag is left alone.
 
 ### Settings
 
@@ -62,7 +61,8 @@ popularity profile or not-yet-analysed tag is left alone. The legacy
 | `pick_k` | `16` | size of the `topk` sample, clamped to 1–500 |
 | `pick_temperature` | `0.5` | softmax temperature of the `topk` draw, clamped to 0.05–5 |
 | `always_pick` | `true` | keep programming even when nobody is listening |
-| `penalize_genre` / `penalize_year` / `penalize_artist` | off / on / on | soft recency-weighted repeat penalties |
+| `penalize_artist` | `true` | soft recency-weighted artist repeat penalty |
+| `penalize_vibe` | `true` | ledger-derived vibe-fatigue leaky budget with a guardrail escape at zero |
 | `penalize_transition` | `false` | soft penalty on abrupt tag and BPM jumps from the track on air |
 | `cue_preset` | `standard` | transition cue policy: `off`, `gentle`, `standard` or `aggressive` |
 | `cue_max_intro_trim` / `cue_max_outro_trim` | no cap | optional seconds cap on intro/outro trimming |
@@ -136,18 +136,14 @@ not fixed constants:
 - `half_life = max(4, round(repeat_window / 3.3))`
 - `track_repeat_window = 2 * track_window`
 - `track_half_life = max(4, round(track_repeat_window / 3.3))`
-- `escape_short = clamp(round(span / 30), 1, 2)` (2 when span is 0)
-- `escape_long = clamp(round(span / 10), 3, 6)` (6 when span is 0)
-- `escape_radius = clamp(round(span / 6), 2, 10)` (10 when span is 0)
-- `escape_cooldown = clamp(round(artist_window / 2), 4, 12)`
 
 `round` is round-half-to-even. The artist key is
 `name_key(album_artist or artist)`: NFKD, combining marks stripped, curly quotes
 and typographic dashes normalised, case-folded, whitespace collapsed. The year
 key is `mbz_year` when non-zero, otherwise the album `year`; `0` means unknown.
 These windows are derived, not station settings: the station's eligible pool is the
-input, so a large station gets a longer track and artist window and a narrow year range
-gets a narrower escape.
+input, so a large station gets a longer track and artist window. The year fatigue
+movement threshold is `clamp(round(span / 6), 2, 10)` (10 when span is 0).
 
 ## Live guards (hard exclusions)
 
@@ -182,31 +178,27 @@ If the full guard set leaves no candidates, the picker relaxes in this order:
 The current track and all queued tracks remain blocked at every rung. If even the
 last rung leaves nothing, the surviving set falls back to the station rows.
 
-## Year escape
+## Year fatigue (always on)
 
-A process-local, per-station hard guard that prevents the ranker's year input
-from trapping a station inside one era. It runs on live picks by default; the
-simulator turns it on only with `--year-escape`.
+The year budget replaces the old year-bucket repeat penalty and year escape with
+one ledger-derived leaky budget, sharing the vibe-fatigue shape:
 
-It examines the newest 6 **pick** years (effective year; unknown = 0) and picks
-the first matching suffix:
+- Recent pick years (effective year; unknown years are incomparable) are compared
+  to the preceding `window = 8` picks by recency-weighted kernel proximity:
+  `kernel(d) = max(0, 1 - d / movement)` where `d` is the year distance and
+  `movement = clamp(round(span / 6), 2, 10)` (10 when span is 0). Each pick spends
+  its weighted proximity to the prior years, decayed with `half_life = 8` picks.
+- Capacity is `6.0` still-picks; pressure is `fatigue / capacity` clamped to
+  `[0, 1]`. A candidate's soft year penalty is
+  `min(8, 8 * pressure * proximity)` and is added to the other soft penalties.
+- At `pressure = 1` the guardrail filters candidates to years at least `movement`
+  away from every reference year, relaxing through 0.75/0.5/0.25 of that threshold
+  and then admitting unknown years, always preserving the usual minimum pool. A
+  fired escape is recorded on the pick as `year_escape`; the 4-pick hold reference
+  is reconstructed from those ledger flags, so restarting does not lose it.
 
-- `n = 3`: all 3 known and span `<= 0` (same year)
-- `n = 4`: at least 4 known and span `<= shape.escape_short`
-- `n = 6`: at least 4 known and span `<= shape.escape_long`
-
-When a suffix triggers, the centre is the median of its known years. The allowed
-outsider set is rows whose |year - centre| is strictly greater than a radius.
-Radii tried from largest to smallest are `escape_radius`, capped/deduplicated
-against `8, 6, 4, 2` (only values `<= escape_radius`). The escape keeps at least
-`max(1, min(40, len(rows) // 3))` candidates: the first radius that leaves enough
-is used. Unknown years are not outsiders while a known-year outsider fits; if no
-radius clears the minimum, a last-resort pass at radius 2 admits unknown years. If
-that still leaves fewer than the minimum, the normal rows are kept.
-
-A fired escape holds the same centre for the next 2 picks (`until = pick + 2`),
-then starts a cooldown of `escape_cooldown` picks before another escape can fire
-(`last_escape` is set when it fires). State resets on process restart.
+Fatigue, pressure, reference years and hold state are all recomputed from the
+ledger every pick; there is no process-local penalty state.
 
 ## Ranker scoring
 
@@ -227,13 +219,14 @@ a context of up to 4 embeddings (`pickNext` constant `CONTEXT = 4`):
 
 ## Soft penalties
 
-`pick_temperature` samples lower-ranked tracks from the same neighbourhood, while a
-repeat penalty nudges the score away from whatever has been over-represented recently.
-Soft penalties are subtracted from the raw logits (`scores[i] = raw[i] -
-penalty[i]`) before top-k/argmax selection. They never remove candidates; they
-only change their relative rank. All are capped at **8.0 logits**.
+`pick_temperature` samples lower-ranked tracks from the same neighbourhood, while
+soft penalties nudge the score away from what has been over-represented recently or
+from a tired era/vibe. Soft penalties are subtracted from the raw logits
+(`scores[i] = raw[i] - penalty[i]`) before top-k/argmax selection. They never remove
+candidates; only the budget guardrails at exhaustion filter candidates. All soft
+penalties are capped at **8.0 logits**.
 
-### Recency-weighted repeat counts
+### Recency-weighted artist repeat penalty
 
 For a window of the newest picks (oldest first), picks are given weights:
 
@@ -248,28 +241,11 @@ keeps the same total weight while recent airings dominate. A missing track row
 still occupies a slot in the normalisation but contributes no key. Only pick
 entries (`dj`/empty source) are counted.
 
-### Repeat penalties: genre, year, artist
-
-Three independent station toggles (`penalize_genre` default off,
-`penalize_year` default on for new stations, `penalize_artist` default on):
-
-- Window: last `repeat_window` picks, using `half_life`.
-- Genre key: the track's primary genre (`tracks.genre`) folded through the canonical
-  genre rollup (operator aliases then builtin spellings), so merged/aliased labels
-  share one repeat count.
-- Year key: equal-population bucket of the station's effective years (up to 10
-  buckets over the station's sorted known years; edges are the years at
-  round(i*N/10)-1, deduplicated). Unknown years get no bucket and no penalty.
-- Artist key: `name_key(album_artist or artist)`.
-- Ramp:
-  - genre and year: `8 / repeat_window` per weighted count
-  - artist: `8 / 8 = 1` per weighted count (fixed, independent of window)
-- Penalty for each enabled axis on a candidate:
-  `min(8.0, ramp * weighted_count(key))`.
-- The axes add together on one candidate.
-
-The artist ramp stays linear because the hard artist guard already spaces
-airings; the first repeat still costs `1.0`.
+`penalize_artist` (default on) uses the last `repeat_window` picks with
+`half_life`. The artist key is `name_key(album_artist or artist)`; the ramp is
+`8 / 8 = 1` per weighted count (fixed, independent of window), and the candidate
+penalty is `min(8.0, ramp * weighted_count(artist))`. The ramp stays linear because
+the hard artist guard already spaces airings; the first repeat still costs `1.0`.
 
 ### Track repeat penalty (always on)
 
@@ -303,6 +279,40 @@ BPM:
 - Missing tags or BPM drop only that axis for that candidate. If neither the
   last track nor the candidate has usable values, the penalty is 0.
 - Final penalty: `min(8.0, 8.0 * cost)`.
+
+### Vibe fatigue (`penalize_vibe`, default on)
+
+The opposite side of the transition penalty: transition discourages individual
+jarring jumps, while vibe fatigue discourages staying near the same sound. It uses
+the same tag/BPM axes and station `TransitionScale` as the transition penalty, so
+the two leave a free "flow band":
+
+- Movement between two tracks is the weighted average of axis deltas divided by
+  their scales (BPM folds to the nearest octave), comparing only axes both tracks
+  have; if less than 25% of the axis weight is shared the pair is incomparable.
+- Recent pick IDs (ledger) are compared to the preceding `window = 8` picks by
+  recency-weighted kernel proximity: `kernel(d) = max(0, 1 - d / movement)` with
+  `movement = 0.8`. Each pick spends its weighted proximity to the prior picks;
+  the spend decays with `half_life = 8` picks into a fatigue sum that is
+  recomputed from the ledger every pick.
+- Budget capacity is `6.0` still-picks; pressure is `fatigue / capacity`, clamped
+  to `[0, 1]`. Soft candidate penalty is `min(8, 8 * pressure * proximity)`,
+  added to the other soft penalties. It is reported as `vibe` in
+  `penalty_detail` and listed in `penalties`.
+- At `pressure = 1` the guardrail filters candidates to those at least
+  `movement` away from every reference pick (relaxing through 0.75/0.5/0.25 of
+  that threshold, then admitting tracks without comparable tags, always keeping
+  the usual minimum candidate pool). The guardrail is recorded as `vibe_escape`
+  on the pick; the old reference is held for 4 picks by reconstructing it from
+  those ledger flags, so the hold and budget both survive restarts. The guardrail
+  is a fallback; the intended behaviour is that the soft pressure moves the
+  station before the budget reaches zero.
+
+The simulator exposes vibe with `--penalize-vibe` and tuning overrides
+`--vibe-budget`, `--vibe-movement`, `--vibe-half-life`, `--vibe-window`,
+`--year-budget`, `--year-movement`, `--year-half-life` and `--year-window`
+(year fatigue is always on). Reports include consecutive/head/mid/tail tag and
+year movement, penalized pick counts, mean/max penalties, and guardrail fire counts.
 
 ### Fragment chain penalty (soft, always on for live picks)
 
@@ -354,9 +364,10 @@ The picked track records:
 - `score`/`post`: post-penalty score used for selection
 - `ceiling`: highest raw logit before penalties across analysed candidates
 - `penalty_detail`: each active axis's cost on the chosen track (rounded to 3
-  decimals), including `track`, `genre`, `year`, `artist`, `transition` and
+  decimals), including `track`, `year`, `artist`, `vibe`, `transition` and
   `fragment chain` when active
-- `year_escape`: whether the year escape fired on this pick
+- `year_escape` / `vibe_escape`: whether that axis's budget guardrail fired on
+  this pick
 - `candidates`: count of surviving rows after rules/guards/filters/escape
 - `coverage`: share of those rows that have embeddings
 - `artist_rank`: the chosen track's 1-based ordinal among its own artist's
@@ -367,7 +378,8 @@ The picked track records:
 `spica audit` re-ranks recorded top lists under penalty variants, and
 `spica simulate` replays the whole path with an in-memory history for `--steps`
 picks (including `--mode argmax`, `--k`, `--temperature`, penalty toggles,
-`--year-escape`, `--no-chain`, and the simulation-only `--min-p` sampler).
+`--penalize-vibe` and the fatigue tuning flags, `--no-chain`, and the
+simulation-only `--min-p` sampler).
 
 Before trusting a station, simulate it against the analysed store:
 
@@ -376,13 +388,12 @@ spica simulate --station example --steps 200
 spica simulate --station example --steps 200 --mode argmax
 spica simulate --station example --steps 200 --k 8 --temperature 0.5
 spica simulate --station example --steps 200 --penalize-artist
-spica simulate --station example --steps 200 --penalize-genre --penalize-year
-spica simulate --station example --steps 200 --year-escape
+spica simulate --station example --steps 200 --vibe-budget 8 --year-budget 8
 ```
 
 The simulation replays the exact pick path with a history it appends to, and reports
-artist and track gaps, label entropy against the station's own, and the embedding
-cosine to the first pick over time. The hard year-escape guard runs on live picks;
-`--year-escape` turns it on for the simulator too. It is the test for "does the station
-circle back to the same sound?" — the artist guard prevents the same artist, not the
-same style.
+artist and track gaps, label entropy against the station's own, tag/year movement,
+guardrail fires, and the embedding cosine to the first pick over time. It is the
+test for "does the station circle back to the same sound?" — the artist guard
+prevents the same artist, not the same style, so year and vibe fatigue supply the
+ledger-derived movement pressure.

@@ -145,7 +145,7 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-	p, err := picker.PickNext(lib, st, rng, nil, nil, nil, true, nil)
+	p, err := picker.PickNext(lib, st, rng, nil, nil, true, nil)
 	if err != nil {
 		apiServerError(w, r, "could not pick a track", err)
 		return

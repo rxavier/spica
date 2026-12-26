@@ -16,7 +16,7 @@ host and state. This file records the methodology and the measured results.
   context (3 x 256) and 100 / 8192 candidate embeddings. Published checkpoints:
   ranker `b31e0048`, tagger `df324b5f`.
 
-## Results (AMD Ryzen 5 PRO 2400G, Linux amd64, Go 1.27 / Python 3.14)
+## Results (Linux amd64, Go 1.27 / Python 3.14)
 
 | workload | Python 0.27.1 | Go port | gate |
 |---|---|---|---|

@@ -20,10 +20,6 @@ type Shape struct {
 	HalfLife          int `json:"half_life"`
 	TrackRepeatWindow int `json:"track_repeat_window"`
 	TrackHalfLife     int `json:"track_half_life"`
-	EscapeShort       int `json:"escape_short"`
-	EscapeLong        int `json:"escape_long"`
-	EscapeRadius      int `json:"escape_radius"`
-	EscapeCooldown    int `json:"escape_cooldown"`
 }
 
 func clamp(v, low, high int) int {
@@ -72,13 +68,6 @@ func ShapeOf(rows []*model.Track) Shape {
 	halfLife := max(4, pyRound(float64(repeatWindow)/3.3))
 	trackRepeatWindow := 2 * trackWindow
 	trackHalfLife := max(4, pyRound(float64(trackRepeatWindow)/3.3))
-	escapeShort, escapeLong, escapeRadius := 2, 6, 10
-	if span > 0 {
-		escapeShort = clamp(pyRound(float64(span)/30.0), 1, 2)
-		escapeLong = clamp(pyRound(float64(span)/10.0), 3, 6)
-		escapeRadius = clamp(pyRound(float64(span)/6.0), 2, 10)
-	}
-	escapeCooldown := clamp(pyRound(float64(artistWindow)/2.0), 4, 12)
 	return Shape{
 		Tracks:            tracks,
 		Artists:           artists,
@@ -91,9 +80,5 @@ func ShapeOf(rows []*model.Track) Shape {
 		HalfLife:          halfLife,
 		TrackRepeatWindow: trackRepeatWindow,
 		TrackHalfLife:     trackHalfLife,
-		EscapeShort:       escapeShort,
-		EscapeLong:        escapeLong,
-		EscapeRadius:      escapeRadius,
-		EscapeCooldown:    escapeCooldown,
 	}
 }

@@ -230,7 +230,7 @@ func splitLines(s string) []string {
 func choose(st *config.Station, lib *picker.Library) *picker.Pick {
 	if st.AlwaysPickVal {
 		rng := rand.New(rand.NewSource(nowFn().UnixNano()))
-		p, err := picker.PickNext(lib, st, rng, nil, []string{}, nil, true, nil)
+		p, err := picker.PickNext(lib, st, rng, nil, []string{}, true, nil)
 		if err == nil && p != nil {
 			return p
 		}

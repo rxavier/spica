@@ -19,18 +19,17 @@ type LibraryView interface {
 	PlayableTracks() ([]*model.Track, error)
 	ReadRecent(station *config.Station, history []map[string]any, queued []string, need int) Recent
 	ShapeOf(station *config.Station) Shape
-	EraBuckets(station *config.Station) EraBuckets
 	DurationCDF(station *config.Station) DurationCDF
-	TransitionScale(station *config.Station) TransitionScale
-	Embeddings() *EmbeddingsView
-	Ranker() Scorer
-	Tags() map[string][]float32
-	BPM() map[string]float64
-	TracksByIDs(ids []string) map[string]*model.Track
-	DurationOf(trackID string) int
+	TransitionScale(station *config.Station) (TransitionScale, error)
+	Embeddings() (*EmbeddingsView, error)
+	Ranker() (Scorer, error)
+	Tags() (map[string][]float32, error)
+	BPM() (map[string]float64, error)
+	TracksByIDs(ids []string) (map[string]*model.Track, error)
+	DurationOf(trackID string) (int, error)
 	Full(row *model.Track) *model.Track
-	AlbumOf(trackID string) string
-	ArtistsByIDs(ids []string) map[string]string
+	AlbumOf(trackID string) (string, error)
+	ArtistsByIDs(ids []string) (map[string]string, error)
 }
 
 // EmbeddingsView is the picker's read shape for feature-store embeddings.
@@ -107,7 +106,10 @@ func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape 
 	}
 	for _, rung := range ladder(sh) {
 		tp, ap := rung.trackPicks, rung.artistPicks
-		blocked := GuardsFor(lib, station, &tp, &ap, rung.albums, *recent)
+		blocked, err := GuardsFor(lib, station, &tp, &ap, rung.albums, *recent)
+		if err != nil {
+			return nil, err
+		}
 		out := make([]*model.Track, 0, len(rows))
 		for _, row := range rows {
 			if blocked.Allows(row) {
@@ -167,22 +169,24 @@ func finite(values []float32) bool {
 	return true
 }
 
-// PickOptions lets the simulator override only the pool/draw sampling stages
-// while keeping the production candidate, guard and penalty path.
+// PickOptions lets the simulator override the pool/draw sampling stages and
+// fatigue parameters while keeping the production candidate, guard and penalty path.
 type PickOptions struct {
 	TopCandidates func(scores []float32, station *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int
 	Draw          func(scores []float32, top []int, station *config.Station, rng *rand.Rand) int
+	Vibe          *VibeParams
+	Year          *YearParams
 }
 
 // PickNext chooses one track for the station, or nil when nothing is playable.
 func PickNext(lib LibraryView, station *config.Station, rng *rand.Rand,
-	history []map[string]any, queued []string, escape *bool, chain bool, logf func(string)) (*Pick, error) {
-	return PickNextWithOptions(lib, station, rng, history, queued, escape, chain, logf, nil)
+	history []map[string]any, queued []string, chain bool, logf func(string)) (*Pick, error) {
+	return PickNextWithOptions(lib, station, rng, history, queued, chain, logf, nil)
 }
 
 // PickNextWithOptions is PickNext with optional pool/draw hooks for simulations.
 func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Rand,
-	history []map[string]any, queued []string, escape *bool, chain bool, logf func(string),
+	history []map[string]any, queued []string, chain bool, logf func(string),
 	opts *PickOptions) (*Pick, error) {
 	if rng == nil {
 		rng = rand.New(rand.NewSource(1))
@@ -204,34 +208,82 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		return nil, nil
 	}
 
+	picks := recent.Picks()
+	pickIDs := make([]string, 0, len(picks))
+	for _, e := range picks {
+		pickIDs = append(pickIDs, entryID(e))
+	}
 	axes := Enabled(station)
+	artistEnabled := hasAxis(axes, "artist")
+	vibeEnabled := station.PenalizeVibeVal
+	needsTags := station.PenalizeTransitionVal() || vibeEnabled
 	var tagMap map[string][]float32
-	if station.PenalizeTransitionVal() {
-		tagMap = lib.Tags()
+	if needsTags {
+		var err error
+		tagMap, err = lib.Tags()
+		if err != nil {
+			return nil, err
+		}
 	}
 	var bpmMap map[string]float64
-	if station.PenalizeTransitionVal() {
-		bpmMap = lib.BPM()
+	if needsTags {
+		var err error
+		bpmMap, err = lib.BPM()
+		if err != nil {
+			return nil, err
+		}
 	}
 	var transitionScale *TransitionScale
-	if station.PenalizeTransitionVal() {
-		s := lib.TransitionScale(station)
+	if needsTags {
+		s, err := lib.TransitionScale(station)
+		if err != nil {
+			return nil, err
+		}
 		transitionScale = &s
 	}
 
-	escapeFired := false
-	if (escape == nil && history == nil) || (escape != nil && *escape) {
-		rows = ApplyYearEscape(station, stationShape, rows, recent, lib.TracksByIDs, true)
-		escapeFired = YearEscapeFired(station.ID)
+	tracksByID, err := lib.TracksByIDs(pickIDs)
+	if err != nil {
+		return nil, err
+	}
+	baseKeep := keepAtLeast(rows)
+	yearFired := false
+	yearParams := DefaultYearParams(stationShape)
+	if opts != nil && opts.Year != nil {
+		yearParams = opts.Year.withDefaults(stationShape)
+	}
+	yearSnap := ComputeYear(pickIDs, tracksByID, yearParams)
+	yearFlags := pickEscapeFlags(picks, "year_escape")
+	rows, yearFired = ApplyYearEscape(yearSnap, rows, yearFlags, baseKeep)
+
+	vibeFired := false
+	var vibeSnap *VibeSnapshot
+	if vibeEnabled {
+		vibeParams := DefaultVibeParams()
+		if opts != nil && opts.Vibe != nil {
+			vibeParams = opts.Vibe.withDefaults()
+		}
+		vibeSnap = ComputeVibe(pickIDs, tagMap, bpmMap, transitionScale, vibeParams)
+		vibeFlags := pickEscapeFlags(picks, "vibe_escape")
+		rows, vibeFired = ApplyVibeEscape(vibeSnap, rows, vibeFlags, baseKeep)
 	}
 
 	labels := append([]string(nil), axes...)
 	if station.PenalizeTransitionVal() {
 		labels = append(labels, "transition")
 	}
+	if vibeEnabled {
+		labels = append(labels, "vibe")
+	}
 
-	embeddings := lib.Embeddings()
-	ranker := lib.Ranker()
+	embeddings, err := lib.Embeddings()
+	if err != nil {
+		return nil, err
+	}
+	ranker, err := lib.Ranker()
+	if err != nil {
+		return nil, err
+	}
 	context := ContextVectors(lib, station, embeddings, &recent, history, queued)
 
 	analysed := make([]*model.Track, 0)
@@ -252,7 +304,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		cov := Round3(coverage)
 		return &Pick{
 			Track: lib.Full(row), Reason: reason, Strategy: strategy,
-			Coverage: &cov, Year: &yr, YearEscape: escapeFired,
+			Coverage: &cov, Year: &yr, YearEscape: yearFired, VibeEscape: vibeFired,
 			Candidates: len(rows), Penalties: labels,
 		}
 	}
@@ -284,24 +336,15 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		}
 	}
 	scores := append([]float32(nil), raw...)
-	picks := recent.Picks()
-	pickIDs := make([]string, 0, len(picks))
-	for _, e := range picks {
-		pickIDs = append(pickIDs, entryID(e))
-	}
 
-	var counts *RecentCounts
-	var buckets EraBuckets
-	if len(axes) > 0 {
-		buckets = lib.EraBuckets(station)
+	var artistCounts map[string]float64
+	if artistEnabled {
 		start := len(pickIDs) - stationShape.RepeatWindow
 		if start < 0 {
 			start = 0
 		}
-		byID := lib.TracksByIDs(pickIDs[start:])
-		c := ComputeRecentCounts(pickIDs[start:], byID, buckets, float64(stationShape.HalfLife))
-		counts = &c
-		pen := PenaltyForRows(analysed, c, buckets, axes, stationShape.RepeatWindow)
+		artistCounts = ComputeRecentCounts(pickIDs[start:], tracksByID, float64(stationShape.HalfLife))
+		pen := PenaltyForRows(analysed, artistCounts, stationShape.RepeatWindow)
 		for i := range scores {
 			scores[i] -= float32(pen[i])
 		}
@@ -328,12 +371,30 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		}
 	}
 
+	var yearCosts []float64
+	if yearSnap != nil {
+		yearCosts = yearSnap.Penalties(analysed)
+		for i := range scores {
+			scores[i] -= float32(yearCosts[i])
+		}
+	}
+	var vibeCosts []float64
+	if vibeSnap != nil {
+		vibeCosts = vibeSnap.Penalties(analysed)
+		for i := range scores {
+			scores[i] -= float32(vibeCosts[i])
+		}
+	}
+
 	var chainScores []float64
 	chainActive := false
 	if chain && len(recent.Plays) > 0 {
 		lastID := entryID(recent.Plays[len(recent.Plays)-1])
 		cdf := lib.DurationCDF(station)
-		lastDuration := lib.DurationOf(lastID)
+		lastDuration, err := lib.DurationOf(lastID)
+		if err != nil {
+			return nil, err
+		}
 		chainActive = cdf.Shortness(lastDuration) > 0
 		if chainActive {
 			chainScores = ChainPenalty(analysed, cdf, lastDuration, 0)
@@ -366,30 +427,19 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	artistRank := ArtistRank(scores, analysed, index, artistKeys)
 
 	penaltyDetail := map[string]float64{}
-	if counts != nil {
-		if hasAxis(axes, "genre") {
-			genre := GenreKey(row)
-			if genre != "" {
-				penaltyDetail["genre"] = Round3(AxisPenalty("genre", counts.Genre[genre], stationShape.RepeatWindow))
-			} else {
-				penaltyDetail["genre"] = 0
-			}
+	if artistCounts != nil {
+		artist := EffectiveArtist(row)
+		if artist != "" {
+			penaltyDetail["artist"] = Round3(AxisPenalty("artist", artistCounts[artist], stationShape.RepeatWindow))
+		} else {
+			penaltyDetail["artist"] = 0
 		}
-		if hasAxis(axes, "year") {
-			era := buckets.Of(EffectiveYear(row))
-			if era >= 0 {
-				penaltyDetail["year"] = Round3(AxisPenalty("year", counts.Year[era], stationShape.RepeatWindow))
-			} else {
-				penaltyDetail["year"] = 0
-			}
-		}
-		if hasAxis(axes, "artist") {
-			artist := EffectiveArtist(row)
-			if artist != "" {
-				penaltyDetail["artist"] = Round3(AxisPenalty("artist", counts.Artist[artist], stationShape.RepeatWindow))
-			} else {
-				penaltyDetail["artist"] = 0
-			}
+	}
+	if yearSnap != nil {
+		if index < len(yearCosts) {
+			penaltyDetail["year"] = Round3(yearCosts[index])
+		} else {
+			penaltyDetail["year"] = 0
 		}
 	}
 	if station.PenalizeTransitionVal() && (len(tagMap) > 0 || len(bpmMap) > 0) {
@@ -398,6 +448,13 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	}
 	if chainActive {
 		penaltyDetail["fragment chain"] = Round3(chainScores[index])
+	}
+	if vibeSnap != nil {
+		if index < len(vibeCosts) {
+			penaltyDetail["vibe"] = Round3(vibeCosts[index])
+		} else {
+			penaltyDetail["vibe"] = 0
+		}
 	}
 	trackCost := AxisPenalty("track", trackSeen[row.ID], stationShape.TrackRepeatWindow)
 	if trackCost != 0 {
@@ -454,7 +511,8 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		Track: lib.Full(row), Reason: "Ranker", Strategy: station.PickMode,
 		Coverage: &cov, Score: &score, Post: &post, Ceiling: &ceil,
 		Year: &year, ArtistRank: artistRank, PenaltyDetail: penaltyDetail,
-		YearEscape: escapeFired, Candidates: len(rows), Penalties: labels, Top: top,
+		YearEscape: yearFired, VibeEscape: vibeFired,
+		Candidates: len(rows), Penalties: labels, Top: top,
 	}, nil
 }
 

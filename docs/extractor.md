@@ -34,8 +34,8 @@ TagLib 1.9.1, libsamplerate 0.1.8, libyaml 0.1.5 and zlib versions pinned by
 
 ## Measured speed
 
-Same host (AMD Ryzen 5 PRO 2400G, Linux x86_64), median of three runs per file.
-The source build is the patched static build shipped in the worker image.
+Same Linux x86_64 host, median of three runs per file. The source build is the
+patched static build shipped in the worker image.
 
 | track | published static | patched source build | faster by |
 |---|---:|---:|---:|

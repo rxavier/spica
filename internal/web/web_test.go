@@ -377,10 +377,10 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 	entry := map[string]any{
 		"t": "2026-11-17T19:25:10Z", "id": "t1", "title": "Title", "artist": "Artist",
 		"reason": "Because.", "strategy": "topk",
-		"penalties":   []string{"genre", "transition", "fragment chain"},
-		"year_escape": true, "year": 2003, "score": 2.8, "post": 2.1, "ceiling": 3.0,
+		"penalties":   []string{"year", "vibe", "transition", "fragment chain"},
+		"year_escape": true, "vibe_escape": true, "year": 2003, "score": 2.8, "post": 2.1, "ceiling": 3.0,
 		"artist_rank":    3,
-		"penalty_detail": map[string]float64{"genre": 0.4, "transition": 0.3, "fragment chain": 0.0},
+		"penalty_detail": map[string]float64{"year": 0.4, "vibe": 0.25, "transition": 0.3, "fragment chain": 0.0},
 		"top": []map[string]any{{"id": "t1", "artist": "Artist", "title": "Title",
 			"year": 2003, "raw": 2.8, "score": 1.5}},
 	}
@@ -397,9 +397,9 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 	for _, want := range []string{
 		"?station=library", "?station=example", "2026-11-17", "selection: topk",
 		"1.500", "raw 2.800", "post 2.100", "best raw 3.000", "Title (2003)",
-		"costs:", "genre 0.400", "What's next",
-		"penalties evaluated: genre, transition, fragment chain",
-		"fragment chain 0.000", "year escape: fired", "artist seat: rank 3",
+		"costs:", "year 0.400", "vibe 0.250", "What's next",
+		"penalties evaluated: year, vibe, transition, fragment chain",
+		"fragment chain 0.000", "year escape: fired", "vibe escape: fired", "artist seat: rank 3",
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("queue missing %q", want)
@@ -590,8 +590,8 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		"name": {"Example"}, "tagline": {"Example radio"}, "tags": {"indie, post-punk"},
 		"language": {"en"}, "country": {"gb"},
 		"always_pick": {"on"}, "penalize_artist": {"on"},
-		"penalize_transition": {"on"},
-		"genres":              {"Rock"}, "exclude_genres": {"Pop"},
+		"penalize_transition": {"on"}, "penalize_vibe": {"on"},
+		"genres": {"Rock"}, "exclude_genres": {"Pop"},
 		"include_artists": {"Artist A"}, "exclude_artists": {"Artist B"},
 		"year_from": {"1990"}, "year_to": {"1999"},
 		"min_duration": {"90"}, "max_duration": {"600"},
@@ -619,9 +619,10 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		t.Fatalf("saved tags=%v", ex["tags"])
 	}
 	if ex["always_pick"] != true || ex["penalize_artist"] != true ||
-		ex["penalize_genre"] != false || ex["penalize_transition"] != true {
+		ex["penalize_vibe"] != true || ex["penalize_transition"] != true {
 		t.Fatalf("saved flags=%v", ex)
 	}
+
 	if fmt.Sprint(ex["include_tracks"]) != "[t1]" || fmt.Sprint(ex["exclude_tracks"]) != "[t2]" {
 		t.Fatalf("saved lineup=%v", ex)
 	}

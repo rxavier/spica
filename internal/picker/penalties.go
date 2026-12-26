@@ -5,7 +5,6 @@ import (
 	"sort"
 
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/tags"
@@ -51,19 +50,6 @@ func EffectiveYear(row *model.Track) int {
 		return row.MbzYear
 	}
 	return row.Year
-}
-
-// GenreKey is a track's primary genre folded through the operator's canonical
-// genre mapping, so merged/aliased labels count as one genre for repeat penalties.
-func GenreKey(row *model.Track) string {
-	if row == nil {
-		return ""
-	}
-	name := genres.Canonical(row.Genre, true)
-	if name == "" {
-		return ""
-	}
-	return genres.Fold(name)
 }
 
 // EffectiveArtist is the guard's artist key: album artist, normalised.
@@ -236,25 +222,14 @@ func TransitionScaleOf(rows []*model.Track, tagMap map[string][]float32, bpmMap 
 	}
 }
 
-// Enabled returns the repeat-penalty toggles that are on, in stable order.
+// Enabled returns the penalty labels recorded on picks, in stable order. Year
+// fatigue is always active; the artist repeat penalty is station-configurable.
 func Enabled(station *config.Station) []string {
-	var axes []string
-	if station.PenalizeGenreVal {
-		axes = append(axes, "genre")
-	}
-	if station.PenalizeYearVal {
-		axes = append(axes, "year")
-	}
+	axes := []string{"year"}
 	if station.PenalizeArtistVal {
 		axes = append(axes, "artist")
 	}
 	return axes
-}
-
-type RecentCounts struct {
-	Genre  map[string]float64
-	Year   map[int]float64
-	Artist map[string]float64
 }
 
 func weightedIDs(ids []string, halfLife float64) ([]string, []float64) {
@@ -285,28 +260,17 @@ func weightedIDs(ids []string, halfLife float64) ([]string, []float64) {
 	return filtered, weights
 }
 
-// RecentCounts sums recency-weighted genre/year/artist counts over picked track ids.
-func ComputeRecentCounts(ids []string, byID map[string]*model.Track, buckets EraBuckets, halfLife float64) RecentCounts {
+// ComputeRecentCounts sums recency-weighted artist counts over picked track ids.
+func ComputeRecentCounts(ids []string, byID map[string]*model.Track, halfLife float64) map[string]float64 {
 	filtered, weights := weightedIDs(ids, halfLife)
-	out := RecentCounts{
-		Genre:  map[string]float64{},
-		Year:   map[int]float64{},
-		Artist: map[string]float64{},
-	}
+	out := map[string]float64{}
 	for i, id := range filtered {
 		row := byID[id]
 		if row == nil {
 			continue
 		}
-		w := weights[i]
-		if genre := GenreKey(row); genre != "" {
-			out.Genre[genre] += w
-		}
-		if era := buckets.Of(EffectiveYear(row)); era >= 0 {
-			out.Year[era] += w
-		}
 		if artist := EffectiveArtist(row); artist != "" {
-			out.Artist[artist] += w
+			out[artist] += weights[i]
 		}
 	}
 	return out
@@ -322,34 +286,11 @@ func TrackCounts(ids []string, halfLife float64) map[string]float64 {
 	return out
 }
 
-func PenaltyForRows(rows []*model.Track, counts RecentCounts, buckets EraBuckets, axes []string, window int) []float64 {
+func PenaltyForRows(rows []*model.Track, counts map[string]float64, window int) []float64 {
 	penalty := make([]float64, len(rows))
-	if len(axes) == 0 {
-		return penalty
-	}
-	has := func(axis string) bool {
-		for _, a := range axes {
-			if a == axis {
-				return true
-			}
-		}
-		return false
-	}
 	for i, row := range rows {
-		if has("genre") {
-			if genre := GenreKey(row); genre != "" {
-				penalty[i] += AxisPenalty("genre", counts.Genre[genre], window)
-			}
-		}
-		if has("year") {
-			if era := buckets.Of(EffectiveYear(row)); era >= 0 {
-				penalty[i] += AxisPenalty("year", counts.Year[era], window)
-			}
-		}
-		if has("artist") {
-			if artist := EffectiveArtist(row); artist != "" {
-				penalty[i] += AxisPenalty("artist", counts.Artist[artist], window)
-			}
+		if artist := EffectiveArtist(row); artist != "" {
+			penalty[i] = AxisPenalty("artist", counts[artist], window)
 		}
 	}
 	return penalty

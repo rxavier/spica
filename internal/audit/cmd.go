@@ -42,7 +42,11 @@ func Main(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	result := Run(station, picker.NewLibrary(conn), *limit)
+	result, err := Run(station, picker.NewLibrary(conn), *limit)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
 	if *asJSON {
 		data, _ := json.MarshalIndent(result.JSON(), "", "  ")
 		fmt.Println(string(data))

@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -393,7 +394,11 @@ func currentTagMap() map[string][tagpkg.TargetCount]float32 {
 	if err != nil || lib == nil {
 		return nil
 	}
-	rows := lib.Tags()
+	rows, err := lib.Tags()
+	if err != nil {
+		log.Printf("station library: tags: %v", err)
+		return nil
+	}
 	if len(rows) == 0 {
 		return nil
 	}

@@ -89,7 +89,9 @@ func TestStationCachesStayBoundedAcrossRuleEdits(t *testing.T) {
 		lib.ShapeOf(st)
 		lib.EraBuckets(st)
 		lib.DurationCDF(st)
-		lib.TransitionScale(st)
+		if _, err := lib.TransitionScale(st); err != nil {
+			t.Fatal(err)
+		}
 	}
 	lib.mu.Lock()
 	defer lib.mu.Unlock()
@@ -125,7 +127,10 @@ func TestLibraryTagsUseSharedStoreCacheAndModelID(t *testing.T) {
 	}
 	TaggerModelID = func(string) (string, error) { return "m1", nil }
 	lib := NewLibrary(nil)
-	tags := lib.Tags()
+	tags, err := lib.Tags()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(tags) != 1 || tags["t1"][0] != 1 {
 		t.Fatalf("m1 tags = %v", tags)
 	}
@@ -133,7 +138,10 @@ func TestLibraryTagsUseSharedStoreCacheAndModelID(t *testing.T) {
 		t.Fatal(err)
 	}
 	TaggerModelID = func(string) (string, error) { return "m2", nil }
-	tags = lib.Tags()
+	tags, err = lib.Tags()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(tags) != 1 || tags["t2"][0] != 2 {
 		t.Fatalf("m2 tags = %v", tags)
 	}

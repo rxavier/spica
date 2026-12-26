@@ -305,7 +305,7 @@ and the status JSON shows the same string, plus `genre: "various"` and
     client displays it.
 14. **Directory listings.** radio-browser submission and the Xiph YP
     (`<directory>` in `icecast.xml`) are opt-in discoverability, not metadata. They
-    require a public URL and are wrong for a Tailscale-only install. If offered, add
+    require a public URL and are wrong for a private/LAN-only install. If offered, add
     `icy-do-not-index`/`public=false` controls with clear wording.
 
 ## Things not worth doing

@@ -181,10 +181,9 @@ type Station struct {
 	PickK              int                 `json:"pick_k,omitempty"`
 	PickTemperature    float64             `json:"pick_temperature,omitempty"`
 	AlwaysPick         *bool               `json:"always_pick,omitempty"`
-	PenalizeGenre      *bool               `json:"penalize_genre,omitempty"`
-	PenalizeYear       *bool               `json:"penalize_year,omitempty"`
 	PenalizeArtist     *bool               `json:"penalize_artist,omitempty"`
 	PenalizeTransition bool                `json:"penalize_transition,omitempty"`
+	PenalizeVibe       *bool               `json:"penalize_vibe,omitempty"`
 	// Transition cue policy: off/gentle/standard/aggressive. Empty means standard.
 	// Intro/outro trim caps are optional limits in seconds; 0 means no cap.
 	// CueMaxOverlap 0 keeps the preset's maximum overlap.
@@ -196,9 +195,8 @@ type Station struct {
 	// resolved defaults
 	StreamSet         []string `json:"-"`
 	AlwaysPickVal     bool     `json:"-"`
-	PenalizeGenreVal  bool     `json:"-"`
-	PenalizeYearVal   bool     `json:"-"`
 	PenalizeArtistVal bool     `json:"-"`
+	PenalizeVibeVal   bool     `json:"-"`
 }
 
 var stationIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
@@ -592,15 +590,6 @@ func StationFromMap(item map[string]any) (*Station, error) {
 	st.IncludeAlbums, st.ExcludeAlbums = NormalizeLineup(st.IncludeAlbums, st.ExcludeAlbums)
 	st.IncludeTracks, st.ExcludeTracks = NormalizeLineup(
 		asStringSlice(item["include_tracks"]), asStringSlice(item["exclude_tracks"]))
-	if boolField(item, "exclude_instrumental", false) {
-		if _, ok := st.TagRanges["instrumentalness"]; !ok {
-			if st.TagRanges == nil {
-				st.TagRanges = map[string]TagRange{}
-			}
-			max := float64(tags.InstrumentalMax)
-			st.TagRanges["instrumentalness"] = TagRange{Max: &max}
-		}
-	}
 	if st.PickMode == "" {
 		st.PickMode = "topk"
 	}
@@ -617,9 +606,8 @@ func StationFromMap(item map[string]any) (*Station, error) {
 		}
 	}
 	st.AlwaysPickVal = boolField(item, "always_pick", true)
-	st.PenalizeGenreVal = boolField(item, "penalize_genre", false)
-	st.PenalizeYearVal = boolField(item, "penalize_year", true)
 	st.PenalizeArtistVal = boolField(item, "penalize_artist", true)
+	st.PenalizeVibeVal = boolField(item, "penalize_vibe", true)
 	st.StreamSet = st.Streams
 	if err := st.Validate(); err != nil {
 		return nil, fmt.Errorf("station %s: %w", st.ID, err)

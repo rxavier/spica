@@ -652,8 +652,8 @@ func RemoveAliasE(source string) (bool, error) {
 
 // MergeE folds any number of labels (raw tags or canonical names) into one
 // canonical name by recording operator alias rules. Stored labels are not
-// rewritten: station selection, rule matching, the genre penalty and display
-// all follow the canonical rollup, and a rebuild reuses the same rule.
+// rewritten: station selection, rule matching and display all follow the
+// canonical rollup, and a rebuild reuses the same rule.
 //
 // Returns how many stored labels the rule now covers.
 func MergeE(db *sql.DB, labels []string, into string) (int, error) {
