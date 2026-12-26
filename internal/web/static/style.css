@@ -658,11 +658,79 @@ table.jobs td.strong { font-family: var(--sans); font-size: .95rem; }
   border: 1px solid var(--line); border-radius: 10px;
   background: var(--ivory-2);
 }
+.station-logo {
+  width: 64px; height: 64px; flex: none; object-fit: cover; display: block;
+  border-radius: 9px; border: 1px solid var(--line); background: var(--ivory-3);
+}
 .station-main { flex: 1; min-width: 0; }
 .station-title { font: 600 1.05rem/1.25 var(--display); color: var(--ink); }
+.station-title a { color: inherit; text-decoration: none; }
+.station-title a:hover { color: var(--brass-ink); }
+.station-title .badge { margin-left: .35rem; vertical-align: .08em; }
 .station-slug { color: var(--soft); font: .72rem/1.3 var(--mono); margin-left: .45rem; }
+.station-now { margin: .35rem 0 0; color: var(--ink); font-size: .9rem; line-height: 1.4; overflow-wrap: anywhere; }
 .station-brief { margin: .35rem 0 0; color: var(--soft); font-size: .88rem; line-height: 1.45; overflow-wrap: anywhere; }
+.station-facts {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: .22rem .9rem; margin: .5rem 0 0;
+}
+.station-facts div { display: flex; gap: .4rem; align-items: baseline; min-width: 0; }
+.station-facts dt {
+  flex: none; font: 600 .58rem/1.35 var(--display); letter-spacing: .12em;
+  text-transform: uppercase; color: var(--brass-ink);
+}
+.station-facts dd { margin: 0; color: var(--soft); font-size: .84rem; line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
+.station-actions { display: flex; flex-direction: column; gap: .4rem; flex: none; align-items: stretch; }
+.station-actions .btn { text-decoration: none; text-align: center; font-size: .66rem; padding: .42rem .7rem; }
 .station-edit { flex: none; align-self: flex-start; text-decoration: none; }
+
+/* Station section tabs */
+.station-tabs { min-width: 0; }
+.tabbar {
+  display: flex; align-items: flex-end; gap: .25rem; flex-wrap: wrap;
+  border-bottom: 1px solid var(--line); margin: 0;
+}
+.tab {
+  position: relative; top: 1px; background: none; border: 1px solid transparent; border-bottom: 0;
+  border-radius: 8px 8px 0 0; box-shadow: none;
+  padding: .58rem .85rem .52rem;
+  font: 600 .68rem/1 var(--display); letter-spacing: .14em; text-transform: uppercase;
+  color: var(--soft);
+}
+.tab:hover { color: var(--ink); background: rgba(242, 236, 223, .55); border-color: var(--line-soft); }
+.tab.on {
+  color: var(--ink); background: var(--ivory-2); border-color: var(--line);
+  border-bottom-color: var(--ivory-2);
+  box-shadow: inset 0 2px 0 var(--red), 0 -1px 1px rgba(255, 252, 244, .7);
+}
+.tabpanel { padding-top: .9rem; }
+.station-tabs form > .merge-bar { margin-top: 0; }
+.tabpanel .panel + .panel, .tabpanel .panel + .deletebar { margin-top: 1rem; }
+.tabpanel .deletebar { padding-top: 1rem; margin-top: 1rem; }
+
+/* Collapsed library table in the Tracks tab */
+.lib-fold {
+  margin: .2rem 0 .2rem; border: 1px solid var(--line); border-radius: 10px;
+  background: var(--ivory);
+}
+.lib-fold > summary {
+  cursor: pointer; list-style: none; display: flex; align-items: baseline;
+  gap: .6rem; flex-wrap: wrap; padding: .78rem .9rem;
+  font: 600 .7rem/1.2 var(--display); letter-spacing: .13em; text-transform: uppercase;
+  color: var(--ink);
+}
+.lib-fold > summary::-webkit-details-marker { display: none; }
+.lib-fold > summary::after {
+  content: ""; margin-left: auto; width: .68rem; height: .68rem; flex: none; background: var(--brass-deep);
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center / contain;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2.5 4.5 6 8l3.5-3.5' fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat center / contain;
+  transition: transform .12s ease;
+}
+.lib-fold[open] > summary::after { transform: rotate(180deg); }
+.lib-fold > summary .sub {
+  margin: 0; font: .7rem/1.2 var(--mono); letter-spacing: .02em; text-transform: none;
+}
+.lib-fold .fold-body { padding: .25rem .9rem .9rem; border-top: 1px solid var(--line-soft); }
 
 .artist-search { width: 100%; margin-bottom: .5rem; }
 .artist-results { border-top: 1px solid var(--line-soft); padding-top: .35rem; }
@@ -796,7 +864,7 @@ details summary { cursor: pointer; }
 }
 .deletebar .sub { margin: 0; }
 
-/* --- the pick log on /admin/queue ------------------------------------------- */
+/* --- the pick log on a station's queue tab ---------------------------------- */
 .picklog { margin: .6rem 0 1.6rem; }
 .picklog details { border-bottom: 1px solid var(--line-soft); }
 .picklog summary {
@@ -893,7 +961,12 @@ input:disabled, textarea:disabled { opacity: .55; }
   table.data.jobs td.num { text-align: left; }
 
   .station-card { flex-direction: column; align-items: stretch; }
+  .station-actions { flex-direction: row; flex-wrap: wrap; justify-content: flex-start; }
   .station-edit { align-self: flex-start; }
+}
+
+@media (max-width: 560px) {
+  .station-facts { grid-template-columns: 1fr; }
 }
 
 @media (max-width: 560px) {

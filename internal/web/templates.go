@@ -47,8 +47,7 @@ var pageNames = []string{
 	"login.html",
 	"admin_stations.html",
 	"admin_genres.html",
-	"admin_library.html",
-	"admin_queue.html",
+	"admin_jobs.html",
 	"admin_station.html",
 }
 

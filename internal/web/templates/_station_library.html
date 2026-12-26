@@ -92,7 +92,7 @@
 
 {{if not .library.TagsEnabled}}
   <p class="hint">No tags yet: audio analysis has not produced tag rows for this
-    library. Tag filters stay disabled until it does; see <a href="/admin/library">Library</a>.</p>
+    library. Tag filters stay disabled until it does; see <a href="/admin/jobs">Jobs</a>.</p>
 {{else}}
   <p class="hint">{{.library.Tagged}} of {{.library.TrackTotal}} tracks tagged ({{printf "%.1f" .library.TagPercent}}%).</p>
 {{end}}

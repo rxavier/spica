@@ -19,6 +19,7 @@ import (
 	"strings"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -41,8 +42,24 @@ func parseAnyFormOK(w http.ResponseWriter, r *http.Request) bool {
 	return true
 }
 
+func stationLogoTag(item map[string]any) string {
+	logo := strings.TrimSpace(pyStr(item["logo"]))
+	last := logo
+	if idx := strings.LastIndex(logo, "/"); idx >= 0 {
+		last = logo[idx+1:]
+	}
+	tag := last
+	if idx := strings.Index(tag, "."); idx >= 0 {
+		tag = tag[:idx]
+	}
+	if tag == "" {
+		tag = "brand"
+	}
+	return tag
+}
+
 func handleAdminStations(w http.ResponseWriter, r *http.Request) {
-	items, err := rawStations()
+	items, err := stationListItems()
 	if err != nil {
 		serverError(w, r, "could not load stations", err)
 		return
@@ -203,6 +220,154 @@ func stationRuleOptions(conn *sql.DB) ([]map[string]any, error) {
 	return out, nil
 }
 
+func stationTab(value string) string {
+	switch strings.ToLower(strings.TrimSpace(value)) {
+	case "tracks", "picker", "queue":
+		return strings.ToLower(strings.TrimSpace(value))
+	}
+	return "general"
+}
+
+func compactList(values []string, max int) string {
+	if len(values) <= max {
+		return strings.Join(values, ", ")
+	}
+	return strings.Join(values[:max], ", ") + fmt.Sprintf(" +%d", len(values)-max)
+}
+
+func stationRulesText(st *config.Station) string {
+	parts := []string{}
+	if len(st.IncludeGenres) > 0 {
+		parts = append(parts, "plays "+compactList(st.IncludeGenres, 3))
+	}
+	if len(st.ExcludeGenres) > 0 {
+		parts = append(parts, "never "+compactList(st.ExcludeGenres, 3))
+	}
+	overrides := len(st.IncludeArtists) + len(st.ExcludeArtists) +
+		len(st.IncludeAlbums) + len(st.ExcludeAlbums) +
+		len(st.IncludeTracks) + len(st.ExcludeTracks)
+	if overrides > 0 {
+		parts = append(parts, plural(overrides, "override"))
+	}
+	filters := []string{}
+	switch {
+	case st.YearFrom != nil && st.YearTo != nil:
+		filters = append(filters, fmt.Sprintf("years %d–%d", *st.YearFrom, *st.YearTo))
+	case st.YearFrom != nil:
+		filters = append(filters, fmt.Sprintf("from %d", *st.YearFrom))
+	case st.YearTo != nil:
+		filters = append(filters, fmt.Sprintf("to %d", *st.YearTo))
+	}
+	if st.MinDuration != nil || st.MaxDuration != nil {
+		filters = append(filters, "duration")
+	}
+	if st.MinPopularity != nil || st.MaxPopularity != nil {
+		filters = append(filters, "popularity")
+	}
+	if len(st.TagRanges) > 0 {
+		filters = append(filters, plural(len(st.TagRanges), "tag range"))
+	}
+	if len(filters) > 0 {
+		parts = append(parts, strings.Join(filters, ", "))
+	}
+	if len(parts) == 0 {
+		return "whole library"
+	}
+	return strings.Join(parts, " · ")
+}
+
+func stationPickerText(st *config.Station) string {
+	if st.PickMode == "argmax" {
+		return "always the best match"
+	}
+	return fmt.Sprintf("samples top %d (temp %g)", st.PickK, st.PickTemperature)
+}
+
+func stationStreamsText(st *config.Station) string {
+	streams := st.StreamSet
+	if len(streams) == 0 {
+		streams = config.DefaultCodecs
+	}
+	labels := make([]string, 0, len(streams))
+	for _, codec := range streams {
+		if label, ok := config.CodecLabel[codec]; ok {
+			labels = append(labels, label)
+		} else {
+			labels = append(labels, codec)
+		}
+	}
+	return strings.Join(labels, " · ")
+}
+
+func stationListItems() ([]map[string]any, error) {
+	raw, err := rawStations()
+	if err != nil {
+		return nil, err
+	}
+	stations, err := state.Stations()
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]*config.Station, len(stations))
+	for _, st := range stations {
+		byID[st.ID] = st
+	}
+	states := icecast.ListenStates()
+	items := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		id := pyStr(item["id"])
+		st := byID[id]
+		if st == nil {
+			parsed, parseErr := config.StationFromMap(item)
+			if parseErr != nil {
+				continue
+			}
+			st = parsed
+		}
+		_, mountState, live := icecast.LiveMount(states, st)
+		listeners := 0
+		if live {
+			listeners = mountState.Listeners
+		}
+		now := NowPlaying(st, states)
+		artist, song := pyStr(now["artist"]), pyStr(now["song"])
+		if song == "" {
+			song = pyStr(now["title"])
+		}
+		nowText := ""
+		switch {
+		case artist != "" && song != "":
+			nowText = artist + " — " + song
+		case artist != "":
+			nowText = artist
+		case song != "":
+			nowText = song
+		}
+		tracks, artists, albums := PoolSize(st), 0, 0
+		if preview, previewErr := poolPreview(st); previewErr == nil {
+			tracks = intOrZero(preview["tracks"])
+			artists = intOrZero(preview["artists"])
+			albums = intOrZero(preview["albums"])
+		}
+		items = append(items, map[string]any{
+			"id":        id,
+			"name":      pyStr(item["name"]),
+			"tagline":   pyStr(item["tagline"]),
+			"logo_tag":  stationLogoTag(item),
+			"live":      live,
+			"listeners": listeners,
+			"now":       nowText,
+			"tracks":    tracks,
+			"artists":   artists,
+			"albums":    albums,
+			"streams":   stationStreamsText(st),
+			"rules":     stationRulesText(st),
+			"picker":    stationPickerText(st),
+		})
+	}
+	return items, nil
+}
+
 func stationFormContext(item map[string]any, st *config.Station) (map[string]any, error) {
 	copied := make(map[string]any, len(item)+2)
 	for k, v := range item {
@@ -242,6 +407,7 @@ func stationFormContext(item map[string]any, st *config.Station) (map[string]any
 		"codecs":     config.Codecs,
 		"labels":     config.CodecLabel,
 		"extensions": config.CodecExt,
+		"queue":      stationQueueView(st),
 	}, nil
 }
 
@@ -267,19 +433,8 @@ func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx["base"] = PublicBase(r)
-	logo := strings.TrimSpace(pyStr(item["logo"]))
-	last := logo
-	if idx := strings.LastIndex(logo, "/"); idx >= 0 {
-		last = logo[idx+1:]
-	}
-	logoTag := last
-	if idx := strings.Index(logoTag, "."); idx >= 0 {
-		logoTag = logoTag[:idx]
-	}
-	if logoTag == "" {
-		logoTag = "brand"
-	}
-	ctx["logo_tag"] = logoTag
+	ctx["logo_tag"] = stationLogoTag(item)
+	ctx["active_tab"] = stationTab(queryFirst(r, "tab"))
 	ctx["query"] = queryMap(r)
 	renderPage(w, r, http.StatusOK, "admin_station.html", ctx)
 }
@@ -722,7 +877,11 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	}
 	message := fmt.Sprintf("Saved. Rotation: %d tracks.%s", counts[stationID], note)
 	if stationID != originalID {
-		w.Header().Set("HX-Redirect", "/admin/stations/"+stationID+"?saved="+pyQuote(message))
+		q := url.Values{"saved": {message}}
+		if tab := stationTab(postValue(r, "tab")); tab != "general" {
+			q.Set("tab", tab)
+		}
+		w.Header().Set("HX-Redirect", "/admin/stations/"+stationID+"?"+q.Encode())
 	}
 	var savedSt *config.Station
 	if stations, err := state.Stations(); err == nil {

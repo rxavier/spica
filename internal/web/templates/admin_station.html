@@ -16,344 +16,60 @@
 
 {{template "_station_summary.html" .}}
 
-<section class="panel">
-  <h2>Artwork</h2>
-  <div class="grid2">
-    <div class="field">
-      <img src="/logo/{{.item.id}}.png?v={{.logo_tag}}" alt=""
-           style="width:180px;height:180px;object-fit:cover;border-radius:12px">
-      <p class="hint">The station picture used by M3U/XSPF, <code>streaminfo.json</code>
-        and link previews. PNG, JPEG or WebP; square, 300 px or more.</p>
-    </div>
-    <form method="post" action="/admin/stations/{{.item.id}}/logo"
-          enctype="multipart/form-data" class="field">
-      <label for="logo">upload a logo</label>
-      <input type="file" id="logo" name="logo" accept="image/png,image/jpeg,image/webp">
-      <div class="form-actions">
-        <button class="primary" type="submit" name="action" value="upload">Upload</button>
-        {{if get .item "logo"}}
-          <button class="danger" type="submit" name="action" value="delete">Remove</button>
-        {{end}}
-      </div>
-    </form>
-  </div>
-</section>
-
-<form hx-post="/admin/stations/{{.item.id}}" hx-target="#save-result" hx-swap="innerHTML">
-  <div class="merge-bar">
-    <button class="primary" type="submit">Save and rebuild rotation</button>
-    <span class="sub">Changes apply to the next pick; the rotation is rebuilt when the rules change.</span>
+{{$tab := .active_tab}}
+<div class="station-tabs" data-station-tabs>
+  <div class="tabbar" role="tablist" aria-label="Station sections">
+    <button type="button" class="tab{{if eq $tab "general"}} on{{end}}" id="tab-general" role="tab"
+            aria-controls="panel-general" aria-selected="{{if eq $tab "general"}}true{{else}}false{{end}}"
+            data-tab="general">General</button>
+    <button type="button" class="tab{{if eq $tab "tracks"}} on{{end}}" id="tab-tracks" role="tab"
+            aria-controls="panel-tracks" aria-selected="{{if eq $tab "tracks"}}true{{else}}false{{end}}"
+            data-tab="tracks">Tracks</button>
+    <button type="button" class="tab{{if eq $tab "picker"}} on{{end}}" id="tab-picker" role="tab"
+            aria-controls="panel-picker" aria-selected="{{if eq $tab "picker"}}true{{else}}false{{end}}"
+            data-tab="picker">Picker</button>
+    <button type="button" class="tab{{if eq $tab "queue"}} on{{end}}" id="tab-queue" role="tab"
+            aria-controls="panel-queue" aria-selected="{{if eq $tab "queue"}}true{{else}}false{{end}}"
+            data-tab="queue">Queue</button>
   </div>
 
-  <section class="panel">
-    <h2>Basics</h2>
-    <div class="grid2">
-      <div class="field">
-        <label for="name">name — what listeners see</label>
-        <input type="text" id="name" name="name" value="{{.item.name}}" required>
-      </div>
-      <div class="field">
-        <label for="new_id">id — the url and the file names</label>
-        <input type="text" id="new_id" name="new_id" value="{{.item.id}}"
-               pattern="[a-z0-9-]+" title="lowercase letters, digits and dashes">
-        <p class="hint">Changing this moves the station’s rotation, history and queue with it.</p>
-      </div>
-      <div class="field" style="grid-column: 1 / -1">
-        <label for="tagline">description — what players and directories show</label>
-        <input type="text" id="tagline" name="tagline"
-               value="{{or (get .item "tagline") ""}}"
-               placeholder="Jazz, soul and funk from the sixties and seventies">
-        <p class="hint">Sent as the stream description and used by <code>streaminfo.json</code>.</p>
-      </div>
-      <div class="field">
-        <label for="tags">genre tags — comma separated</label>
-        <input type="text" id="tags" name="tags"
-               value="{{if get .item "tags"}}{{join ", " (get .item "tags")}}{{end}}"
-               placeholder="jazz, soul, funk">
-        <p class="hint">Exported as <code>icy-genre</code> and the Kodi group title.
-          Empty uses the station’s genre rule.</p>
-      </div>
-      <div class="field">
-        <label for="language">language — ISO codes</label>
-        <input type="text" id="language" name="language"
-               value="{{or (get .item "language") ""}}" placeholder="en, es">
-      </div>
-      <div class="field">
-        <label for="country">country — ISO 3166-1 alpha-2</label>
-        <input type="text" id="country" name="country" maxlength="2"
-               value="{{or (get .item "country") ""}}" placeholder="GB">
-      </div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>What plays</h2>
-    <p class="hint">Genre rules are wide rules: a track plays if it matches a chosen
-      genre unless a more specific rule decides otherwise, and new tracks that fit
-      join automatically. Leave both lists empty for the whole library. More specific
-      rules in the table win: genre &lt; artist &lt; album &lt; track, and within one
-      level exclude beats include.</p>
-    <div class="grid2">
-      <div>
-        <h3>Play</h3>
-        <div class="field">
-          <label>these genres — any one is enough</label>
-          <div class="ms" data-multiselect data-empty="everything">
-            <details>
-              <summary><span class="ms-count"></span></summary>
-              <div class="ms-panel">
-                <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
-                {{range .all_labels}}
-                  <label{{if .members}} title="raw labels: {{.members}}"{{end}}><input type="checkbox" name="genres" value="{{.label}}"
-                                {{if contains $.item.include_genres .label}}checked{{end}}>
-                    {{.label}} <span class="sub">· {{.n}}</span></label>
-                {{end}}
-                <button class="link ms-clear" type="button">Clear</button>
-              </div>
-            </details>
-          </div>
-        </div>
-      </div>
-      <div>
-        <h3>Never play</h3>
-        <div class="field">
-          <label>these genres</label>
-          <div class="ms" data-multiselect data-empty="nothing excluded">
-            <details>
-              <summary><span class="ms-count"></span></summary>
-              <div class="ms-panel">
-                <input type="text" class="ms-filter" placeholder="filter genres" autocomplete="off">
-                {{range .all_labels}}
-                  <label{{if .members}} title="raw labels: {{.members}}"{{end}}><input type="checkbox" name="exclude_genres" value="{{.label}}"
-                                {{if contains $.item.exclude_genres .label}}checked{{end}}>
-                    {{.label}} <span class="sub">· {{.n}}</span></label>
-                {{end}}
-                <button class="link ms-clear" type="button">Clear</button>
-              </div>
-            </details>
-          </div>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Era and length</h2>
-    <div class="grid4">
-      <div class="field">
-        <label for="year_from">year from</label>
-        <input type="text" id="year_from" name="year_from" value="{{or .item.year_from ""}}">
-      </div>
-      <div class="field">
-        <label for="year_to">year to</label>
-        <input type="text" id="year_to" name="year_to" value="{{or .item.year_to ""}}">
-      </div>
-      <div class="field">
-        <label for="min_duration">min duration (seconds)</label>
-        <input type="number" id="min_duration" name="min_duration" min="0" step="1"
-               value="{{if ne .item.min_duration nil}}{{.item.min_duration}}{{end}}">
-      </div>
-      <div class="field">
-        <label for="max_duration">max duration (seconds)</label>
-        <input type="number" id="max_duration" name="max_duration" min="0" step="1"
-               value="{{if ne .item.max_duration nil}}{{.item.max_duration}}{{end}}">
-      </div>
-    </div>
-    <p class="hint">Empty year or duration fields mean no bound. Tracks with an unknown year or duration pass.</p>
-  </section>
-
-  <section class="panel">
-    <h2>Popularity</h2>
-    <div class="grid2">
-      <div class="field">
-        <label for="min_popularity">min popularity (%)</label>
-        <input type="number" id="min_popularity" name="min_popularity" min="0" max="100" step="1"
-               value="{{if ne .item.min_popularity nil}}{{.item.min_popularity}}{{end}}">
-      </div>
-      <div class="field">
-        <label for="max_popularity">max popularity (%)</label>
-        <input type="number" id="max_popularity" name="max_popularity" min="0" max="100" step="1"
-               value="{{if ne .item.max_popularity nil}}{{.item.max_popularity}}{{end}}">
-      </div>
-    </div>
-    <p class="hint">A track's percentile inside its artist's own tracks: 0 is their least played,
-      100 their most. Empty means no bound. Tracks with no popularity profile pass; artists
-      with too few figures, a low ceiling or mostly zero plays are left alone.</p>
-  </section>
-
-  <section class="panel">
-    <h2>Tags</h2>
-    <p class="hint">Post-hoc tag ranges from the tagger model. Scores range from 0 to 1;
-      loudness is in dB, typically -40 to 0. Empty means no bound; tracks that have not
-      been tagged yet pass so a station can air while analysis runs.</p>
-    <div class="tag-rule-grid">
-      {{range .tag_rules}}
-      <div class="field">
-        <label>{{.Label}}{{if .Unit}} <span class="sub">· {{.Unit}}</span>{{end}}</label>
-        <div class="tag-rule-inputs">
-          <input type="number" name="tag_min_{{.Name}}" step="{{.Step}}" value="{{.Min}}"
-                 placeholder="min" aria-label="{{.Label}} minimum">
-          <span>–</span>
-          <input type="number" name="tag_max_{{.Name}}" step="{{.Step}}" value="{{.Max}}"
-                 placeholder="max" aria-label="{{.Label}} maximum">
-        </div>
-      </div>
-      {{end}}
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>Library</h2>
-    <p class="hint">View the library as tracks, artists or albums. Including an artist or
-      album row creates a rule for all its existing and future tracks; including a track row
-      is an explicit override that ignores every rule and post-hoc filter.</p>
-
-    {{template "_station_lineup_state.html" .}}
-    {{template "_station_library_controls.html" .}}
-
-    <div id="station-library">
-      {{template "_station_library.html" .}}
-    </div>
-  </section>
-
-  <section class="panel">
-    <h2>How it picks</h2>
-    <div class="grid3">
-      <div class="field">
-        <label for="pick_mode">pick</label>
-        <select id="pick_mode" name="pick_mode">
-          <option value="topk" {{if eqAny .item.pick_mode nil "" "topk"}}selected{{end}}>sample the top k</option>
-          <option value="argmax" {{if eq .item.pick_mode "argmax"}}selected{{end}}>always the best</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="pick_k">top k</label>
-        <input type="number" id="pick_k" name="pick_k" min="1" max="500" value="{{or .item.pick_k 16}}">
-      </div>
-      <div class="field">
-        <label for="pick_temperature">sampling temperature</label>
-        <input type="number" id="pick_temperature" name="pick_temperature" min="0.05" max="5" step="0.05" value="{{or .item.pick_temperature 0.5}}">
-      </div>
+  <form id="station-form" hx-post="/admin/stations/{{.item.id}}" hx-target="#save-result" hx-swap="innerHTML">
+    <input type="hidden" name="tab" id="station-active-tab" value="{{$tab}}">
+    <div class="merge-bar">
+      <button class="primary" type="submit">Save and rebuild rotation</button>
+      <span class="sub">Changes apply to the next pick; the rotation is rebuilt when the rules change.</span>
     </div>
 
-    <div class="toggles">
-      <label class="toggle"><input type="checkbox" name="always_pick" value="on"
-             {{if get .item "always_pick" true}}checked{{end}}>
-        <span>always program</span><em>even when nobody is listening</em></label>
-    </div>
-    <p class="hint">On by default. Off means the picker only runs while a mount is live and somebody is listening; the fallback rotation fills the rest.</p>
+    <section class="tabpanel" id="panel-general" role="tabpanel" aria-labelledby="tab-general"
+             data-tab-panel="general"{{if ne $tab "general"}} hidden{{end}}>
+      {{template "_station_general.html" .}}
+    </section>
 
-    <div class="grid2">
-      <div>
-        <h3>Repeat penalties</h3>
-        <div class="toggles">
-          <label class="toggle"><input type="checkbox" name="penalize_artist" value="on"
-                 {{if .item.penalize_artist}}checked{{end}}>
-            <span>artist</span><em>station window</em></label>
-        </div>
-        <p class="hint">Lowers the score of a candidate whose artist is common in the station's repeat window, weighted toward the newest. Nothing is removed.</p>
-      </div>
-      <div>
-        <h3>Style flow</h3>
-        <div class="toggles">
-          <label class="toggle"><input type="checkbox" name="prevent_style_anchoring" value="on"
-                 {{if get .item "prevent_style_anchoring" true}}checked{{end}}>
-            <span>prevent style anchoring</span><em>ledger budget</em></label>
-          <label class="toggle"><input type="checkbox" name="penalize_transition" value="on"
-                 {{if .item.penalize_transition}}checked{{end}}>
-            <span>smooth transitions</span><em>five axes</em></label>
-        </div>
-        <p class="hint">Prevent style anchoring lowers tracks that stay too close to the recent sound. Picks near the same style spend a budget; as it empties the penalty grows, and when it is gone the picker must move to a different style. Smooth transitions lower tracks that jump too far from the last track in energy, valence, acousticness, danceability or BPM. Together they keep the station moving without jarring changes.</p>
-      </div>
-    </div>
-  </section>
+    <section class="tabpanel" id="panel-tracks" role="tabpanel" aria-labelledby="tab-tracks"
+             data-tab-panel="tracks"{{if ne $tab "tracks"}} hidden{{end}}>
+      {{template "_station_tracks.html" .}}
+    </section>
 
-  <section class="panel">
-    <h2>Transitions</h2>
-    <p class="hint">Cue points trim quiet intros and outros and start the next track where the current one’s outro begins.
-      Changing these settings applies to the next queued track; it never re-analyses the library.</p>
-    <div class="grid4">
-      <div class="field">
-        <label for="cue_preset">cue preset</label>
-        <select id="cue_preset" name="cue_preset">
-          <option value="standard" {{if eqAny .item.cue_preset nil "" "standard"}}selected{{end}}>standard — current defaults</option>
-          <option value="gentle" {{if eq .item.cue_preset "gentle"}}selected{{end}}>gentle — keep more quiet music</option>
-          <option value="aggressive" {{if eq .item.cue_preset "aggressive"}}selected{{end}}>aggressive — trim more, longer overlap</option>
-          <option value="off" {{if eq .item.cue_preset "off"}}selected{{end}}>off — fixed 3s crossfade</option>
-        </select>
-      </div>
-      <div class="field">
-        <label for="cue_max_intro_trim">max intro trim (s)</label>
-        <input type="number" id="cue_max_intro_trim" name="cue_max_intro_trim" min="0" max="3600" step="1"
-               value="{{if .item.cue_max_intro_trim}}{{.item.cue_max_intro_trim}}{{end}}"
-               placeholder="no cap">
-      </div>
-      <div class="field">
-        <label for="cue_max_outro_trim">max outro trim (s)</label>
-        <input type="number" id="cue_max_outro_trim" name="cue_max_outro_trim" min="0" max="3600" step="1"
-               value="{{if .item.cue_max_outro_trim}}{{.item.cue_max_outro_trim}}{{end}}"
-               placeholder="no cap">
-      </div>
-      <div class="field">
-        <label for="cue_max_overlap">max overlap (s)</label>
-        <input type="number" id="cue_max_overlap" name="cue_max_overlap" min="0" max="60" step="0.5"
-               value="{{if .item.cue_max_overlap}}{{.item.cue_max_overlap}}{{end}}"
-               placeholder="preset">
-      </div>
-    </div>
-    <p class="hint">Leave the caps empty for the preset. Caps protect long quiet codas and very quiet tracks from being
-      trimmed too far; <code>off</code> disables cue trimming for this station.</p>
-  </section>
+    <section class="tabpanel" id="panel-picker" role="tabpanel" aria-labelledby="tab-picker"
+             data-tab-panel="picker"{{if ne $tab "picker"}} hidden{{end}}>
+      {{template "_station_picker.html" .}}
+    </section>
 
-  <section class="panel">
-    <h2>Streams</h2>
-    <p class="hint">Each stream is its own encoder and mount. The first ticked stream
-      is the default for <code>/listen/{{.item.id}}</code> and the play button. At
-      least one stays on.</p>
-    <div id="streams" class="toggles">
-      {{$streams := .item.streams}}
-      {{range $codec := .codecs}}
-        <label class="toggle">
-          <input type="checkbox" name="stream_codec" value="{{$codec}}"
-                 {{if $streams}}{{if contains $streams $codec}}checked{{end}}{{else}}{{if eq $codec "mp3"}}checked{{end}}{{end}}>
-          <span>{{index $.labels $codec}}</span>
-          <em>/{{$.item.id}}.{{index $.extensions $codec}}</em>
-        </label>
-      {{end}}
-    </div>
-    <p class="hint" id="streams-note" hidden>At least one stream has to stay on.</p>
-  </section>
+    <section class="tabpanel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"
+             data-tab-panel="queue"{{if ne $tab "queue"}} hidden{{end}}>
+      {{template "_station_queue.html" .}}
+    </section>
 
-  <section class="panel">
-    <h2>Listen links</h2>
-    <p class="hint">Give a player the stream URL, or import a playlist so it gets the
-      station name and — where the player reads it — the logo.</p>
-    <p><code>{{.base}}/listen/{{.item.id}}</code> <span class="sub">stream URL</span></p>
-    <p><a href="{{.base}}/{{.item.id}}.m3u">M3U</a>
-      <span class="sub">one station, plain</span></p>
-    <p><a href="{{.base}}/{{.item.id}}.pls">PLS</a>
-      <span class="sub">one station, widely supported</span></p>
-    <p><a href="{{.base}}/{{.item.id}}.xspf">XSPF</a>
-      <span class="sub">one station, title and artwork</span></p>
-    <p><a href="{{.base}}/stations.m3u">All stations (M3U)</a>
-      <span class="sub">logos and groups — Kodi/IPTV</span></p>
-    <p class="hint">Some players name a raw stream URL after the URL itself.
-      Importing a one-station playlist usually gives the station a proper name.</p>
-  </section>
+    <div id="save-result"></div>
+  </form>
+</div>
 
-  <div class="form-actions">
-    <button class="primary" type="submit">Save and rebuild rotation</button>
-  </div>
-  <div id="save-result"></div>
-</form>
+<form id="station-logo-form" method="post" action="/admin/stations/{{.item.id}}/logo"
+      enctype="multipart/form-data" hidden></form>
+<form id="station-delete-form" method="post" action="/admin/stations/{{.item.id}}/delete"
+      data-confirm="Delete the station “{{.item.name}}”? Its history stays on disk." hidden></form>
 
-<form method="post" action="/admin/stations/{{.item.id}}/delete" class="deletebar"
-      data-confirm="Delete the station “{{.item.name}}”? Its history stays on disk.">
-  <span class="sub">Removing a station stops its stream and restarts the audio engine.</span>
-  <button class="danger" type="submit">Delete this station</button>
-</form>
-
-<p class="sub">The counts above describe the saved rules, not unsaved edits.</p>
+<noscript><style>[data-tab-panel][hidden] { display: block !important; }</style></noscript>
 
 <script>
 (function () {
@@ -397,5 +113,6 @@
 
 <script src="/static/multiselect.js"></script>
 <script src="/static/station-library.js"></script>
+<script src="/static/station-tabs.js"></script>
 {{end}}
 {{define "admin_station.html"}}{{template "base.html" .}}{{end}}

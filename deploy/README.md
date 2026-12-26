@@ -75,13 +75,13 @@ http://localhost:8030/listen/main/flac
 
 In the admin:
 
-1. **Library** → *Recheck the library now*. It pages your Navidrome library into a
+1. **Jobs** → *Recheck the library now*. It pages your Navidrome library into a
    local index; a few seconds per thousand tracks.
 2. **Genres** → wait for a *MusicBrainz genres* job, then merge and rename labels
    until the list makes sense to you.
-3. **Stations** → edit **Everything** or add another, tick the genres it should
-   play, and add artists that walk outside them.
-4. **Library** → *Fetch years*, then *Analyze*. The years job resolves each
+3. **Stations** → edit **Everything** or add another, open the **Tracks** tab, tick the
+   genres it should play, and add artists that walk outside them.
+4. **Jobs** → *Fetch years*, then *Analyze*. The years job resolves each
    album's first release (a name search when the tags have no MusicBrainz id); the
    analysis job downloads the ranker weights into `state/models/`, uses the
    extractor built into the worker image, then backfills. Progress and both coverage

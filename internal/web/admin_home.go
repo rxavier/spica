@@ -39,7 +39,7 @@ func renderJobs(w http.ResponseWriter, r *http.Request, errMsg string) {
 	renderFragment(w, r, "_jobs.html", data)
 }
 
-func handleAdminJobsGet(w http.ResponseWriter, r *http.Request) {
+func handleAdminJobsRecent(w http.ResponseWriter, r *http.Request) {
 	renderJobs(w, r, "")
 }
 
@@ -66,7 +66,7 @@ func handleAdminJobsCreate(w http.ResponseWriter, r *http.Request) {
 	renderJobs(w, r, "")
 }
 
-func libraryContext() (map[string]any, error) {
+func jobsContext() (map[string]any, error) {
 	conn, err := state.Conn()
 	if err != nil {
 		return nil, err
@@ -113,13 +113,13 @@ func libraryContext() (map[string]any, error) {
 	}, nil
 }
 
-func handleAdminLibrary(w http.ResponseWriter, r *http.Request) {
-	ctx, err := libraryContext()
+func handleAdminJobsPage(w http.ResponseWriter, r *http.Request) {
+	ctx, err := jobsContext()
 	if err != nil {
-		serverError(w, r, "could not load library overview", err)
+		serverError(w, r, "could not load jobs overview", err)
 		return
 	}
-	renderPage(w, r, http.StatusOK, "admin_library.html", ctx)
+	renderPage(w, r, http.StatusOK, "admin_jobs.html", ctx)
 }
 
 func rebuildMessage(indexed navidrome.IndexResult, counts map[string]int, pruned int) string {

@@ -22,16 +22,35 @@
 <p class="hint">A new station starts on the whole library; set its rules on the next screen.</p>
 <div class="station-list">
   {{range .items}}
-    <div class="station-card">
+    <article class="station-card">
+      <img class="station-logo" src="/logo/{{.id}}.png?v={{.logo_tag}}" alt="">
       <div class="station-main">
-        <div class="station-title">{{.name}} <span class="station-slug">{{.id}}</span></div>
+        <div class="station-title">
+          <a href="/admin/stations/{{.id}}">{{.name}}</a>
+          <span class="station-slug">{{.id}}</span>
+          {{if .live}}<span class="badge in">on air</span>{{else}}<span class="badge muted">off air</span>{{end}}
+        </div>
+        {{if .tagline}}<p class="station-brief">{{.tagline}}</p>{{end}}
+        <p class="station-now">
+          {{if .now}}{{.now}}{{else}}<span class="muted">nothing stamped yet</span>{{end}}
+          <span class="sub">· {{.listeners}} listener{{if ne .listeners 1}}s{{end}}</span>
+        </p>
+        <dl class="station-facts">
+          <div><dt>rotation</dt><dd>{{if .artists}}{{comma .tracks}} tracks · {{.artists}} artists · {{.albums}} albums{{else}}{{comma .tracks}} tracks{{end}}</dd></div>
+          <div><dt>streams</dt><dd>{{.streams}}</dd></div>
+          <div><dt>rules</dt><dd>{{.rules}}</dd></div>
+          <div><dt>picker</dt><dd>{{.picker}}</dd></div>
+        </dl>
       </div>
-      <a class="btn station-edit" href="/admin/stations/{{.id}}">Edit</a>
-    </div>
+      <div class="station-actions">
+        <a class="btn" href="/admin/stations/{{.id}}?tab=queue">Queue</a>
+        <a class="btn primary station-edit" href="/admin/stations/{{.id}}">Edit</a>
+      </div>
+    </article>
   {{else}}
     <p class="sub">No stations yet.</p>
   {{end}}
 </div>
-<p class="sub">Adding, renaming or deleting a station restarts the audio engine for you, which causes a few seconds of silence on every station. The same actions by hand are under <a href="/admin/library">Library → Maintenance</a>.</p>
+<p class="sub">Adding, renaming or deleting a station restarts the audio engine for you, which causes a few seconds of silence on every station. The same actions by hand are under <a href="/admin/jobs">Jobs → Maintenance</a>.</p>
 {{end}}
 {{define "admin_stations.html"}}{{template "base.html" .}}{{end}}

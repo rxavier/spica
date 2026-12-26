@@ -1,7 +1,6 @@
 package web
 
 import (
-	"net/http"
 	"strings"
 
 	"github.com/rxavier/spica/internal/config"
@@ -138,55 +137,25 @@ func pickRows(station *config.Station) []map[string]any {
 	return picks
 }
 
-func stationsQueueView() ([]map[string]any, error) {
-	states := icecast.ListenStates()
-	stations, err := state.Stations()
-	if err != nil {
-		return nil, err
-	}
-	out := make([]map[string]any, 0, len(stations))
-	for _, st := range stations {
-		_, mountState, live := icecast.LiveMount(states, st)
-		listeners := 0
-		if live {
-			listeners = mountState.Listeners
-		}
-		out = append(out, map[string]any{
-			"station": map[string]any{
-				"id":   st.ID,
-				"name": st.Name,
-			},
-			"now":            NowPlaying(st, states),
-			"next":           queueNextTrack(st),
-			"listeners":      listeners,
-			"present_reason": presence.Reason(st.ID, listeners),
-			"picks":          pickRows(st),
-		})
-	}
-	return out, nil
+func stationQueueView(st *config.Station) map[string]any {
+	return buildStationQueueView(st, icecast.ListenStates())
 }
 
-func handleAdminQueue(w http.ResponseWriter, r *http.Request) {
-	views, err := stationsQueueView()
-	if err != nil {
-		serverError(w, r, "could not load stations", err)
-		return
+func buildStationQueueView(st *config.Station, states map[string]icecast.MountState) map[string]any {
+	_, mountState, live := icecast.LiveMount(states, st)
+	listeners := 0
+	if live {
+		listeners = mountState.Listeners
 	}
-	wanted := strings.TrimSpace(queryFirst(r, "station"))
-	var selected map[string]any
-	for _, view := range views {
-		station, _ := view["station"].(map[string]any)
-		if pyStr(station["id"]) == wanted {
-			selected = view
-			break
-		}
+	return map[string]any{
+		"station": map[string]any{
+			"id":   st.ID,
+			"name": st.Name,
+		},
+		"now":            NowPlaying(st, states),
+		"next":           queueNextTrack(st),
+		"listeners":      listeners,
+		"present_reason": presence.Reason(st.ID, listeners),
+		"picks":          pickRows(st),
 	}
-	if selected == nil && len(views) > 0 {
-		selected = views[0]
-	}
-	renderPage(w, r, http.StatusOK, "admin_queue.html", map[string]any{
-		"views": views,
-		"view":  selected,
-		"rows":  queueRows,
-	})
 }
