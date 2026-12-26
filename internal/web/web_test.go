@@ -310,12 +310,30 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 		t.Fatalf("/admin => %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 	for _, target := range []string{
-		"/admin/queue?station=example", "/admin/genres", "/admin/stations",
+		"/admin/jobs", "/admin/genres", "/admin/stations",
 		"/admin/stations/example",
+		"/admin/stations/example?tab=tracks",
+		"/admin/stations/example?tab=picker",
+		"/admin/stations/example?tab=queue",
 	} {
 		rec = e.do(http.MethodGet, target, "", "", cookie)
 		if rec.Code != 200 || rec.Body.Len() == 0 {
 			t.Fatalf("%s => %d body=%s", target, rec.Code, rec.Body.String())
+		}
+	}
+	for _, old := range []string{"/admin/queue?station=example", "/admin/library"} {
+		rec = e.do(http.MethodGet, old, "", "", cookie)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("removed route %s => %d", old, rec.Code)
+		}
+	}
+	listPage := e.do(http.MethodGet, "/admin/stations", "", "", cookie).Body.String()
+	for _, want := range []string{
+		"station-list", "station-facts", "rotation", "streams", "picker",
+		"?tab=queue", "whole library",
+	} {
+		if !strings.Contains(listPage, want) {
+			t.Fatalf("station list missing %q", want)
 		}
 	}
 	formPage := e.do(http.MethodGet, "/admin/stations/example", "", "", cookie).Body.String()
@@ -325,9 +343,29 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 		`name="include_tracks"`, `name="include_artists"`, `name="include_albums"`,
 		`name="artist"`, `name="album"`,
 		`data-options-src="/admin/stations/example/library/options"`,
+		`data-station-tabs`, `data-tab="general"`, `data-tab="tracks"`,
+		`data-tab="picker"`, `data-tab="queue"`, `id="panel-general"`,
+		`id="panel-tracks"`, `id="panel-picker"`, `id="panel-queue"`,
+		`>Tracks</button>`, `>Picker</button>`,
+		"post-hoc filters, just like tags", "Post-hoc filter applied after",
+		`>pick method</label>`, "topK (adds diversity)", "argmax (always top score)",
+		"Both toggles depend on a weighted combination",
+		`<details class="lib-fold">`, `form="station-logo-form"`,
+		`form="station-delete-form"`, "/static/station-tabs.js",
 	} {
 		if !strings.Contains(formPage, want) {
 			t.Fatalf("station form missing %q", want)
+		}
+	}
+	if strings.Contains(formPage, `<details class="lib-fold" open`) {
+		t.Fatal("library table is open by default")
+	}
+	jobsPage := e.do(http.MethodGet, "/admin/jobs", "", "", cookie).Body.String()
+	for _, want := range []string{
+		"<h1>Jobs</h1>", "Recent jobs", `hx-get="/admin/jobs/recent"`,
+	} {
+		if !strings.Contains(jobsPage, want) {
+			t.Fatalf("jobs page missing %q", want)
 		}
 	}
 	/* The track list is lazy-loaded when its dropdown opens, not rendered with
@@ -348,6 +386,11 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	}
 
 	// Admin jobs list/create.
+	rec = e.do(http.MethodGet, "/admin/jobs/recent", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `class="data jobs"`) ||
+		rec.Header().Get("X-Spica-Fragment") != "1" {
+		t.Fatalf("jobs recent => %d hdr=%q body=%s", rec.Code, rec.Header().Get("X-Spica-Fragment"), rec.Body.String())
+	}
 	rec = e.do(http.MethodPost, "/admin/jobs", "kind=refresh", "application/x-www-form-urlencoded", cookie)
 	if rec.Code != 200 {
 		t.Fatalf("job create => %d", rec.Code)
@@ -389,25 +432,25 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 		t.Fatal(err)
 	}
 	cookie := e.login(t)
-	queue := e.do(http.MethodGet, "/admin/queue?station=example", "", "", cookie)
+	queue := e.do(http.MethodGet, "/admin/stations/example?tab=queue", "", "", cookie)
 	if queue.Code != 200 {
-		t.Fatalf("queue => %d", queue.Code)
+		t.Fatalf("queue tab => %d", queue.Code)
 	}
 	page := queue.Body.String()
 	for _, want := range []string{
-		"?station=library", "?station=example", "2026-11-17", "selection: topk",
+		`id="panel-queue"`, "2026-11-17", "selection: topk",
 		"1.500", "raw 2.800", "post 2.100", "best raw 3.000", "Title (2003)",
 		"costs:", "year 0.400", "style anchoring 0.250", "What's next",
 		"penalties evaluated: year, style anchoring, transition, fragment chain",
 		"fragment chain 0.000", "year escape: fired", "style escape: fired", "artist seat: rank 3",
 	} {
 		if !strings.Contains(page, want) {
-			t.Fatalf("queue missing %q", want)
+			t.Fatalf("queue tab missing %q", want)
 		}
 	}
-	library := e.do(http.MethodGet, "/admin/library", "", "", cookie)
+	library := e.do(http.MethodGet, "/admin/jobs", "", "", cookie)
 	if library.Code != 200 {
-		t.Fatalf("library => %d %s", library.Code, library.Body.String())
+		t.Fatalf("jobs => %d %s", library.Code, library.Body.String())
 	}
 	libPage := library.Body.String()
 	for _, want := range []string{
@@ -415,11 +458,11 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 		"Fetch years", "top rank scores", "max rank score", "Audio analysis", "Analyze",
 	} {
 		if !strings.Contains(libPage, want) {
-			t.Fatalf("library missing %q", want)
+			t.Fatalf("jobs page missing %q", want)
 		}
 	}
 	if strings.Contains(libPage, "Automatic audio analysis is paused") {
-		t.Fatal("library paused analysis unexpectedly")
+		t.Fatal("jobs page paused analysis unexpectedly")
 	}
 }
 
@@ -834,7 +877,8 @@ func TestStationLibraryFiltersAndActions(t *testing.T) {
 	page := form.Body.String()
 	for _, want := range []string{
 		"AlphaSong", "BetaSong", "Include all 3", "whole library",
-		"Post-hoc tag ranges from the tagger model. Scores range from 0 to 1;",
+		"Post-hoc filters applied after the rules above",
+		"post-hoc filters, just like tags",
 		`name="include_tracks"`, `hx-post="/admin/stations/example/library`,
 		`id="confirm-dialog"`, `id="library-facets"`,
 	} {
@@ -1579,7 +1623,7 @@ func TestAdminSubtreeRequiresSessionAndRootProcessRoutesAreGone(t *testing.T) {
 	}
 
 	for _, target := range []string{
-		"/admin/jobs", "/admin/library", "/admin/queue", "/admin/stations",
+		"/admin/jobs", "/admin/jobs/recent", "/admin/stations",
 		"/admin/stations/example", "/admin/genres", "/admin/genres/tracks",
 	} {
 		rec := e.do(http.MethodGet, target, "", "")
@@ -2090,7 +2134,6 @@ func TestCorruptStationsConfigSurfacesErrorsWithoutOverwrite(t *testing.T) {
 	}{
 		{http.MethodGet, "/admin/stations", "", ""},
 		{http.MethodGet, "/admin/stations/example", "", ""},
-		{http.MethodGet, "/admin/queue", "", ""},
 		{http.MethodGet, "/admin/stations/example/library", "", ""},
 		{http.MethodPost, "/admin/new-station", "name=New&new_id=new", "application/x-www-form-urlencoded"},
 		{http.MethodPost, "/admin/stations/example", "name=Example&stream_codec=mp3", "application/x-www-form-urlencoded"},

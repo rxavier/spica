@@ -1,0 +1,54 @@
+{{define "_station_picker.html"}}
+<section class="panel">
+  <h2>Picker</h2>
+  <div class="toggles">
+    <label class="toggle"><input type="checkbox" name="always_pick" value="on"
+           {{if get .item "always_pick" true}}checked{{end}}>
+      <span>always program</span></label>
+  </div>
+  <p class="hint">On by default. Off means the picker only runs while a mount is live and somebody is listening; the fallback rotation fills the rest.</p>
+
+  <div class="grid3">
+    <div class="field">
+      <label for="pick_mode">pick method</label>
+      <select id="pick_mode" name="pick_mode">
+        <option value="topk" {{if eqAny .item.pick_mode nil "" "topk"}}selected{{end}}>topK (adds diversity)</option>
+        <option value="argmax" {{if eq .item.pick_mode "argmax"}}selected{{end}}>argmax (always top score)</option>
+      </select>
+    </div>
+    <div class="field">
+      <label for="pick_k">top k</label>
+      <input type="number" id="pick_k" name="pick_k" min="1" max="500" value="{{or .item.pick_k 16}}">
+    </div>
+    <div class="field">
+      <label for="pick_temperature">sampling temperature</label>
+      <input type="number" id="pick_temperature" name="pick_temperature" min="0.05" max="5" step="0.05" value="{{or .item.pick_temperature 0.5}}">
+    </div>
+  </div>
+
+  <div class="grid2">
+    <div>
+      <h3>Repeat penalties</h3>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" name="penalize_artist" value="on"
+               {{if .item.penalize_artist}}checked{{end}}>
+          <span>artist</span></label>
+      </div>
+      <p class="hint">Lowers the score of a candidate whose artist is common in the station's repeat window, weighted toward the newest. Nothing is removed.</p>
+    </div>
+    <div>
+      <h3>Style flow</h3>
+      <div class="toggles">
+        <label class="toggle"><input type="checkbox" name="prevent_style_anchoring" value="on"
+               {{if get .item "prevent_style_anchoring" true}}checked{{end}}>
+          <span>prevent style anchoring</span></label>
+        <label class="toggle"><input type="checkbox" name="penalize_transition" value="on"
+               {{if .item.penalize_transition}}checked{{end}}>
+          <span>smooth transitions</span></label>
+      </div>
+      <p class="hint">Both toggles depend on a weighted combination of the tagger's energy, valence, acousticness and danceability plus BPM. Prevent style anchoring lowers tracks that stay too close to the recent sound: picks near the same style spend a budget; as it empties the penalty grows, and when it is gone the picker must move to a different style. Smooth transitions lower tracks whose weighted combination jumps too far from the track on air. Together they keep the station moving without jarring changes.</p>
+    </div>
+  </div>
+  <p class="hint">Coverage, model health and the jobs behind the picker are on the <a href="/admin/jobs">Jobs</a> page.</p>
+</section>
+{{end}}

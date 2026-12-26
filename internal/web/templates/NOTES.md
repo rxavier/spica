@@ -47,7 +47,7 @@ func loadPage(name string) *template.Template {
 ```
 
 Pages: `station.html`, `login.html`, `admin_stations.html`, `admin_genres.html`,
-`admin_library.html`, `admin_queue.html`, `admin_station.html`.
+`admin_jobs.html`, `admin_station.html`.
 
 Usage:
 
@@ -181,7 +181,9 @@ Base/page context keys:
 - `comma` formats member/track/album counts; some raw counts print as integers
   where Python did (`counts` in explore list, `len counts`, etc.).
 
-### `admin_library.html`
+### `admin_jobs.html`
+
+- The old `admin_library.html` page, renamed Jobs.
 
 - Keys:
   - `coverage`:
@@ -197,10 +199,10 @@ Base/page context keys:
   - `library_tracks` is accepted but not rendered (matches Python template).
 - Percentages are inserted as text and in inline CSS `width: <percent>%`.
 
-### `admin_queue.html`
+### `_station_queue.html`
 
-- Keys: `views []view`, `view view|nil` (selected view; nil/empty → "No stations yet."), optional `rows` int (unused).
-- View shape:
+- Included by `admin_station.html`'s Queue tab; reads `.queue` (one view). The
+  view shape is the old `admin_queue.html` view:
   - `station`: `{id, name}`
   - `now`: `{artist, song, title, album, year}`
   - `next`: `{artist, title, album, year}`
@@ -223,6 +225,7 @@ Base/page context keys:
 - Keys:
   - `item` station record map (see fields below)
   - `preview`: `{tracks int, artists int, albums int, years [2]int|[]int}`
+  - `active_tab string`, `queue map` (see `_station_queue.html`)
     (index 0/1; if index 0 is 0/falsy the year range is omitted)
   - `all_labels`: `[]{label string, n int}` — **Go adaptation**: the Python
     context holds `(label, count)` tuples, which Go templates cannot unpack;
@@ -252,13 +255,17 @@ Base/page context keys:
     shortcut).
   - `streams []string`; empty/nil defaults to `["mp3"]` checked.
   - `logo` string (non-empty shows Remove button via `get .item "logo"`).
-- Forms/JS hooks preserved: `data-multiselect`, `_station_artists.html` include,
-  stream/delete forms, `/static/multiselect.js`, `/static/station-artists.js`.
+- Forms/JS hooks preserved: `data-multiselect`, stream/delete forms,
+  `/static/multiselect.js`, `/static/station-library.js`, `/static/station-tabs.js`.
+- Tabs: `.active_tab` picks the visible panel (`general`, `tracks`, `picker`,
+  `queue`). The form wraps all panels; the logo and delete forms live outside it
+  and their controls reference them with `form="..."`.
 
 ### `admin_stations.html`
 
-- Keys: `items []{id, name}`, optional `query map[string]string` (`deleted`,
-  `error`). `stations` is passed by Python but unused by template.
+- Keys: `items []station`, optional `query map[string]string` (`deleted`, `error`).
+- Station rows include `{id, name, tagline, logo_tag, live, listeners, now,
+  tracks, artists, albums, streams, rules, picker}` for the richer list view.
 
 ### `login.html`
 

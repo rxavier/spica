@@ -128,12 +128,11 @@ func Handler() http.Handler {
 
 	// Operator console and process API: one fail-closed subtree.
 	adminMux := http.NewServeMux()
-	adminMux.HandleFunc("GET /admin/jobs", handleAdminJobsGet)
+	adminMux.HandleFunc("GET /admin/jobs", handleAdminJobsPage)
+	adminMux.HandleFunc("GET /admin/jobs/recent", handleAdminJobsRecent)
 	adminMux.HandleFunc("POST /admin/jobs", handleAdminJobsCreate)
-	adminMux.HandleFunc("GET /admin/library", handleAdminLibrary)
 	adminMux.HandleFunc("POST /admin/rebuild", handleAdminRebuild)
 	adminMux.HandleFunc("POST /admin/reload", handleAdminReload)
-	adminMux.HandleFunc("GET /admin/queue", handleAdminQueue)
 	adminMux.HandleFunc("GET /admin/stations", handleAdminStations)
 	adminMux.HandleFunc("POST /admin/new-station", handleAdminStationCreate)
 	adminMux.HandleFunc("GET /admin/stations/{station_id}/library", handleAdminStationLibraryGet)

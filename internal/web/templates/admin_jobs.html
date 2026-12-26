@@ -1,7 +1,7 @@
-{{define "title"}}Library{{end}}
+{{define "title"}}Jobs{{end}}
 {{define "main_class"}}studio{{end}}
 {{define "body"}}
-<h1>Library</h1>
+<h1>Jobs</h1>
 <p class="sub">What the picker can use right now, and the one job behind each number. Every job is resumable and only fills gaps.</p>
 
 <h2>How the picker works</h2>
@@ -138,8 +138,8 @@
 <div id="action-result"></div>
 
 <h2>Recent jobs</h2>
-<div id="jobs" hx-get="/admin/jobs" hx-trigger="every 5s [document.visibilityState === 'visible']" hx-swap="innerHTML">
+<div id="jobs" hx-get="/admin/jobs/recent" hx-trigger="every 5s [document.visibilityState === 'visible']" hx-swap="innerHTML">
   {{template "_jobs.html" .}}
 </div>
 {{end}}
-{{define "admin_library.html"}}{{template "base.html" .}}{{end}}
+{{define "admin_jobs.html"}}{{template "base.html" .}}{{end}}

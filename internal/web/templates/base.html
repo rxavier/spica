@@ -39,8 +39,7 @@
            hx-select:inherited="main.shell" hx-swap:inherited="outerHTML transition:true show:none"
            hx-push-url:inherited="true">
         <a href="/admin/stations"{{if hasPrefix $here "/admin/stations"}} class="on" aria-current="page"{{end}}>stations</a>
-        <a href="/admin/queue"{{if hasPrefix $here "/admin/queue"}} class="on" aria-current="page"{{end}}>queue</a>
-        <a href="/admin/library"{{if hasPrefix $here "/admin/library"}} class="on" aria-current="page"{{end}}>library</a>
+        <a href="/admin/jobs"{{if hasPrefix $here "/admin/jobs"}} class="on" aria-current="page"{{end}}>jobs</a>
         <a href="/admin/genres"{{if hasPrefix $here "/admin/genres"}} class="on" aria-current="page"{{end}}>genres</a>
         {{/* Signing out is a normal POST: a boosted swap would leave the console's
              nav around the login form. */}}
