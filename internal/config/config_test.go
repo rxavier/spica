@@ -36,8 +36,8 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	raw := map[string]any{"stations": []any{
 		map[string]any{
 			"id": "a", "name": "A",
-			"always_pick": nil, "penalize_year": nil,
-			"pick_k": "7", "pick_temperature": "1.25",
+			"always_pick": nil,
+			"pick_k":      "7", "pick_temperature": "1.25",
 			"streams":        []any{map[string]any{"codec": "opus"}, "mp3", "bogus"},
 			"tags":           []any{" Indie ", nil, "indie", "Post-Punk"},
 			"include_genres": []any{"Rock"}, "exclude_genres": []any{"Pop"},
@@ -64,8 +64,8 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := stations[0]
-	if st.AlwaysPickVal || st.PenalizeYearVal {
-		t.Fatalf("null booleans must be false: always=%v year=%v", st.AlwaysPickVal, st.PenalizeYearVal)
+	if st.AlwaysPickVal {
+		t.Fatalf("null booleans must be false: always=%v", st.AlwaysPickVal)
 	}
 	if st.PickK != 7 || st.PickTemperature != 1.25 {
 		t.Fatalf("numeric coercion: k=%d temp=%v", st.PickK, st.PickTemperature)
@@ -108,19 +108,33 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 		t.Fatalf("exclude_tracks normalize: %v", st.ExcludeTracks)
 	}
 	legacy, err := StationFromMap(map[string]any{
-		"id": "old", "name": "Old", "exclude_instrumental": true,
+		"id": "old", "name": "Old",
 	})
 	if err != nil {
 		t.Fatal(err)
-	}
-	if r, ok := legacy.TagRanges["instrumentalness"]; !ok || r.Min != nil || r.Max == nil || *r.Max != 0.8 {
-		t.Fatalf("legacy exclude_instrumental should become instrumentalness max 0.8: %+v", legacy.TagRanges)
 	}
 	if fmt.Sprint(legacy.Streams) != "[mp3]" || fmt.Sprint(legacy.StreamSet) != "[mp3]" {
 		t.Fatalf("missing streams should default to mp3: streams=%v stream_set=%v", legacy.Streams, legacy.StreamSet)
 	}
 	if got := (&Station{ID: "x"}).Mount(); got != "/x.mp3" {
 		t.Fatalf("empty stream set Mount()=%q", got)
+	}
+}
+
+func TestVibeDefaultsOnAndCanBeDisabled(t *testing.T) {
+	on, err := StationFromMap(map[string]any{"id": "vibe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.PenalizeVibeVal {
+		t.Fatal("vibe penalty should default on")
+	}
+	off, err := StationFromMap(map[string]any{"id": "vibe-off", "penalize_vibe": false})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.PenalizeVibeVal {
+		t.Fatal("explicit penalize_vibe=false should disable it")
 	}
 }
 

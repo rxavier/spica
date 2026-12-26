@@ -250,7 +250,7 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 			}
 		}
 	}
-	p, err := picker.PickNext(lib, st, loopRNG, nil, queuedIDs, nil, true, func(s string) { log.Print(s) })
+	p, err := picker.PickNext(lib, st, loopRNG, nil, queuedIDs, true, func(s string) { log.Print(s) })
 	if err != nil || p == nil {
 		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — playlist continues"})
 		return

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/tags"
 )
@@ -38,8 +37,6 @@ func TestEraBucketsEqualPopulation(t *testing.T) {
 }
 
 func TestAxisPenaltyCaps(t *testing.T) {
-	almost(t, AxisPenalty("genre", RepeatWindow, RepeatWindow), Cap, 1e-9)
-	almost(t, AxisPenalty("year", 400, RepeatWindow), Cap, 1e-9)
 	almost(t, AxisPenalty("track", 1, RepeatWindow), 2.0, 1e-9)
 	almost(t, AxisPenalty("artist", 4, 80), 4.0, 1e-9)
 }
@@ -60,8 +57,7 @@ func TestShapeSmall(t *testing.T) {
 	}
 	s := ShapeOf(rows)
 	if s.Artists != 4 || s.ArtistWindow != 12 || s.TrackWindow != 48 || s.HalfLife != 15 ||
-		s.TrackRepeatWindow != 96 || s.TrackHalfLife != 29 ||
-		s.EscapeShort != 1 || s.EscapeLong != 3 || s.EscapeRadius != 2 || s.EscapeCooldown != 6 {
+		s.TrackRepeatWindow != 96 || s.TrackHalfLife != 29 {
 		t.Fatalf("unexpected shape %+v", s)
 	}
 }
@@ -133,46 +129,33 @@ func TestTrackCountsWeights(t *testing.T) {
 }
 
 func TestEnabledOrder(t *testing.T) {
-	yes := true
-	no := false
-	off := &config.Station{PenalizeYearVal: false, PenalizeArtistVal: false}
-	if got := Enabled(off); len(got) != 0 {
-		t.Fatalf("got %v", got)
+	yearOnly := &config.Station{PenalizeArtistVal: false}
+	if got := Enabled(yearOnly); len(got) != 1 || got[0] != "year" {
+		t.Fatalf("year should always be enabled: %v", got)
 	}
-	both := &config.Station{PenalizeGenreVal: yes, PenalizeYearVal: yes, PenalizeArtistVal: yes}
+	both := &config.Station{PenalizeArtistVal: true}
 	got := Enabled(both)
-	if len(got) != 3 || got[0] != "genre" || got[1] != "year" || got[2] != "artist" {
+	if len(got) != 2 || got[0] != "year" || got[1] != "artist" {
 		t.Fatalf("got %v", got)
 	}
-	_ = no
 }
 
-func TestGenrePenaltyUsesCanonicalAliases(t *testing.T) {
-	oldState := config.StateDir
-	config.StateDir = t.TempDir()
-	genres.ResetCache()
-	t.Cleanup(func() {
-		config.StateDir = oldState
-		genres.ResetCache()
-	})
-	if err := genres.AddAlias("Nu Disco", "Electronic"); err != nil {
-		t.Fatal(err)
-	}
+func TestArtistPenaltyUsesNormalisedKey(t *testing.T) {
 	byID := map[string]*model.Track{
-		"a": {ID: "a", Genre: "Nu Disco"},
-		"b": {ID: "b", Genre: "Electronic"},
-		"c": {ID: "c", Genre: "Rock"},
+		"a": {ID: "a", AlbumArtist: "Björk"},
+		"b": {ID: "b", AlbumArtist: "Bjork"},
+		"c": {ID: "c", AlbumArtist: "Other"},
 	}
-	counts := ComputeRecentCounts([]string{"a"}, byID, EraBuckets{}, 1)
-	if len(counts.Genre) != 1 {
-		t.Fatalf("recent genre counts = %v", counts.Genre)
+	counts := ComputeRecentCounts([]string{"a"}, byID, 1)
+	if len(counts) != 1 {
+		t.Fatalf("recent artist counts = %v", counts)
 	}
 	rows := []*model.Track{byID["a"], byID["b"], byID["c"]}
-	pen := PenaltyForRows(rows, counts, EraBuckets{}, []string{"genre"}, RepeatWindow)
-	want := AxisPenalty("genre", 1, RepeatWindow)
+	pen := PenaltyForRows(rows, counts, RepeatWindow)
+	want := AxisPenalty("artist", 1, RepeatWindow)
 	almost(t, pen[0], want, 1e-9)
 	almost(t, pen[1], want, 1e-9)
 	if pen[2] != 0 {
-		t.Fatalf("unrelated genre penalized: %v", pen[2])
+		t.Fatalf("unrelated artist penalized: %v", pen[2])
 	}
 }

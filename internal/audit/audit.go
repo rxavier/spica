@@ -132,15 +132,24 @@ type Example struct {
 }
 
 // Run audits one station's pick log against its play history.
-func Run(station *config.Station, lib *picker.Library, limit int) Result {
+func Run(station *config.Station, lib *picker.Library, limit int) (Result, error) {
 	picks := loadRecords(station.PicksFile())
 	plays := loadRecords(station.HistoryFile())
 	if limit > 0 && len(picks) > limit {
 		picks = picks[len(picks)-limit:]
 	}
-	tagMap := lib.Tags()
-	bpm := lib.BPM()
-	scale := lib.TransitionScale(station)
+	tagMap, err := lib.Tags()
+	if err != nil {
+		return Result{}, err
+	}
+	bpm, err := lib.BPM()
+	if err != nil {
+		return Result{}, err
+	}
+	scale, err := lib.TransitionScale(station)
+	if err != nil {
+		return Result{}, err
+	}
 	var oldCosts, newCosts []float64
 	top1Changes, lostTopK, gainedTopK, audited := 0, 0, 0, 0
 	examples := make([]Example, 0)
@@ -265,7 +274,7 @@ func Run(station *config.Station, lib *picker.Library, limit int) Result {
 		OldMedian: stats.Median(oldCosts), NewMedian: stats.Median(newCosts),
 		Increased: increased, Top1Changes: top1Changes,
 		LostTopK: lostTopK, GainedTopK: gainedTopK, Examples: examples,
-	}
+	}, nil
 }
 
 func (r Result) JSON() map[string]any {

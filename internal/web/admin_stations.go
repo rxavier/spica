@@ -296,10 +296,9 @@ type stationFormData struct {
 	pickK              string
 	pickTemperature    string
 	alwaysPick         string
-	penalizeGenre      string
-	penalizeYear       string
 	penalizeArtist     string
 	penalizeTransition string
+	penalizeVibe       string
 	cuePreset          string
 	cueMaxIntroTrim    string
 	cueMaxOutroTrim    string
@@ -355,10 +354,9 @@ func stationFormFromRequest(r *http.Request) stationFormData {
 		pickK:              postValue(r, "pick_k"),
 		pickTemperature:    postValue(r, "pick_temperature"),
 		alwaysPick:         postValue(r, "always_pick"),
-		penalizeGenre:      postValue(r, "penalize_genre"),
-		penalizeYear:       postValue(r, "penalize_year"),
 		penalizeArtist:     postValue(r, "penalize_artist"),
 		penalizeTransition: postValue(r, "penalize_transition"),
+		penalizeVibe:       postValue(r, "penalize_vibe"),
 		cuePreset:          postValue(r, "cue_preset"),
 		cueMaxIntroTrim:    postValue(r, "cue_max_intro_trim"),
 		cueMaxOutroTrim:    postValue(r, "cue_max_outro_trim"),
@@ -519,7 +517,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	beforeTags := config.ParseTags(item["tags"])
 
 	for _, key := range []string{
-		"description", "popularity", "exclude_instrumental", "saved_at",
+		"description", "popularity", "saved_at",
 	} {
 		delete(item, key)
 	}
@@ -563,10 +561,9 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["pick_k"] = pickK(f.pickK)
 	item["pick_temperature"] = pickTemperature(f.pickTemperature)
 	item["always_pick"] = flagValue(f.alwaysPick)
-	item["penalize_genre"] = flagValue(f.penalizeGenre)
-	item["penalize_year"] = flagValue(f.penalizeYear)
 	item["penalize_artist"] = flagValue(f.penalizeArtist)
 	item["penalize_transition"] = flagValue(f.penalizeTransition)
+	item["penalize_vibe"] = flagValue(f.penalizeVibe)
 	item["cue_preset"] = cuePreset(f.cuePreset)
 	item["cue_max_intro_trim"] = cueSeconds(f.cueMaxIntroTrim, 3600)
 	item["cue_max_outro_trim"] = cueSeconds(f.cueMaxOutroTrim, 3600)
@@ -817,10 +814,9 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		"pick_k":              config.DefaultPickK,
 		"pick_temperature":    config.DefaultPickTemperature,
 		"always_pick":         true,
-		"penalize_genre":      false,
-		"penalize_year":       true,
 		"penalize_artist":     true,
 		"penalize_transition": false,
+		"penalize_vibe":       true,
 		"cue_preset":          "standard",
 		"year_from":           nil,
 		"year_to":             nil,

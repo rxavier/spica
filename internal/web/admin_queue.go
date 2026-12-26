@@ -129,6 +129,7 @@ func pickRows(station *config.Station) []map[string]any {
 			"ceiling":        entry["ceiling"],
 			"penalty_detail": penaltyDetail,
 			"year_escape":    macroTruthy(entry["year_escape"]),
+			"vibe_escape":    macroTruthy(entry["vibe_escape"]),
 			"artist_rank":    artistRank,
 			"penalties":      penalties,
 			"top":            top,

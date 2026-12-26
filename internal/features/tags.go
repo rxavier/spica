@@ -53,12 +53,19 @@ func featureStoreStamp() string {
 }
 
 // CurrentTags returns every track's tag vector for the installed tagger model
+// id. Errors are discarded; callers that need them should use CurrentTagsE.
+func CurrentTags(modelID string) map[string][]float32 {
+	data, _ := CurrentTagsE(modelID)
+	return data
+}
+
+// CurrentTagsE returns every track's tag vector for the installed tagger model
 // id. The result is cached for a minute and keyed by the feature-store file
 // stamp and model id. The map and its slices are shared; callers must treat
 // them as read-only.
-func CurrentTags(modelID string) map[string][]float32 {
+func CurrentTagsE(modelID string) (map[string][]float32, error) {
 	if modelID == "" {
-		return nil
+		return nil, nil
 	}
 	key := featureStoreStamp() + "|" + modelID
 	now := time.Now()
@@ -66,27 +73,31 @@ func CurrentTags(modelID string) map[string][]float32 {
 	if currentTagsCache.loaded && currentTagsCache.key == key && now.Sub(currentTagsCache.at) <= currentTagsTTL {
 		data := currentTagsCache.data
 		currentTagsCache.Unlock()
-		return data
+		return data, nil
 	}
 	currentTagsCache.Unlock()
 
-	var out map[string][]float32
 	conn, err := Connect("", false, true)
-	if err == nil && conn != nil {
-		raw, qerr := TagsByTrack(conn, TagVersion(modelID))
-		_ = conn.Close()
-		if qerr == nil {
-			out = make(map[string][]float32, len(raw))
-			for trackID, vals := range raw {
-				slice := make([]float32, len(vals))
-				copy(slice, vals[:])
-				out[trackID] = slice
-			}
-		}
+	if err != nil {
+		return nil, err
+	}
+	if conn == nil {
+		return nil, nil
+	}
+	raw, err := TagsByTrack(conn, TagVersion(modelID))
+	_ = conn.Close()
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]float32, len(raw))
+	for trackID, vals := range raw {
+		slice := make([]float32, len(vals))
+		copy(slice, vals[:])
+		out[trackID] = slice
 	}
 
 	if featureStoreStamp()+"|"+modelID != key {
-		return out
+		return out, nil
 	}
 	currentTagsCache.Lock()
 	if currentTagsCache.loaded && currentTagsCache.key == key && time.Since(currentTagsCache.at) <= currentTagsTTL {
@@ -98,7 +109,7 @@ func CurrentTags(modelID string) map[string][]float32 {
 		currentTagsCache.data = out
 	}
 	currentTagsCache.Unlock()
-	return out
+	return out, nil
 }
 
 func PendingTags(conn *sql.DB, version string) (int, error) {

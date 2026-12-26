@@ -120,18 +120,28 @@ func meanWindow(values []float64, lo, hi int) *float64 {
 }
 
 type options struct {
-	steps  int
-	seed   int64
-	start  []string
-	escape bool
-	chain  bool
-	minP   float64
-	pool   int
+	steps        int
+	seed         int64
+	start        []string
+	chain        bool
+	minP         float64
+	pool         int
+	vibeBudget   float64
+	vibeMovement float64
+	vibeHalfLife float64
+	vibeWindow   int
+	yearBudget   float64
+	yearMovement float64
+	yearHalfLife float64
+	yearWindow   int
 }
 
 // Run simulates ordinary picker picks and returns the Python-compatible report.
 func Run(station *config.Station, lib *picker.Library, opts options) (map[string]any, error) {
-	embeddings := lib.Embeddings()
+	embeddings, err := lib.Embeddings()
+	if err != nil {
+		return nil, err
+	}
 	if embeddings == nil {
 		return nil, fmt.Errorf("no embeddings: run the analysis job first")
 	}
@@ -149,33 +159,52 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			history = append(history, copyEntry)
 		}
 	}
-	var pickOpts *picker.PickOptions
+	vibeParams := picker.DefaultVibeParams()
+	if opts.vibeBudget > 0 {
+		vibeParams.Capacity = opts.vibeBudget
+	}
+	if opts.vibeMovement > 0 {
+		vibeParams.Movement = opts.vibeMovement
+	}
+	if opts.vibeHalfLife > 0 {
+		vibeParams.HalfLife = opts.vibeHalfLife
+	}
+	if opts.vibeWindow > 0 {
+		vibeParams.Window = opts.vibeWindow
+	}
+	yearParams := picker.YearParams{
+		Movement: opts.yearMovement,
+		Capacity: opts.yearBudget,
+		HalfLife: opts.yearHalfLife,
+		Window:   opts.yearWindow,
+	}
+	pickOpts := &picker.PickOptions{Vibe: &vibeParams, Year: &yearParams}
 	if opts.minP > 0 {
 		poolSize := opts.pool
 		if poolSize < 1 {
 			poolSize = 64
 		}
-		pickOpts = &picker.PickOptions{
-			TopCandidates: func(scores []float32, st *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int {
-				if rows == nil || st.PickMode != "topk" {
-					return picker.TopCandidates(scores, st, rows, rng, artists)
-				}
-				k := poolSize
-				if k > len(scores) {
-					k = len(scores)
-				}
-				return picker.Diverse(scores, rows, k, rng, artists)
-			},
-			Draw: func(scores []float32, top []int, st *config.Station, rng *rand.Rand) int {
-				return picker.DrawWithMinP(scores, top, st, rng, opts.minP)
-			},
+		pickOpts.TopCandidates = func(scores []float32, st *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int {
+			if rows == nil || st.PickMode != "topk" {
+				return picker.TopCandidates(scores, st, rows, rng, artists)
+			}
+			k := poolSize
+			if k > len(scores) {
+				k = len(scores)
+			}
+			return picker.Diverse(scores, rows, k, rng, artists)
+		}
+		pickOpts.Draw = func(scores []float32, top []int, st *config.Station, rng *rand.Rand) int {
+			return picker.DrawWithMinP(scores, top, st, rng, opts.minP)
 		}
 	}
+	shape := lib.ShapeOf(station)
+	historyLimit := max(shape.TrackRepeatWindow, shape.RepeatWindow,
+		shape.TrackWindow, shape.ArtistWindow, 64)
 	rng := rand.New(rand.NewSource(opts.seed))
 	picks := make([]*picker.Pick, 0, opts.steps)
 	for i := 0; i < opts.steps; i++ {
-		escape := opts.escape
-		pick, err := picker.PickNextWithOptions(lib, station, rng, history, []string{}, &escape, opts.chain, nil, pickOpts)
+		pick, err := picker.PickNextWithOptions(lib, station, rng, history, []string{}, opts.chain, nil, pickOpts)
 		if err != nil {
 			return nil, err
 		}
@@ -183,16 +212,32 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			break
 		}
 		picks = append(picks, pick)
-		history = append(history, map[string]any{"id": pick.Track.ID})
+		entry := map[string]any{"id": pick.Track.ID}
+		if pick.YearEscape {
+			entry["year_escape"] = true
+		}
+		if pick.VibeEscape {
+			entry["vibe_escape"] = true
+		}
+		history = append(history, entry)
+		if len(history) > historyLimit {
+			history = append([]map[string]any(nil), history[len(history)-historyLimit:]...)
+		}
 	}
 
 	ids := make([]string, len(picks))
 	for i, p := range picks {
 		ids[i] = p.Track.ID
 	}
-	artists := lib.ArtistsByIDs(ids)
+	artists, err := lib.ArtistsByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
 	labels := lib.LabelsByTrack()
-	tracksByID := lib.TracksByIDs(ids)
+	tracksByID, err := lib.TracksByIDs(ids)
+	if err != nil {
+		return nil, err
+	}
 	durations := map[string]int{}
 	for id, row := range tracksByID {
 		durations[id] = row.Duration
@@ -235,6 +280,74 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		for _, v := range vectors {
 			toFirst = append(toFirst, cosine(vectors[0], v))
 		}
+	}
+	tagMap, err := lib.Tags()
+	if err != nil {
+		return nil, err
+	}
+	bpmMap, err := lib.BPM()
+	if err != nil {
+		return nil, err
+	}
+	movementScale, err := lib.TransitionScale(station)
+	if err != nil {
+		return nil, err
+	}
+	movements := make([]float64, 0, len(ids))
+	for i := 1; i < len(ids); i++ {
+		if d, ok := picker.VibeDistance(ids[i-1], ids[i], tagMap, bpmMap, &movementScale, nil); ok {
+			movements = append(movements, d)
+		}
+	}
+	yearSteps := make([]float64, 0, len(ids))
+	for i := 1; i < len(ids); i++ {
+		a, b := tracksByID[ids[i-1]], tracksByID[ids[i]]
+		if a == nil || b == nil {
+			continue
+		}
+		ya, yb := picker.EffectiveYear(a), picker.EffectiveYear(b)
+		if ya > 0 && yb > 0 {
+			d := ya - yb
+			if d < 0 {
+				d = -d
+			}
+			yearSteps = append(yearSteps, float64(d))
+		}
+	}
+	vibeFires, vibePenalized := 0, 0
+	vibePenSum, vibePenMax := 0.0, 0.0
+	yearFires, yearPenalized := 0, 0
+	yearPenSum, yearPenMax := 0.0, 0.0
+	for _, p := range picks {
+		if p.VibeEscape {
+			vibeFires++
+		}
+		if p.YearEscape {
+			yearFires++
+		}
+		if v, ok := p.PenaltyDetail["vibe"]; ok {
+			if v > 0 {
+				vibePenalized++
+			}
+			vibePenSum += v
+			if v > vibePenMax {
+				vibePenMax = v
+			}
+		}
+		if v, ok := p.PenaltyDetail["year"]; ok {
+			if v > 0 {
+				yearPenalized++
+			}
+			yearPenSum += v
+			if v > yearPenMax {
+				yearPenMax = v
+			}
+		}
+	}
+	vibePenMean, yearPenMean := 0.0, 0.0
+	if len(picks) > 0 {
+		vibePenMean = vibePenSum / float64(len(picks))
+		yearPenMean = yearPenSum / float64(len(picks))
 	}
 	artistSeq := make([]string, len(ids))
 	for i, id := range ids {
@@ -287,7 +400,6 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			pickLabels[label]++
 		}
 	}
-	shape := lib.ShapeOf(station)
 	strategies := map[string]int{}
 	covSum := 0.0
 	seats := make([]any, 0, len(picks))
@@ -329,6 +441,9 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	if station.PenalizeTransitionVal() {
 		penaltyLabels = append(penaltyLabels, "transition")
 	}
+	if station.PenalizeVibeVal {
+		penaltyLabels = append(penaltyLabels, "vibe")
+	}
 	var sampler any
 	if opts.minP > 0 {
 		sampler = map[string]any{"min_p": opts.minP, "pool": opts.pool}
@@ -350,17 +465,33 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		"distinct_artists": len(distinctArtists), "distinct_tracks": len(distinctTracks),
 		"artist_min_gap": nullableInt(artistGap), "artist_repeats": artistRepeats,
 		"track_min_gap": nullableInt(trackGap), "track_repeats": trackRepeats,
-		"longest_label_streak":  best,
-		"pick_label_entropy":    picker.Round3(entropy(pickLabels)),
-		"station_label_entropy": picker.Round3(entropy(stationLabels)),
-		"top_pick_labels":       countRowsToPairs(topCounts(pickLabels, 8)),
-		"top_station_labels":    countRowsToPairs(topCounts(stationLabels, 8)),
-		"cosine_consecutive":    meanWindow(consecutive, 0, len(consecutive)),
-		"cosine_to_first_head":  meanWindow(toFirst, 0, 10),
-		"cosine_to_first_mid":   meanWindow(toFirst, 10, 50),
-		"cosine_to_first_tail":  meanWindow(toFirst, 50, len(toFirst)),
-		"cosine_to_first_last":  nil,
-		"penalties":             penaltyLabels, "penalized_picks": penalized,
+		"longest_label_streak":      best,
+		"pick_label_entropy":        picker.Round3(entropy(pickLabels)),
+		"station_label_entropy":     picker.Round3(entropy(stationLabels)),
+		"top_pick_labels":           countRowsToPairs(topCounts(pickLabels, 8)),
+		"top_station_labels":        countRowsToPairs(topCounts(stationLabels, 8)),
+		"cosine_consecutive":        meanWindow(consecutive, 0, len(consecutive)),
+		"cosine_to_first_head":      meanWindow(toFirst, 0, 10),
+		"cosine_to_first_mid":       meanWindow(toFirst, 10, 50),
+		"cosine_to_first_tail":      meanWindow(toFirst, 50, len(toFirst)),
+		"cosine_to_first_last":      nil,
+		"tag_movement_consecutive":  meanWindow(movements, 0, len(movements)),
+		"tag_movement_head":         meanWindow(movements, 0, 50),
+		"tag_movement_mid":          meanWindow(movements, 50, 100),
+		"tag_movement_tail":         meanWindow(movements, 100, len(movements)),
+		"year_movement_consecutive": meanWindow(yearSteps, 0, len(yearSteps)),
+		"year_movement_head":        meanWindow(yearSteps, 0, 50),
+		"year_movement_mid":         meanWindow(yearSteps, 50, 100),
+		"year_movement_tail":        meanWindow(yearSteps, 100, len(yearSteps)),
+		"vibe_escape_fires":         vibeFires,
+		"vibe_penalized_picks":      vibePenalized,
+		"vibe_penalty_mean":         picker.Round3(vibePenMean),
+		"vibe_penalty_max":          picker.Round3(vibePenMax),
+		"year_escape_fires":         yearFires,
+		"year_penalized_picks":      yearPenalized,
+		"year_penalty_mean":         picker.Round3(yearPenMean),
+		"year_penalty_max":          picker.Round3(yearPenMax),
+		"penalties":                 penaltyLabels, "penalized_picks": penalized,
 		"artist_window": shape.ArtistWindow, "track_window": shape.TrackWindow,
 		"repeat_window": shape.RepeatWindow, "half_life": shape.HalfLife,
 		"top_genres": topGenres, "top_eras": topEras,
@@ -411,6 +542,18 @@ func reportText(result map[string]any) string {
 	fmt.Fprintf(&b, "  cosine: consecutive %v, head %v mid %v tail %v last %v\n",
 		result["cosine_consecutive"], result["cosine_to_first_head"],
 		result["cosine_to_first_mid"], result["cosine_to_first_tail"], result["cosine_to_first_last"])
+	fmt.Fprintf(&b, "  tag movement: consecutive %v, head %v mid %v tail %v\n",
+		result["tag_movement_consecutive"], result["tag_movement_head"],
+		result["tag_movement_mid"], result["tag_movement_tail"])
+	fmt.Fprintf(&b, "  year movement: consecutive %v, head %v mid %v tail %v\n",
+		result["year_movement_consecutive"], result["year_movement_head"],
+		result["year_movement_mid"], result["year_movement_tail"])
+	fmt.Fprintf(&b, "  vibe: %v escape fires, %v/%v penalized, mean penalty %v max %v\n",
+		result["vibe_escape_fires"], result["vibe_penalized_picks"], result["steps"],
+		result["vibe_penalty_mean"], result["vibe_penalty_max"])
+	fmt.Fprintf(&b, "  year: %v escape fires, %v/%v penalized, mean penalty %v max %v\n",
+		result["year_escape_fires"], result["year_penalized_picks"], result["steps"],
+		result["year_penalty_mean"], result["year_penalty_max"])
 	fmt.Fprintf(&b, "  windows: artist %v / track %v / repeat %v (half-life %v)\n",
 		result["artist_window"], result["track_window"], result["repeat_window"], result["half_life"])
 	penalties, _ := result["penalties"].([]string)
@@ -433,11 +576,17 @@ func Main(args []string) int {
 	mode := fs.String("mode", "", "topk or argmax")
 	k := fs.Int("k", 0, "top k")
 	temperature := fs.Float64("temperature", -1, "sampling temperature")
-	penalizeGenre := fs.Bool("penalize-genre", false, "")
-	penalizeYear := fs.Bool("penalize-year", false, "")
 	penalizeArtist := fs.Bool("penalize-artist", false, "")
 	penalizeTransition := fs.Bool("penalize-transition", false, "")
-	yearEscape := fs.Bool("year-escape", false, "")
+	penalizeVibe := fs.Bool("penalize-vibe", false, "")
+	vibeBudget := fs.Float64("vibe-budget", 0, "")
+	vibeMovement := fs.Float64("vibe-movement", 0, "")
+	vibeHalfLife := fs.Float64("vibe-half-life", 0, "")
+	vibeWindow := fs.Int("vibe-window", 0, "")
+	yearBudget := fs.Float64("year-budget", 0, "")
+	yearMovement := fs.Float64("year-movement", 0, "")
+	yearHalfLife := fs.Float64("year-half-life", 0, "")
+	yearWindow := fs.Int("year-window", 0, "")
 	noChain := fs.Bool("no-chain", false, "")
 	minP := fs.Float64("min-p", 0, "")
 	pool := fs.Int("pool", 64, "")
@@ -475,17 +624,14 @@ func Main(args []string) int {
 	if *temperature >= 0 {
 		st.PickTemperature = *temperature
 	}
-	if *penalizeGenre {
-		st.PenalizeGenreVal = true
-	}
-	if *penalizeYear {
-		st.PenalizeYearVal = true
-	}
 	if *penalizeArtist {
 		st.PenalizeArtistVal = true
 	}
 	if *penalizeTransition {
 		st.PenalizeTransition = true
+	}
+	if *penalizeVibe {
+		st.PenalizeVibeVal = true
 	}
 	var start []string
 	for _, part := range strings.Split(*startRaw, ",") {
@@ -499,8 +645,12 @@ func Main(args []string) int {
 		return 1
 	}
 	result, err := Run(&st, picker.NewLibrary(conn), options{
-		steps: *steps, seed: *seed, start: start, escape: *yearEscape,
+		steps: *steps, seed: *seed, start: start,
 		chain: !*noChain, minP: *minP, pool: *pool,
+		vibeBudget: *vibeBudget, vibeMovement: *vibeMovement,
+		vibeHalfLife: *vibeHalfLife, vibeWindow: *vibeWindow,
+		yearBudget: *yearBudget, yearMovement: *yearMovement,
+		yearHalfLife: *yearHalfLife, yearWindow: *yearWindow,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

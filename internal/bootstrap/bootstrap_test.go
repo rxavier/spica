@@ -102,7 +102,6 @@ func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
       "pick_k": 16,
       "pick_temperature": 0.5,
       "always_pick": true,
-      "penalize_year": true,
       "penalize_artist": true,
       "year_from": null,
       "year_to": null

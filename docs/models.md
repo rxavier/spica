@@ -119,8 +119,7 @@ inference.
   same train-split mean/std.
 - **In Spica:** the worker runs the tagger alongside analysis and stores the
   six outputs. Stations expose all six as post-hoc ranges and the library table
-  shows them as columns and filters (including instrumentalness; the legacy
-  `exclude_instrumental` flag loads as an instrumentalness ≤ 0.8 range). The
+  shows them as columns and filters. The
   picker uses energy, valence, acousticness and danceability for the transition
   penalty; BPM comes directly from Essentia. The weights are fetched into
   `state/models/tagger`.

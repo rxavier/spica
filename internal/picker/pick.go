@@ -14,6 +14,7 @@ type Pick struct {
 	Year          *int
 	PenaltyDetail map[string]float64
 	YearEscape    bool
+	VibeEscape    bool
 	ArtistRank    *int
 	Candidates    int
 	Penalties     []string
@@ -49,6 +50,9 @@ func (p *Pick) Detail() map[string]any {
 	}
 	if p.YearEscape {
 		out["year_escape"] = true
+	}
+	if p.VibeEscape {
+		out["vibe_escape"] = true
 	}
 	if p.ArtistRank != nil {
 		out["artist_rank"] = *p.ArtistRank

@@ -106,7 +106,6 @@ type starterStation struct {
 	PickK           int      `json:"pick_k"`
 	PickTemperature float64  `json:"pick_temperature"`
 	AlwaysPick      bool     `json:"always_pick"`
-	PenalizeYear    bool     `json:"penalize_year"`
 	PenalizeArtist  bool     `json:"penalize_artist"`
 	YearFrom        *int     `json:"year_from"`
 	YearTo          *int     `json:"year_to"`
@@ -128,7 +127,6 @@ func StarterStations() []byte {
 			PickK:           config.DefaultPickK,
 			PickTemperature: config.DefaultPickTemperature,
 			AlwaysPick:      true,
-			PenalizeYear:    true,
 			PenalizeArtist:  true,
 		}},
 	}
