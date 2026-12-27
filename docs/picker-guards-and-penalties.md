@@ -299,9 +299,13 @@ to the same sound for too long. Both use the same tag/BPM axes and station
   spend decays with `half_life = 8` picks into a running spent total recomputed
   from the ledger every pick.
 - Budget capacity is `6.0` still-picks; pressure is `spent / capacity`, clamped to
-  `[0, 1]`. Soft candidate penalty is `min(8, 8 * pressure * proximity)`, added to
-  the other soft penalties. It is reported as `style anchoring` in
-  `penalty_detail` and listed in `penalties`.
+  `[0, 1]`. The first `grace = 0.7` of pressure is free, so normal movement stays
+  unpenalised even though it spends some budget. Above grace the active pressure is
+  `((pressure - grace) / (1 - grace)) ** power` with `power = 0.5`; the concave
+  curve makes the penalty bite soon after grace rather than ramping slowly. Soft
+  candidate penalty is `min(8, 8 * active pressure * proximity)`, added to the
+  other soft penalties. It is reported as `style anchoring` in `penalty_detail`
+  and listed in `penalties`.
 - At `pressure = 1` the guardrail filters candidates to those at least `movement`
   away from every reference pick (relaxing through 0.75/0.5/0.25 of that threshold,
   then admitting tracks without comparable tags, always keeping the usual minimum
@@ -312,7 +316,8 @@ to the same sound for too long. Both use the same tag/BPM axes and station
 
 The simulator exposes this with `--prevent-style-anchoring` and tuning overrides
 `--style-budget`, `--style-movement`, `--style-half-life`, `--style-window`,
-`--year-budget`, `--year-movement`, `--year-half-life` and `--year-window`.
+`--style-grace`, `--style-power`, `--year-budget`, `--year-movement`,
+`--year-half-life` and `--year-window`.
 Reports include consecutive/head/mid/tail tag and year movement, penalized pick
 counts, mean/max penalties, and guardrail fire counts.
 

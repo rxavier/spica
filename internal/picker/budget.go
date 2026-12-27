@@ -20,6 +20,12 @@ type budgetParams struct {
 	Capacity float64
 	HalfLife float64
 	Window   int
+	// PenaltyGrace is the fraction of capacity that absorbs proximity spending
+	// before soft penalties start. Zero means every spent unit penalizes
+	// (year budgeting leaves it unset; StyleAnchorParams supplies its default).
+	PenaltyGrace float64
+	// PenaltyPower bends the active pressure curve. Zero leaves it linear.
+	PenaltyPower float64
 }
 
 type budgetCore[P any] struct {
@@ -167,6 +173,19 @@ func budgetPressure(spent, capacity float64) float64 {
 	return math.Min(1, math.Max(0, spent/capacity))
 }
 
+func budgetPenaltyPressure(pressure, grace, power float64) float64 {
+	if pressure <= grace {
+		return 0
+	}
+	if grace > 0 {
+		pressure = (pressure - grace) / (1 - grace)
+	}
+	if power > 0 {
+		pressure = math.Pow(pressure, power)
+	}
+	return pressure
+}
+
 func budgetPenalty(proximity, pressure float64) float64 {
 	if proximity <= 0 || pressure <= 0 {
 		return 0
@@ -214,10 +233,13 @@ func budgetHoldRefs(ids []string, flags []bool, window, hold int) ([]string, boo
 
 func budgetPenalties[P any](core *budgetCore[P], rows []*model.Track, pointOf func(*model.Track) (P, bool)) []float64 {
 	penalty := make([]float64, len(rows))
-	if core == nil || core.pressure() <= 0 {
+	if core == nil {
 		return penalty
 	}
-	pressure := core.pressure()
+	pressure := budgetPenaltyPressure(core.pressure(), core.params.PenaltyGrace, core.params.PenaltyPower)
+	if pressure <= 0 {
+		return penalty
+	}
 	for i, row := range rows {
 		var point P
 		valid := false

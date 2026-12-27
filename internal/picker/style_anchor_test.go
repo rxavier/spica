@@ -84,6 +84,55 @@ func TestComputeStyleAnchorStillDepletesBudget(t *testing.T) {
 	}
 }
 
+func TestStyleAnchorSoftPenaltyWaitsForGrace(t *testing.T) {
+	scale := testStyleAnchorScale()
+	tagMap := map[string][]float32{
+		"a": styleAnchorTestTags(0.5, 0.5, 0.5, 0.5),
+		"b": styleAnchorTestTags(0.5, 0.5, 0.5, 0.5),
+	}
+	params := StyleAnchorParams{Movement: 0.4, Capacity: 6.0, HalfLife: 8, Window: 8, Grace: 0.70}
+	rows := []*model.Track{{ID: "a"}, {ID: "b"}}
+	short := ComputeStyleAnchor([]string{"a", "b", "a"}, tagMap, nil, &scale, params)
+	if short.Pressure() <= 0 {
+		t.Fatal("recent picks should spend some budget")
+	}
+	if pen := short.Penalties(rows); pen[0] != 0 || pen[1] != 0 {
+		t.Fatalf("soft penalty should stay off inside the grace budget: %v", pen)
+	}
+	longer := ComputeStyleAnchor([]string{"a", "b", "a", "b", "a", "b", "a"}, tagMap, nil, &scale, params)
+	if longer.Pressure() <= params.Grace {
+		t.Fatalf("expected pressure above grace, got %v", longer.Pressure())
+	}
+	if pen := longer.Penalties(rows); pen[0] <= 0 || pen[1] <= 0 {
+		t.Fatalf("anchored candidates should be penalized after the grace budget: %v", pen)
+	}
+}
+
+func TestStyleAnchorSoftPenaltyBitesAfterGrace(t *testing.T) {
+	if got := budgetPenaltyPressure(0.70, 0.70, 0.70); got != 0 {
+		t.Fatalf("pressure at grace should not penalize: %v", got)
+	}
+	linear := (0.85 - 0.70) / (1 - 0.70)
+	got := budgetPenaltyPressure(0.85, 0.70, StyleAnchorPowerDefault)
+	almost(t, got, math.Sqrt(0.5), 1e-12)
+	if got <= linear {
+		t.Fatalf("concave curve should bite harder than linear: %v <= %v", got, linear)
+	}
+	almost(t, budgetPenaltyPressure(0.85, 0.70, 1), linear, 1e-12)
+	almost(t, budgetPenaltyPressure(0.85, 0, 0.5), math.Sqrt(0.85), 1e-12)
+}
+
+func TestStyleAnchorDefaultGraceAndClamp(t *testing.T) {
+	params := (StyleAnchorParams{}).withDefaults()
+	if params.Grace != StyleAnchorGraceDefault || params.Power != StyleAnchorPowerDefault {
+		t.Fatalf("defaults = grace %v power %v", params.Grace, params.Power)
+	}
+	params.Grace = 1.5
+	if got := params.withDefaults().Grace; got != maxStyleAnchorGrace {
+		t.Fatalf("grace clamp = %v, want %v", got, maxStyleAnchorGrace)
+	}
+}
+
 func TestApplyStyleAnchorEscapeFiltersAndHolds(t *testing.T) {
 	scale := testStyleAnchorScale()
 	tagMap := map[string][]float32{

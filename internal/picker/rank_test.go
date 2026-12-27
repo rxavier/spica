@@ -146,7 +146,10 @@ func wiredTestLibrary() *fakeLibrary {
 
 func TestPickNextYearAlwaysOnAndStyleAnchorToggle(t *testing.T) {
 	lib := wiredTestLibrary()
-	history := []map[string]any{{"id": "h1"}, {"id": "h2"}, {"id": "h3"}}
+	history := []map[string]any{
+		{"id": "h1"}, {"id": "h2"}, {"id": "h3"},
+		{"id": "h1"}, {"id": "h2"}, {"id": "h3"},
+	}
 	base := &config.Station{ID: "s", Name: "S", PickMode: "topk", PickK: 8, PickTemperature: 0.5}
 
 	off := *base
