@@ -65,7 +65,8 @@ Playlists are available in the shape each kind of player reads:
   web players that expect one.
 
 Station logos answer at `/logo/<station>.png`. The URL always ends in `.png`; the
-response is the uploaded or external picture when one is set, otherwise the Spica mark.
+response is the uploaded or external picture when one is set, otherwise the Spica mark
+with the station name over translucent bars across its middle.
 
 ## Station identity
 

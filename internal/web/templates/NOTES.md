@@ -270,13 +270,18 @@ Base/page context keys:
 
 ### `admin_stations.html` / `_station_list.html`
 
-- Keys: `items []station`, optional `query map[string]string` (`deleted`, `error`).
-- Station rows include `{id, name, tagline, logo_tag, live, listeners, now,
-  tracks, artists, albums, streams, rules, picker}` plus optional `directive`
-  (`{kind, direction, label, remaining, reference, reference_id}`) and
+- Keys: `items []station`, optional `query map[string]string` (`deleted`, `copied`,
+  `error`).
+- Station rows include `{id, name, tagline, logo_tag, copy_name, copy_id, live,
+  listeners, now, tracks, artists, albums, streams, rules, picker}` plus optional
+  `directive` (`{kind, direction, label, remaining, reference, reference_id}`) and
   `control_message` / `control_error` for the pick-control feedback. The list
   partial renders the `#station-list` wrapper and its card controls target it
   with `hx-post="/admin/stations/{id}/control"` and `surface=list`.
+- The Copy button submits a hidden form (`data-copy-open`,
+  `data-copy-name`, `data-copy-id`) to `/admin/stations/{id}/copy`. The page's
+  copy dialog intercepts that submit to let the operator name the copy; without
+  JavaScript the form posts directly and the server derives the name and id.
 
 ### `login.html`
 

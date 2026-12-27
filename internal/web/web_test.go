@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image/png"
 	"log"
 	"math"
 	"mime/multipart"
@@ -830,6 +831,240 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	}
 	if len(readStationsFile(t, e.cfg)) != 1 {
 		t.Fatal("last station was deleted")
+	}
+}
+
+func TestAdminStationCopy(t *testing.T) {
+	const stations = `{"stations":[{
+		"id":"alt","name":"Alternative","tagline":"Guitars","tags":["indie"],
+		"language":"en","country":"GB","logo":"logos/custom.png",
+		"include_genres":["Rock"],"exclude_genres":["Pop"],
+		"include_artists":["Artist A"],"exclude_artists":["Artist B"],
+		"include_albums":["Album"],"exclude_albums":[],
+		"year_from":1990,"year_to":1999,"min_duration":60,"max_duration":360,
+		"min_popularity":1,"max_popularity":95,
+		"tag_ranges":{"energy":{"min":0.2,"max":0.9}},
+		"include_tracks":["t1"],"exclude_tracks":["t2"],
+		"streams":["mp3","opus"],"pick_mode":"topk","pick_k":12,
+		"pick_temperature":0.7,"always_pick":true,"penalize_artist":true,
+		"penalize_transition":false,"prevent_style_anchoring":true,
+		"cue_preset":"gentle","cue_max_intro_trim":5,"cue_max_outro_trim":10,
+		"cue_max_overlap":2
+	}]}`
+	e := setupWeb(t, stations)
+	cookie := e.login(t)
+
+	rec := e.do(http.MethodGet, "/admin/stations", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("station list => %d", rec.Code)
+	}
+	page := rec.Body.String()
+	for _, want := range []string{
+		`action="/admin/stations/alt/copy"`,
+		`data-copy-name="Alternative copy"`,
+		`data-copy-id="alt-copy"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("station list missing %q", want)
+		}
+	}
+
+	// No fields: derive a distinct name and id from the source station.
+	rec = e.do(http.MethodPost, "/admin/stations/alt/copy", "", "", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/stations?copied=alt-copy" {
+		t.Fatalf("copy => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	items := readStationsFile(t, e.cfg)
+	if len(items) != 2 {
+		t.Fatalf("copy count=%d", len(items))
+	}
+	source := items[0]
+	copied := items[1]
+	if pyStr(copied["id"]) != "alt-copy" || pyStr(copied["name"]) != "Alternative copy" {
+		t.Fatalf("copy identity=%v/%v", copied["id"], copied["name"])
+	}
+	normalized := func(item map[string]any) map[string]any {
+		out := map[string]any{}
+		for k, v := range item {
+			if k == "id" || k == "name" {
+				continue
+			}
+			out[k] = v
+		}
+		return out
+	}
+	wantJSON, _ := json.Marshal(normalized(source))
+	gotJSON, _ := json.Marshal(normalized(copied))
+	if string(wantJSON) != string(gotJSON) {
+		t.Fatalf("copy config differs\nwant %s\ngot  %s", wantJSON, gotJSON)
+	}
+
+	// Explicit name and id.
+	rec = e.do(http.MethodPost, "/admin/stations/alt/copy",
+		url.Values{"name": {"Alt Two"}, "new_id": {"alt-two"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/stations?copied=alt-two" {
+		t.Fatalf("named copy => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	items = readStationsFile(t, e.cfg)
+	if len(items) != 3 || pyStr(items[2]["id"]) != "alt-two" || pyStr(items[2]["name"]) != "Alt Two" {
+		t.Fatalf("named copy=%v", items)
+	}
+
+	// An existing id is refused instead of silently overwriting.
+	rec = e.do(http.MethodPost, "/admin/stations/alt/copy",
+		url.Values{"name": {"Again"}, "new_id": {"alt-two"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 || !strings.HasPrefix(rec.Header().Get("Location"), "/admin/stations?error=") {
+		t.Fatalf("duplicate copy id => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	if len(readStationsFile(t, e.cfg)) != 3 {
+		t.Fatal("duplicate copy id changed stations.json")
+	}
+
+	// The next suggested copy avoids both the source and existing copies.
+	rec = e.do(http.MethodGet, "/admin/stations", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("station list after copies => %d", rec.Code)
+	}
+	page = rec.Body.String()
+	for _, want := range []string{
+		`data-copy-name="Alternative copy 2"`,
+		`data-copy-id="alt-copy-2"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("next copy suggestion missing %q", want)
+		}
+	}
+
+	rec = e.do(http.MethodPost, "/admin/stations/alt/copy", "", "", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/stations?copied=alt-copy-2" {
+		t.Fatalf("second default copy => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	items = readStationsFile(t, e.cfg)
+	if len(items) != 4 || pyStr(items[3]["name"]) != "Alternative copy 2" {
+		t.Fatalf("second default copy=%v", items)
+	}
+
+	rec = e.do(http.MethodPost, "/admin/stations/missing/copy", "", "", cookie)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing source copy => %d", rec.Code)
+	}
+}
+
+func TestAdminStationCopyRollsBackOnPoolFailure(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	// A file where the pools directory belongs makes rebuildPools fail.
+	if err := os.WriteFile(filepath.Join(e.state, "pools"), []byte("blocked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rec := e.do(http.MethodPost, "/admin/stations/example/copy", "", "", cookie)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("copy with failing pools => %d %s", rec.Code, rec.Body.String())
+	}
+	items := readStationsFile(t, e.cfg)
+	if len(items) != 2 {
+		t.Fatalf("failed copy was not rolled back: %v", items)
+	}
+	for _, item := range items {
+		if pyStr(item["id"]) == "example-copy" {
+			t.Fatalf("failed copy remained on disk: %v", item)
+		}
+	}
+}
+
+func TestAdminStationCopyConcurrent(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	cookie := e.login(t)
+	const copies = 6
+	codes := make([]int, copies)
+	locations := make([]string, copies)
+	var wg sync.WaitGroup
+	for i := 0; i < copies; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			rec := e.do(http.MethodPost, "/admin/stations/example/copy", "", "", cookie)
+			codes[i] = rec.Code
+			locations[i] = rec.Header().Get("Location")
+		}(i)
+	}
+	wg.Wait()
+	seenIDs := map[string]bool{}
+	for i := 0; i < copies; i++ {
+		if codes[i] != http.StatusSeeOther {
+			t.Fatalf("concurrent copy %d => %d", i, codes[i])
+		}
+		seenIDs[locations[i]] = true
+	}
+	if len(seenIDs) != copies {
+		t.Fatalf("concurrent copies collided: %v", locations)
+	}
+	items := readStationsFile(t, e.cfg)
+	if len(items) != copies+1 {
+		t.Fatalf("concurrent copies lost updates: got %d stations, want %d", len(items), copies+1)
+	}
+	ids := map[string]bool{}
+	names := map[string]bool{}
+	for _, item := range items {
+		id := pyStr(item["id"])
+		name := pyStr(item["name"])
+		if ids[id] {
+			t.Fatalf("duplicate station id %q", id)
+		}
+		if names[name] {
+			t.Fatalf("duplicate station name %q", name)
+		}
+		ids[id] = true
+		names[name] = true
+	}
+}
+
+func TestDefaultStationLogoOverlay(t *testing.T) {
+	e := setupWeb(t, `{"stations":[
+		{"id":"example","name":"Example"},
+		{"id":"long","name":"A Very Long Station Name That Needs Wrapping"}
+	]}`)
+	staticLogo, err := staticFS.ReadFile("static/logo-300.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := e.do(http.MethodGet, "/logo/example.png", "", "")
+	if rec.Code != 200 || rec.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("default logo => %d %q", rec.Code, rec.Header().Get("Content-Type"))
+	}
+	body := rec.Body.Bytes()
+	if bytes.Equal(body, staticLogo) {
+		t.Fatal("default station logo is still the bare Spica mark")
+	}
+	img, err := png.Decode(bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("decode default logo: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 300 || b.Dy() != 300 {
+		t.Fatalf("default logo bounds=%v", b)
+	}
+	_, _, _, alpha := img.At(1, 150).RGBA()
+	if alpha == 0 || alpha == 0xffff {
+		t.Fatalf("middle overlay band alpha=%d, want translucent", alpha)
+	}
+	again := e.do(http.MethodGet, "/logo/example.png", "", "")
+	if again.Code != 200 || !bytes.Equal(again.Body.Bytes(), body) {
+		t.Fatal("default logo output is not stable")
+	}
+
+	long := e.do(http.MethodGet, "/logo/long.png", "", "")
+	if long.Code != 200 || long.Header().Get("Content-Type") != "image/png" {
+		t.Fatalf("long-name default logo => %d %q", long.Code, long.Header().Get("Content-Type"))
+	}
+	if bytes.Equal(long.Body.Bytes(), body) {
+		t.Fatal("different station names produced the same default logo")
+	}
+	if img, err := png.Decode(bytes.NewReader(long.Body.Bytes())); err != nil {
+		t.Fatalf("decode long-name logo: %v", err)
+	} else if b := img.Bounds(); b.Dx() != 300 || b.Dy() != 300 {
+		t.Fatalf("long-name logo bounds=%v", b)
 	}
 }
 

@@ -14,7 +14,7 @@ The listening page, stream relay, media and read-only client contracts are publi
 | GET | `/s/{station}/streaminfo.json` | radio-browser stream-meta v2 station identity |
 | GET | `/stations.m3u`, `/stations.xspf` | every station as a playlist |
 | GET | `/{station}.m3u`, `/{station}.pls`, `/{station}.xspf` | one station as a playlist |
-| GET | `/logo/{station}.png` | the station picture (uploaded, external, or the Spica mark) |
+| GET | `/logo/{station}.png` | the station picture (uploaded, external, or the Spica mark with the station name) |
 
 `/listen/*` and `/<station>.<ext>` are the audio; `/` and `/s/{station}` are the
 listening page and its fragments.

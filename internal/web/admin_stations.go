@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -44,6 +45,10 @@ func parseAnyFormOK(w http.ResponseWriter, r *http.Request) bool {
 
 func stationLogoTag(item map[string]any) string {
 	logo := strings.TrimSpace(pyStr(item["logo"]))
+	if logo == "" {
+		sum := sha256.Sum256([]byte(normalizeLogoName(pyStr(item["name"]))))
+		return "brand-" + hex.EncodeToString(sum[:4])
+	}
 	last := logo
 	if idx := strings.LastIndex(logo, "/"); idx >= 0 {
 		last = logo[idx+1:]
@@ -313,6 +318,8 @@ func stationListItems() ([]map[string]any, error) {
 		byID[st.ID] = st
 	}
 	states := icecast.ListenStates()
+	usedNames := stationNameSet(raw)
+	usedIDs := stationIDSet(raw)
 	items := make([]map[string]any, 0, len(raw))
 	for _, item := range raw {
 		id := pyStr(item["id"])
@@ -354,6 +361,8 @@ func stationListItems() ([]map[string]any, error) {
 			"name":      pyStr(item["name"]),
 			"tagline":   pyStr(item["tagline"]),
 			"logo_tag":  stationLogoTag(item),
+			"copy_name": nextStationCopyName(usedNames, pyStr(item["name"])),
+			"copy_id":   nextStationCopyID(usedIDs, id),
 			"live":      live,
 			"listeners": listeners,
 			"now":       nowText,
@@ -739,6 +748,72 @@ func copyItemMap(item map[string]any) map[string]any {
 	return out
 }
 
+func cloneStationItem(item map[string]any) (map[string]any, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]any{}
+	if err := json.Unmarshal(data, &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func stationNameSet(raw []map[string]any) map[string]bool {
+	used := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		used[strings.ToLower(strings.TrimSpace(pyStr(item["name"])))] = true
+	}
+	return used
+}
+
+func stationIDSet(raw []map[string]any) map[string]bool {
+	used := make(map[string]bool, len(raw))
+	for _, item := range raw {
+		used[pyStr(item["id"])] = true
+	}
+	return used
+}
+
+func nextStationCopyName(used map[string]bool, base string) string {
+	base = strings.TrimSpace(base)
+	if base == "" {
+		base = "Station"
+	}
+	candidate := base + " copy"
+	if !used[strings.ToLower(candidate)] {
+		return candidate
+	}
+	for n := 2; ; n++ {
+		candidate = fmt.Sprintf("%s copy %d", base, n)
+		if !used[strings.ToLower(candidate)] {
+			return candidate
+		}
+	}
+}
+
+func nextStationCopyID(used map[string]bool, base string) string {
+	base = slugify(base)
+	if base == "" {
+		base = "station"
+	}
+	for n := 1; ; n++ {
+		suffix := "-copy"
+		if n > 1 {
+			suffix = fmt.Sprintf("-copy-%d", n)
+		}
+		stem := base
+		if max := 32 - len(suffix); len(stem) > max {
+			stem = strings.TrimRight(stem[:max], "-")
+		}
+		candidate := stem + suffix
+		if !used[candidate] {
+			return candidate
+		}
+	}
+}
+
 // stationFromRequest evaluates the rules currently in the station form (the
 // draft values, not the saved station). Table actions and filters post the whole
 // form, so the table previews rule edits before Save.
@@ -792,10 +867,17 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	if !parseAnyFormOK(w, r) {
 		return
 	}
+	unlock := lockStations()
+	defer unlock()
 	originalID := r.PathValue("station_id")
 	rawBefore, err := rawStations()
 	if err != nil {
 		serverError(w, r, "could not load stations", err)
+		return
+	}
+	rollbackRaw, err := cloneStationList(rawBefore)
+	if err != nil {
+		serverError(w, r, "could not copy station configuration", err)
 		return
 	}
 	baseItem := stationByID(rawBefore, originalID)
@@ -858,9 +940,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	if stationID != originalID {
 		moved, err := moveState(originalID, stationID)
 		if err != nil {
-			if rerr := writeStations(rawBefore); rerr != nil {
-				log.Printf("web: rollback stations.json after state move failure: %v", rerr)
-			}
+			restoreStations(rollbackRaw)
 			serverError(w, r, "could not move station state", err)
 			return
 		}
@@ -870,11 +950,17 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	}
 	counts, err := rebuildPools()
 	if err != nil {
+		if stationID != originalID {
+			if _, rerr := moveState(stationID, originalID); rerr != nil {
+				log.Printf("web: rollback station state failed: %v", rerr)
+			}
+		}
+		restoreStations(rollbackRaw)
 		serverError(w, r, "could not rebuild pools", err)
 		return
 	}
 	if note != "" || scriptChanged {
-		note += " " + applyStationScript()
+		note += " " + restartMixerNote("saving station")
 	}
 	message := fmt.Sprintf("Saved. Rotation: %d tracks.%s", counts[stationID], note)
 	if stationID != originalID {
@@ -933,11 +1019,18 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 	if !parseAnyFormOK(w, r) {
 		return
 	}
+	unlock := lockStations()
+	defer unlock()
 	name := postValue(r, "name")
 	newID := postValue(r, "new_id")
 	raw, err := rawStations()
 	if err != nil {
 		serverError(w, r, "could not load stations", err)
+		return
+	}
+	before, err := cloneStationList(raw)
+	if err != nil {
+		serverError(w, r, "could not copy station configuration", err)
 		return
 	}
 	stationID := slugify(newID)
@@ -990,11 +1083,68 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if _, err := rebuildPools(); err != nil {
+		restoreStations(before)
 		serverError(w, r, "could not rebuild pools", err)
 		return
 	}
-	applyStationScript()
+	restartMixerNote("creating station")
 	redirectTo(w, "/admin/stations/"+stationID+"?made=1", http.StatusSeeOther)
+}
+
+func handleAdminStationCopy(w http.ResponseWriter, r *http.Request) {
+	if !parseAnyFormOK(w, r) {
+		return
+	}
+	unlock := lockStations()
+	defer unlock()
+	stationID := r.PathValue("station_id")
+	raw, err := rawStations()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
+	before, err := cloneStationList(raw)
+	if err != nil {
+		serverError(w, r, "could not copy station configuration", err)
+		return
+	}
+	source := stationByID(raw, stationID)
+	if source == nil {
+		fastAPIError(w, http.StatusNotFound, "no such station")
+		return
+	}
+	copied, err := cloneStationItem(source)
+	if err != nil {
+		serverError(w, r, "could not copy station", err)
+		return
+	}
+	usedNames := stationNameSet(raw)
+	usedIDs := stationIDSet(raw)
+	name := strings.TrimSpace(postValue(r, "name"))
+	if name == "" {
+		name = nextStationCopyName(usedNames, pyStr(source["name"]))
+	}
+	newID := slugify(postValue(r, "new_id"))
+	if newID == "" {
+		newID = nextStationCopyID(usedIDs, stationID)
+	} else if usedIDs[newID] {
+		redirectTo(w, "/admin/stations?error="+pyQuote(fmt.Sprintf("“%s” already exists.", newID)), http.StatusSeeOther)
+		return
+	}
+	copied["id"] = newID
+	copied["name"] = name
+	raw = append(raw, copied)
+	if err := writeStations(raw); err != nil {
+		serverError(w, r, "could not save stations", err)
+		return
+	}
+	if _, err := rebuildPools(); err != nil {
+		restoreStations(before)
+		serverError(w, r, "could not rebuild pools", err)
+		return
+	}
+	restartMixerNote("copying station")
+	redirectTo(w, "/admin/stations?copied="+pyQuote(newID), http.StatusSeeOther)
 }
 
 func logoBack(w http.ResponseWriter, stationID, message string, isError bool) {
@@ -1006,10 +1156,17 @@ func logoBack(w http.ResponseWriter, stationID, message string, isError bool) {
 }
 
 func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
+	unlock := lockStations()
+	defer unlock()
 	stationID := r.PathValue("station_id")
 	raw, err := rawStations()
 	if err != nil {
 		serverError(w, r, "could not load stations", err)
+		return
+	}
+	before, err := cloneStationList(raw)
+	if err != nil {
+		serverError(w, r, "could not copy station configuration", err)
 		return
 	}
 	target := stationByID(raw, stationID)
@@ -1076,20 +1233,29 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		logoBack(w, stationID, "Could not save stations.", true)
 		return
 	}
-	pruneLogos(raw)
 	if _, err := state.ReloadStations(); err != nil {
+		restoreStations(before)
+		pruneLogos(before)
 		log.Printf("web: reload stations failed: %v", err)
 		logoBack(w, stationID, "Could not reload stations.", true)
 		return
 	}
+	pruneLogos(raw)
 	logoBack(w, stationID, note, false)
 }
 
 func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
+	unlock := lockStations()
+	defer unlock()
 	stationID := r.PathValue("station_id")
 	before, err := rawStations()
 	if err != nil {
 		serverError(w, r, "could not load stations", err)
+		return
+	}
+	rollbackRaw, err := cloneStationList(before)
+	if err != nil {
+		serverError(w, r, "could not copy station configuration", err)
 		return
 	}
 	raw := make([]map[string]any, 0, len(before))
@@ -1112,6 +1278,11 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not save stations", err)
 		return
 	}
+	if _, err := rebuildPools(); err != nil {
+		restoreStations(rollbackRaw)
+		serverError(w, r, "could not rebuild pools", err)
+		return
+	}
 	pruneLogos(raw)
 	for _, stray := range []string{
 		filepath.Join(config.StateDir, "pools", stationID+".m3u"),
@@ -1121,10 +1292,6 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 			log.Printf("web: could not remove stray file %s: %v", stray, err)
 		}
 	}
-	if _, err := rebuildPools(); err != nil {
-		serverError(w, r, "could not rebuild pools", err)
-		return
-	}
-	applyStationScript()
+	restartMixerNote("deleting station")
 	redirectTo(w, "/admin/stations?deleted="+stationID, http.StatusSeeOther)
 }

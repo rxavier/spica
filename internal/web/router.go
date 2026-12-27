@@ -140,6 +140,7 @@ func Handler() http.Handler {
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/library/options", handleAdminStationLibraryOptions)
 	adminMux.HandleFunc("GET /admin/stations/{station_id}", handleAdminStationForm)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}", handleAdminStationSave)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}/copy", handleAdminStationCopy)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/logo", handleAdminStationLogo)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/delete", handleAdminStationDelete)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/control", handleStationControl)

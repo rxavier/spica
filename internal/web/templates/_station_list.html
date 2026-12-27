@@ -23,6 +23,9 @@
       </div>
       <div class="station-actions">
         <a class="btn" href="/admin/stations/{{.id}}?tab=queue">Queue</a>
+        <button class="btn" type="submit" form="copy-station-form-{{.id}}">Copy</button>
+        <form id="copy-station-form-{{.id}}" method="post" action="/admin/stations/{{.id}}/copy"
+              data-copy-open data-copy-name="{{.copy_name}}" data-copy-id="{{.copy_id}}" hidden></form>
         <a class="btn primary station-edit" href="/admin/stations/{{.id}}">Edit</a>
       </div>
       <div class="station-controls">

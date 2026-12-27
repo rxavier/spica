@@ -230,12 +230,17 @@ func handleLogo(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	data, err := staticFS.ReadFile("static/logo-300.png")
+	data, err := defaultStationLogo(st.Name)
 	if err != nil {
-		http.NotFound(w, r)
+		data, err = staticFS.ReadFile("static/logo-300.png")
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		serveImage(w, r, data, "image/png", "public, max-age=300")
 		return
 	}
-	serveImage(w, r, data, "image/png", "public, max-age=86400")
+	serveImage(w, r, data, "image/png", "public, max-age=300")
 }
 
 func handleArt(w http.ResponseWriter, r *http.Request) {
