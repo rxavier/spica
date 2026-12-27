@@ -100,7 +100,9 @@ station identity and stream controls are in [Streams and station identity](docs/
 each published stream. `/admin` is the console:
 
 - **Stations** — a station list showing each station's now-playing state, rotation
-  size, streams, rules and picker settings. Each station opens into tabs: **General**
+  size, streams, rules and picker settings. Each card can be edited, opened at its
+  queue, or copied into a new station (all rules, lineup and settings except the name
+  and URL id). Each station opens into tabs: **General**
   (name, artwork, streams, listen links, transitions and deletion), **Tracks** (genre
   rules, era/length, popularity, tags and the library table, collapsed by default),
   **Picker** (sampler, repeat penalties and style flow) and **Queue** (what is

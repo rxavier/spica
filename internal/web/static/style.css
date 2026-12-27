@@ -1268,6 +1268,9 @@ details summary { cursor: pointer; }
 .confirm-dialog p { margin: .65rem 0 1rem; color: var(--soft); font-size: .9rem; line-height: 1.5; }
 .confirm-actions { display: flex; align-items: center; justify-content: flex-end; gap: .65rem; }
 .confirm-actions .danger { margin: 0; }
+.copy-dialog .field { margin-bottom: .8rem; }
+.copy-dialog .field input { width: 100%; }
+.copy-dialog .confirm-actions { margin-top: .9rem; }
 
 /* Faceted dropdown availability */
 .lib-dropdowns .ms-panel label[data-available="0"] { display: none; }

@@ -838,6 +838,46 @@ func addAnalysisCoverage(conn *sql.DB, out map[string]any) {
 	}
 }
 
+var stationsFileMu sync.Mutex
+
+// lockStations serializes every stations.json read-modify-write. Callers hold
+// it across the load, mutation and save so concurrent admin requests cannot
+// drop each other's station or create duplicate ids.
+func lockStations() func() {
+	stationsFileMu.Lock()
+	return stationsFileMu.Unlock
+}
+
+func cloneStationList(raw []map[string]any) ([]map[string]any, error) {
+	out := make([]map[string]any, 0, len(raw))
+	for _, item := range raw {
+		clone, err := cloneStationItem(item)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, clone)
+	}
+	return out, nil
+}
+
+func restoreStations(before []map[string]any) {
+	if err := writeStations(before); err != nil {
+		log.Printf("web: rollback stations.json failed: %v", err)
+		return
+	}
+	if _, err := state.ReloadStations(); err != nil {
+		log.Printf("web: reload stations after rollback failed: %v", err)
+	}
+}
+
+func restartMixerNote(op string) string {
+	note := applyStationScript()
+	if note != "" && !strings.HasPrefix(note, "The mixer") {
+		log.Printf("web: %s: %s", op, note)
+	}
+	return note
+}
+
 func writeStations(items []map[string]any) error {
 	if items == nil {
 		items = []map[string]any{}

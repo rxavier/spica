@@ -7,6 +7,9 @@
 {{if .query.deleted}}
   <p class="flash">“{{.query.deleted}}” was removed. Its history is still on disk.</p>
 {{end}}
+{{if .query.copied}}
+  <p class="flash">“{{.query.copied}}” was created as a copy.</p>
+{{end}}
 {{if .query.error}}
   <p class="flash bad">{{.query.error}}</p>
 {{end}}
@@ -21,6 +24,52 @@
 </div>
 <p class="hint">A new station starts on the whole library; set its rules on the next screen.</p>
 {{template "_station_list.html" .}}
+<dialog id="copy-station-dialog" class="confirm-dialog copy-dialog" aria-labelledby="copy-station-title">
+  <form method="post" id="copy-station-form">
+    <h2 id="copy-station-title">Copy station</h2>
+    <p>Copies the rules, lineup and settings. Give the copy its own name and URL id.</p>
+    <div class="field">
+      <label for="copy-station-name">name</label>
+      <input type="text" id="copy-station-name" name="name" required>
+    </div>
+    <div class="field">
+      <label for="copy-station-id">id — the url and the file names</label>
+      <input type="text" id="copy-station-id" name="new_id" pattern="[a-z0-9-]+"
+             title="lowercase letters, digits and dashes" required>
+    </div>
+    <div class="confirm-actions">
+      <button type="button" class="link" data-copy-cancel>Cancel</button>
+      <button type="submit" class="primary">Create copy</button>
+    </div>
+  </form>
+</dialog>
+<script>
+(function () {
+  if (window.__spicaCopyStations) return;
+  window.__spicaCopyStations = true;
+  document.addEventListener("submit", function (event) {
+    const source = event.target && event.target.closest ? event.target.closest("form[data-copy-open]") : null;
+    if (!source) return;
+    const dialog = document.getElementById("copy-station-dialog");
+    const form = document.getElementById("copy-station-form");
+    if (!dialog || !form || !dialog.showModal) return;
+    event.preventDefault();
+    form.action = source.getAttribute("action") || "";
+    document.getElementById("copy-station-name").value = source.dataset.copyName || "";
+    const idInput = document.getElementById("copy-station-id");
+    idInput.value = source.dataset.copyId || "";
+    dialog.showModal();
+    document.getElementById("copy-station-name").focus();
+    document.getElementById("copy-station-name").select();
+  });
+  document.addEventListener("click", function (event) {
+    const cancel = event.target && event.target.closest ? event.target.closest("[data-copy-cancel]") : null;
+    if (!cancel) return;
+    const dialog = cancel.closest("dialog");
+    if (dialog) dialog.close();
+  });
+})();
+</script>
 <p class="sub">Adding, renaming or deleting a station restarts the audio engine for you, which causes a few seconds of silence on every station. The same actions by hand are under <a href="/admin/jobs">Jobs → Maintenance</a>.</p>
 {{end}}
 {{define "admin_stations.html"}}{{template "base.html" .}}{{end}}
