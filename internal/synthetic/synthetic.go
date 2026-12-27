@@ -51,8 +51,6 @@ type stateEntry struct {
 var (
 	stateMu sync.RWMutex
 	states  = map[string]*stateEntry{}
-	opsMu   sync.Mutex
-	ops     = map[string]*sync.Mutex{}
 	nowFn   = time.Now
 )
 
@@ -60,20 +58,6 @@ func Reset() {
 	stateMu.Lock()
 	states = map[string]*stateEntry{}
 	stateMu.Unlock()
-	opsMu.Lock()
-	ops = map[string]*sync.Mutex{}
-	opsMu.Unlock()
-}
-
-func lockFor(stationID string) *sync.Mutex {
-	opsMu.Lock()
-	defer opsMu.Unlock()
-	l := ops[stationID]
-	if l == nil {
-		l = &sync.Mutex{}
-		ops[stationID] = l
-	}
-	return l
 }
 
 func loadState(stationID string) (stateEntry, bool) {
@@ -333,9 +317,8 @@ func CurrentTrackID(st *config.Station) string {
 // SkipNow cuts the synthetic current track and advances straight to the next
 // picker choice, without the skipped track.
 func SkipNow(st *config.Station) (*picker.Pick, error) {
-	op := lockFor(st.ID)
-	op.Lock()
-	defer op.Unlock()
+	unlock := state.LockStation(st.ID)
+	defer unlock()
 	e := entryFor(st)
 	if e.Mode != "synth" {
 		return nil, fmt.Errorf("station is not synthetic")
@@ -387,9 +370,8 @@ func SkipNow(st *config.Station) (*picker.Pick, error) {
 
 // Enter takes over a station that has just gone off air.
 func Enter(st *config.Station) {
-	op := lockFor(st.ID)
-	op.Lock()
-	defer op.Unlock()
+	unlock := state.LockStation(st.ID)
+	defer unlock()
 	e := entryFor(st)
 	if e.Mode == "synth" {
 		return
@@ -477,9 +459,8 @@ func TickAll() {
 					Logf("[%s] synthetic tick failed: %v", st.ID, r)
 				}
 			}()
-			op := lockFor(st.ID)
-			op.Lock()
-			defer op.Unlock()
+			unlock := state.LockStation(st.ID)
+			defer unlock()
 			e, ok := loadState(st.ID)
 			if !ok || e.Mode != "synth" {
 				return
@@ -534,9 +515,8 @@ func waitLiveLine(st *config.Station, line string, timeout float64) bool {
 
 // GoLive starts a listener stream at the synthetic current track's position.
 func GoLive(st *config.Station, codec string) bool {
-	op := lockFor(st.ID)
-	op.Lock()
-	defer op.Unlock()
+	unlock := state.LockStation(st.ID)
+	defer unlock()
 	e := entryFor(st)
 	if e.Mode != "synth" {
 		return mixer.Start(st, codec)

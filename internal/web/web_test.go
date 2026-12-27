@@ -170,13 +170,15 @@ func readStationsFile(t *testing.T, cfg string) []map[string]any {
 	return doc.Stations
 }
 
-func startTelnet(t *testing.T, replies map[string]string) string {
+func startTelnetWithLog(t *testing.T, replies map[string]string) (string, func() []string) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var lines []string
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -192,6 +194,9 @@ func startTelnet(t *testing.T, replies map[string]string) string {
 						return
 					}
 					line = strings.TrimRight(line, "\r\n")
+					mu.Lock()
+					lines = append(lines, line)
+					mu.Unlock()
 					reply := replies[line]
 					if reply == "" {
 						reply = "ERROR unknown"
@@ -203,7 +208,17 @@ func startTelnet(t *testing.T, replies map[string]string) string {
 			}(conn)
 		}
 	}()
-	return ln.Addr().String()
+	return ln.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), lines...)
+	}
+}
+
+func startTelnet(t *testing.T, replies map[string]string) string {
+	t.Helper()
+	addr, _ := startTelnetWithLog(t, replies)
+	return addr
 }
 
 func fakeNavidrome(t *testing.T) *httptest.Server {

@@ -313,6 +313,12 @@ func TestCommandsShareOneConnectionAndReopenOnce(t *testing.T) {
 
 func TestSwitchesAndSkip(t *testing.T) {
 	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
+		switch line {
+		case "out_test_mp3.status":
+			return "on", false
+		case "stage_test.status", "out_test_opus.status":
+			return "off", false
+		}
 		return "Done", false
 	})
 	setTelnet(t, addr)
@@ -329,7 +335,31 @@ func TestSwitchesAndSkip(t *testing.T) {
 	fake.mu.Lock()
 	got := strings.Join(fake.lines, ",")
 	fake.mu.Unlock()
-	want := "stage_test.skip,out_test_mp3.start,out_test_opus.start,out_test_mp3.stop"
+	want := "stage_test.status,out_test_mp3.status,out_test_mp3.skip,out_test_mp3.start,out_test_opus.start,out_test_mp3.stop"
+	if got != want {
+		t.Fatalf("got %q want %q", got, want)
+	}
+}
+
+func TestSkipUsesStagingClockDuringHandoff(t *testing.T) {
+	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
+		switch line {
+		case "stage_test.status":
+			return "on", false
+		case "out_test_mp3.status":
+			return "off", false
+		}
+		return "Done", false
+	})
+	setTelnet(t, addr)
+	st := &config.Station{ID: "test", Name: "Test", StreamSet: []string{"mp3"}}
+	if !Skip(st) {
+		t.Fatalf("skip failed")
+	}
+	fake.mu.Lock()
+	got := strings.Join(fake.lines, ",")
+	fake.mu.Unlock()
+	want := "stage_test.status,stage_test.skip"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}

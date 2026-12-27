@@ -218,6 +218,8 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 		air.LastUpdate(st.ID, map[string]any{"listeners": 0, "why": "off air — synthetic clock"})
 		return
 	}
+	unlock := state.LockStation(st.ID)
+	defer unlock()
 	if queue.Queued(st) != "" {
 		return
 	}

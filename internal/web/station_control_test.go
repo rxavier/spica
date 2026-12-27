@@ -12,9 +12,13 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/directive"
+	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/synthetic"
+	"github.com/rxavier/spica/internal/tags"
 )
 
 func readHistoryLines(t *testing.T, path string) []map[string]any {
@@ -59,6 +63,7 @@ func writeHistoryRows(t *testing.T, e *env, stationID string, rows []map[string]
 
 func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	e := setupWeb(t, twoStations)
+	config.LiqTelnet = startTelnet(t, map[string]string{"q_example.queue": " "})
 	conn := e.conn(t)
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
 	writeHistoryRows(t, e, "example", []map[string]any{
@@ -131,6 +136,175 @@ func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	rec = e.do(http.MethodPost, "/admin/api/directive/example", `{"kind":"style"}`, "application/json")
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauth directive => %d", rec.Code)
+	}
+}
+
+func TestDirectiveReplacesAlreadyQueuedNextTrack(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	config.LiqTelnet = startTelnet(t, map[string]string{"q_example.queue": " "})
+	conn := e.conn(t)
+	ids := []string{"t0", "tqueued"}
+	energies := []float32{0.10, 0.99}
+	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
+	seedTrack(t, conn, "tqueued", "Goats in Trees", "Foster the People", "Record", 2014, 200)
+	for i := 0; i < 30; i++ {
+		id := "cand" + string(rune('a'+i))
+		ids = append(ids, id)
+		energies = append(energies, float32(i+1)/31)
+		seedTrack(t, conn, id, "Song "+id, "Artist "+id, "Record", 2014, 200)
+	}
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	version := features.TagVersion("test")
+	for i, id := range ids {
+		var values [tags.TargetCount]float32
+		values[tags.TargetEnergy] = energies[i]
+		values[tags.TargetValence] = 0.5
+		values[tags.TargetDanceability] = 0.5
+		if err := features.SaveTags(featConn, id, values, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
+
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "dj", "why": "Ranker"},
+	})
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	if ok, err := queue.Push(st, "http://navidrome/rest/stream?id=tqueued", "Goats in Trees — Foster the People"); err != nil || !ok {
+		t.Fatalf("queue waiting track: ok=%v err=%v", ok, err)
+	}
+
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up"}`, "application/json", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("set energy => %d %s", rec.Code, rec.Body.String())
+	}
+	if got := queue.Queued(st); got == "" || strings.Contains(got, "Goats in Trees") {
+		t.Fatalf("old waiting label survived: %q", got)
+	}
+	picks, err := os.ReadFile(filepath.Join(e.state, "history", "example.picks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(picks)), "\n")
+	var last map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	queuedID := pyStr(last["id"])
+	if queuedID == "" || queuedID == "tqueued" || queuedID == "t0" {
+		t.Fatalf("waiting track was not replaced: %q picks=%s", queuedID, picks)
+	}
+	if last["reason"] != "Energy up" {
+		t.Fatalf("replacement pick reason = %v", last["reason"])
+	}
+	dir, err := directive.Load(st)
+	if err != nil || dir == nil {
+		t.Fatalf("directive after replacement = %+v, %v", dir, err)
+	}
+	if dir.Remaining != picker.ContextSize-1 {
+		t.Fatalf("directive remaining = %d, want %d", dir.Remaining, picker.ContextSize-1)
+	}
+}
+
+func TestDirectiveReplacesMixerPendingTrack(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	addr, sent := startTelnetWithLog(t, map[string]string{
+		"q_example.queue":     "42",
+		"request.metadata 42": `initial_uri="http://navidrome/rest/stream?id=tpending"`,
+		"q_example.remove 42": "Done",
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	ids := []string{"t0", "tpending"}
+	energies := []float32{0.10, 0.99}
+	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
+	seedTrack(t, conn, "tpending", "Goats in Trees", "Foster the People", "Record", 2014, 200)
+	for i := 0; i < 30; i++ {
+		id := "cand" + string(rune('a'+i))
+		ids = append(ids, id)
+		energies = append(energies, float32(i+1)/31)
+		seedTrack(t, conn, id, "Song "+id, "Artist "+id, "Record", 2014, 200)
+	}
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	version := features.TagVersion("test")
+	for i, id := range ids {
+		var values [tags.TargetCount]float32
+		values[tags.TargetEnergy] = energies[i]
+		values[tags.TargetValence] = 0.5
+		values[tags.TargetDanceability] = 0.5
+		if err := features.SaveTags(featConn, id, values, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "dj", "why": "Ranker"},
+	})
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up"}`, "application/json", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("set energy => %d %s", rec.Code, rec.Body.String())
+	}
+	foundRemove := false
+	for _, line := range sent() {
+		if line == "q_example.remove 42" {
+			foundRemove = true
+		}
+	}
+	if !foundRemove {
+		t.Fatalf("waiting mixer request was not removed: %v", sent())
+	}
+	picks, err := os.ReadFile(filepath.Join(e.state, "history", "example.picks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(picks)), "\n")
+	var last map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if id := pyStr(last["id"]); id == "" || id == "tpending" || id == "t0" {
+		t.Fatalf("pending track was not excluded: %v", last)
+	}
+	if last["reason"] != "Energy up" {
+		t.Fatalf("replacement pick reason = %v", last["reason"])
+	}
+}
+
+func TestDirectiveFailsWhenWaitingQueueUnreadable(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "dj", "why": "Ranker"},
+	})
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up"}`, "application/json", cookie)
+	if rec.Code == 200 {
+		t.Fatalf("directive set succeeded without mixer queue: %s", rec.Body.String())
+	}
+	if dir, err := directive.Load(&config.Station{ID: "example"}); err != nil || dir != nil {
+		t.Fatalf("directive saved despite failure: %+v, %v", dir, err)
 	}
 }
 

@@ -107,6 +107,17 @@ func Queued(station *config.Station) string {
 	return strings.TrimSpace(string(data))
 }
 
+// QueuedID returns the library id in the local queue slot, or "" when absent.
+func QueuedID(station *config.Station) string {
+	unlock := lockSlot(station)
+	defer unlock()
+	data, err := os.ReadFile(station.QueueFile())
+	if err != nil {
+		return ""
+	}
+	return subsonic.SongID(strings.TrimSpace(string(data)))
+}
+
 func trim(path string, keep, maxBytes int64) {
 	info, err := os.Stat(path)
 	if err != nil || info.Size() <= maxBytes {

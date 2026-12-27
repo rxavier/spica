@@ -32,9 +32,19 @@ type state struct {
 }
 
 var (
-	mu  sync.Mutex
-	cur state
+	mu         sync.Mutex
+	cur        state
+	stationOps sync.Map // station id -> *sync.Mutex
 )
+
+// LockStation serializes station control mutations across the web handlers,
+// pick loop and synthetic clock. The returned function unlocks.
+func LockStation(id string) func() {
+	value, _ := stationOps.LoadOrStore(id, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
 
 func DBPath() string { return filepath.Join(config.StateDir, "index.db") }
 
