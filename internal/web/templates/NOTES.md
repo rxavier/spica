@@ -268,11 +268,15 @@ Base/page context keys:
   use `hx-post="/admin/stations/{id}/control"` with `hx-vals` for `skip`, `energy`
   (`direction` up/down), `style` and `clear`, targeting `#queue-view`.
 
-### `admin_stations.html`
+### `admin_stations.html` / `_station_list.html`
 
 - Keys: `items []station`, optional `query map[string]string` (`deleted`, `error`).
 - Station rows include `{id, name, tagline, logo_tag, live, listeners, now,
-  tracks, artists, albums, streams, rules, picker}` for the richer list view.
+  tracks, artists, albums, streams, rules, picker}` plus optional `directive`
+  (`{kind, direction, label, remaining, reference, reference_id}`) and
+  `control_message` / `control_error` for the pick-control feedback. The list
+  partial renders the `#station-list` wrapper and its card controls target it
+  with `hx-post="/admin/stations/{id}/control"` and `surface=list`.
 
 ### `login.html`
 

@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"strings"
 	"sync"
 	"time"
 
@@ -350,6 +351,26 @@ func handleStationControl(w http.ResponseWriter, r *http.Request) {
 		}
 	default:
 		err = &controlError{"unknown action " + action}
+	}
+	if strings.EqualFold(postValue(r, "surface"), "list") {
+		items, listErr := stationListItems()
+		if listErr != nil {
+			serverError(w, r, "could not load stations", listErr)
+			return
+		}
+		for _, item := range items {
+			if pyStr(item["id"]) != st.ID {
+				continue
+			}
+			if err != nil {
+				item["control_error"] = err.Error()
+			} else if message != "" {
+				item["control_message"] = message
+			}
+			break
+		}
+		renderFragment(w, r, "_station_list.html", map[string]any{"items": items})
+		return
 	}
 	view := stationQueueView(st)
 	if err != nil {

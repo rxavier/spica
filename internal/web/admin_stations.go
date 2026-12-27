@@ -363,6 +363,7 @@ func stationListItems() ([]map[string]any, error) {
 			"streams":   stationStreamsText(st),
 			"rules":     stationRulesText(st),
 			"picker":    stationPickerText(st),
+			"directive": currentDirectiveView(st),
 		})
 	}
 	return items, nil

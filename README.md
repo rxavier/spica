@@ -107,7 +107,8 @@ each published stream. `/admin` is the console:
   on air, what's next, admin pick controls — skip now, energy up/down and change
   style, which stick for four picks — and the last picks with their strategy, raw
   and post-penalty scores, per-axis penalty costs, year/style-escape flags,
-  candidate years and the ranked alternatives).
+  candidate years and the ranked alternatives). The same pick controls are on
+  each station card in the **Stations** list.
 - **Jobs** — what the picker knows: genres, years, popularity and analysis coverage,
   with the job button behind each number.
 - **Genres** — merge/rename labels and maintain canonical alias rules; station genre

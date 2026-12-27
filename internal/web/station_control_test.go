@@ -85,6 +85,20 @@ func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 			t.Fatalf("queue page missing %q", want)
 		}
 	}
+	rec = e.do(http.MethodGet, "/admin/stations", "", "", cookie)
+	list := rec.Body.String()
+	for _, want := range []string{"Skip now", "Energy up", "Energy down", "Change style",
+		"Directive: Energy up", "A — One"} {
+		if !strings.Contains(list, want) {
+			t.Fatalf("stations page missing %q", want)
+		}
+	}
+	rec = e.do(http.MethodPost, "/admin/stations/example/control",
+		"action=energy&direction=down&surface=list", "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Directive: Energy down") ||
+		!strings.Contains(rec.Body.String(), `id="station-list"`) {
+		t.Fatalf("list control energy down => %d %s", rec.Code, rec.Body.String())
+	}
 
 	rec = e.do(http.MethodPost, "/admin/stations/example/control",
 		"action=energy&direction=down", "application/x-www-form-urlencoded", cookie)

@@ -653,11 +653,19 @@ table.jobs td.strong { font-family: var(--sans); font-size: .95rem; }
 
 .station-list { display: flex; flex-direction: column; gap: .6rem; }
 .station-card {
-  display: flex; gap: 1rem; align-items: flex-start;
+  display: flex; flex-wrap: wrap; gap: 1rem; align-items: flex-start;
   padding: .9rem 1rem;
   border: 1px solid var(--line); border-radius: 10px;
   background: var(--ivory-2);
 }
+.station-controls {
+  flex: 1 0 100%; min-width: 0;
+  display: flex; flex-direction: column; gap: .45rem;
+  border-top: 1px solid var(--line-soft); padding-top: .55rem;
+}
+.station-directive { font-size: .78rem; color: var(--soft); }
+.station-control-buttons { display: flex; flex-wrap: wrap; gap: .4rem; }
+.station-controls .flash { margin: 0; padding: .35rem .6rem; font-size: .8rem; }
 .station-logo {
   width: 64px; height: 64px; flex: none; object-fit: cover; display: block;
   border-radius: 9px; border: 1px solid var(--line); background: var(--ivory-3);
