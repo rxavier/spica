@@ -8,7 +8,6 @@ import (
 	"math/rand"
 	"net/http"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/air"
@@ -27,15 +26,6 @@ import (
 type controlError struct{ msg string }
 
 func (e *controlError) Error() string { return e.msg }
-
-var stationOps sync.Map // station id -> *sync.Mutex
-
-func lockStationOps(stationID string) func() {
-	value, _ := stationOps.LoadOrStore(stationID, &sync.Mutex{})
-	mu := value.(*sync.Mutex)
-	mu.Lock()
-	return mu.Unlock
-}
 
 func currentTrackID(st *config.Station) string {
 	if id := synthetic.CurrentTrackID(st); id != "" {
@@ -81,6 +71,18 @@ func validateDirectiveReference(st *config.Station, kind, ref string) error {
 	return nil
 }
 
+func restoreDirective(st *config.Station, previous *directive.State) {
+	if previous == nil {
+		if err := directive.Clear(st); err != nil {
+			log.Printf("[%s] directive: clear after failed replacement: %v", st.ID, err)
+		}
+		return
+	}
+	if _, err := directive.Save(st, *previous); err != nil {
+		log.Printf("[%s] directive: restore after failed replacement: %v", st.ID, err)
+	}
+}
+
 func controlDirective(st *config.Station, kind, direction string) (*directive.State, error) {
 	switch kind {
 	case directive.KindEnergy:
@@ -92,6 +94,8 @@ func controlDirective(st *config.Station, kind, direction string) (*directive.St
 	default:
 		return nil, &controlError{"unknown directive " + kind}
 	}
+	unlock := state.LockStation(st.ID)
+	defer unlock()
 	ref := currentTrackID(st)
 	if ref == "" {
 		return nil, &controlError{"nothing is on air"}
@@ -99,13 +103,79 @@ func controlDirective(st *config.Station, kind, direction string) (*directive.St
 	if err := validateDirectiveReference(st, kind, ref); err != nil {
 		return nil, err
 	}
-	saved, err := directive.Save(st, directive.State{
-		Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize,
-	})
+	previous, err := directive.Load(st)
 	if err != nil {
 		return nil, err
 	}
-	return &saved, nil
+	next := directive.State{
+		Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize,
+	}
+	if synthetic.IsSynthetic(st) {
+		saved, err := directive.Save(st, next)
+		if err != nil {
+			return nil, err
+		}
+		return &saved, nil
+	}
+	pending := mixer.PendingURIs(st)
+	if pending == nil {
+		return nil, errors.New("could not read the waiting mixer queue")
+	}
+	hasQueued := queue.Queued(st) != ""
+	if len(pending) == 0 && !hasQueued {
+		saved, err := directive.Save(st, next)
+		if err != nil {
+			return nil, err
+		}
+		return &saved, nil
+	}
+	excluded := map[string]bool{}
+	if id := queue.QueuedID(st); id != "" {
+		excluded[id] = true
+	}
+	for _, uri := range pending {
+		if id := subsonic.SongID(uri); id != "" {
+			excluded[id] = true
+		}
+	}
+	lib, err := state.Library()
+	if err != nil {
+		return nil, err
+	}
+	logf := func(s string) { log.Printf("[%s] directive: %s", st.ID, s) }
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	pick, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, logf,
+		&picker.PickOptions{Directive: &next, ExcludeIDs: excluded, SkipIDs: excluded})
+	if err != nil {
+		return nil, err
+	}
+	if pick == nil || !pick.DirectiveApplied {
+		saved, err := directive.Save(st, next)
+		if err != nil {
+			return nil, err
+		}
+		return &saved, nil
+	}
+	next.Remaining--
+	if next.Kind == directive.KindStyle && next.AnchorID == "" {
+		next.AnchorID = pick.Track.ID
+	}
+	savedState, err := directive.Save(st, next)
+	if err != nil {
+		return nil, err
+	}
+	if !mixer.ClearWaiting(st) {
+		restoreDirective(st, previous)
+		return nil, errors.New("could not clear the waiting mixer queue")
+	}
+	aired := air.AirPick(st, air.Pick{
+		Track: pick.Track, Reason: pick.Reason, Detail: pick.Detail(),
+	}, true, logf)
+	if !aired.OK {
+		restoreDirective(st, previous)
+		return nil, errors.New(aired.Why)
+	}
+	return &savedState, nil
 }
 
 func inMemoryReanchor(dir *directive.State, skipped, previous string) *directive.State {
@@ -146,7 +216,7 @@ func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
 		pick, err := synthetic.SkipNow(st)
 		return pick, err == nil, err
 	}
-	unlock := lockStationOps(st.ID)
+	unlock := state.LockStation(st.ID)
 	defer unlock()
 	skipped := currentTrackID(st)
 	logf := func(s string) { log.Printf("[%s] skip: %s", st.ID, s) }
@@ -279,7 +349,10 @@ func handleSetDirective(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if body.Kind == "clear" {
-		if err := directive.Clear(st); err != nil {
+		unlock := state.LockStation(st.ID)
+		err := directive.Clear(st)
+		unlock()
+		if err != nil {
 			apiServerError(w, r, "could not clear directive", err)
 			return
 		}
@@ -345,7 +418,9 @@ func handleStationControl(w http.ResponseWriter, r *http.Request) {
 			message = "Pick directive set for the next " + fmt.Sprint(picker.ContextSize) + " picks."
 		}
 	case "clear":
+		unlock := state.LockStation(st.ID)
 		err = directive.Clear(st)
+		unlock()
 		if err == nil {
 			message = "Pick directive cleared."
 		}

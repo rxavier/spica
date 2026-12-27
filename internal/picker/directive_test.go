@@ -76,6 +76,74 @@ func TestApplyDirectiveEnergyPercentileLadder(t *testing.T) {
 	}
 }
 
+func TestApplyDirectiveEnergyStaysInsideMedianHalf(t *testing.T) {
+	rows := make([]*model.Track, 200)
+	tagMap := map[string][]float32{}
+	for i := range rows {
+		id := fmt.Sprintf("e%03d", i)
+		rows[i] = &model.Track{ID: id}
+		tagMap[id] = energyTestTags(float32(i) / float32(len(rows)-1))
+	}
+	values := energyValues(rows, tagMap)
+	sorted := sortedValues(values)
+	median := quantile(sorted, 0.5)
+
+	tagMap["low"] = energyTestTags(0.10)
+	up := applyDirective(rows, rows, nil, tagMap, &directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirUp, ReferenceID: "low", Remaining: 4,
+	})
+	if !up.Applied || up.Reason != "Energy up" {
+		t.Fatalf("up outcome = %+v", up)
+	}
+	for _, row := range up.Rows {
+		if got := float64(tagMap[row.ID][1]); got < median {
+			t.Fatalf("up row %s energy = %v, below median %v", row.ID, got, median)
+		}
+	}
+
+	tagMap["high"] = energyTestTags(0.90)
+	down := applyDirective(rows, rows, nil, tagMap, &directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirDown, ReferenceID: "high", Remaining: 4,
+	})
+	if !down.Applied || down.Reason != "Energy down" {
+		t.Fatalf("down outcome = %+v", down)
+	}
+	for _, row := range down.Rows {
+		if got := float64(tagMap[row.ID][1]); got > median {
+			t.Fatalf("down row %s energy = %v, above median %v", row.ID, got, median)
+		}
+	}
+}
+
+func TestApplyDirectiveEnergyUpStaysRelativeInCompressedStation(t *testing.T) {
+	rows := make([]*model.Track, 200)
+	tagMap := map[string][]float32{}
+	for i := range rows {
+		id := fmt.Sprintf("e%03d", i)
+		rows[i] = &model.Track{ID: id}
+		tagMap[id] = energyTestTags(0.80 + 0.20*float32(i)/float32(len(rows)-1))
+	}
+	tagMap["ref"] = energyTestTags(0.80)
+	out := applyDirective(rows, rows, nil, tagMap, &directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirUp, ReferenceID: "ref", Remaining: 4,
+	})
+	if !out.Applied || out.Reason != "Energy up" {
+		t.Fatalf("up outcome = %+v", out)
+	}
+	values := energyValues(rows, tagMap)
+	sorted := sortedValues(values)
+	threshold := math.Max(quantile(sorted, percentileRank(sorted, 0.80)+EnergyPercentileJump),
+		quantile(sorted, 0.5))
+	if threshold >= 0.95 {
+		t.Fatalf("compressed-station threshold %v is not relative", threshold)
+	}
+	for _, row := range out.Rows {
+		if got := float64(tagMap[row.ID][1]); got < threshold {
+			t.Fatalf("row %s energy = %v, below threshold %v", row.ID, got, threshold)
+		}
+	}
+}
+
 func circleEmbeddings(t *testing.T) (*EmbeddingsView, []*model.Track, []*model.Track) {
 	t.Helper()
 	emb := &EmbeddingsView{Rows: map[string]int{}, Width: 2}

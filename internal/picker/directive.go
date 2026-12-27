@@ -96,7 +96,13 @@ func energyPool(rows []*model.Track, tagMap map[string][]float32, sorted []float
 	if !up {
 		target = p - delta
 	}
+	median := quantile(sorted, 0.5)
 	threshold := quantile(sorted, target)
+	if up {
+		threshold = math.Max(threshold, median)
+	} else {
+		threshold = math.Min(threshold, median)
+	}
 	idx, ok := tags.Target["energy"]
 	if !ok {
 		return nil

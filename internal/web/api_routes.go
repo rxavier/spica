@@ -140,7 +140,7 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	unlock := lockStationOps(st.ID)
+	unlock := state.LockStation(st.ID)
 	defer unlock()
 	lib, err := state.Library()
 	if err != nil {

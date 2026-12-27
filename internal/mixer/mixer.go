@@ -119,11 +119,15 @@ func Command(line string, timeouts ...float64) (string, error) {
 	return reply, nil
 }
 
-func switches(station *config.Station, codec, verb string) bool {
-	codecs := station.StreamSet
-	if len(codecs) == 0 {
-		codecs = config.DefaultCodecs
+func stationCodecs(station *config.Station) []string {
+	if len(station.StreamSet) == 0 {
+		return config.DefaultCodecs
 	}
+	return station.StreamSet
+}
+
+func switches(station *config.Station, codec, verb string) bool {
+	codecs := stationCodecs(station)
 	if codec != "" {
 		codecs = []string{codec}
 	}
@@ -286,14 +290,30 @@ func ClearWaiting(station *config.Station) bool {
 	return true
 }
 
-// Skip skips the station's current (possibly paused) track using the staging
-// clock.
+// Skip skips the station's current track on whichever output is actually
+// running: the staging clock during a synthetic handoff, or the live encoder
+// output. A stopped output accepts .skip with "Done" and does nothing, so the
+// active one has to be chosen from its status.
 func Skip(station *config.Station) bool {
-	reply, err := Command(fmt.Sprintf("stage_%s.skip", station.ID))
-	if err != nil {
-		return false
+	targets := []string{"stage_" + station.ID}
+	for _, codec := range stationCodecs(station) {
+		targets = append(targets, fmt.Sprintf("out_%s_%s", station.ID, codec))
 	}
-	return !strings.HasPrefix(reply, "ERROR")
+	for _, target := range targets {
+		reply, err := Command(target + ".status")
+		if err != nil {
+			return false
+		}
+		if strings.HasPrefix(reply, "ERROR") || strings.TrimSpace(reply) != "on" {
+			continue
+		}
+		reply, err = Command(target + ".skip")
+		if err != nil {
+			return false
+		}
+		return !strings.HasPrefix(reply, "ERROR")
+	}
+	return false
 }
 
 // InitialURI extracts and unescapes a request's initial_uri from its metadata.

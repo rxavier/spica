@@ -379,9 +379,13 @@ picks; their reference is the track on air when the admin pressed the button.
 - **Energy up / down** is a hard candidate-pool filter using the station-relative
   distribution of the analysed rows' `energy` tag. The current track's percentile
   `p` sets the target `p ± 0.20`; candidates must be at or above (up) or at or
-  below (down) that quantile. If the qualifying pool is smaller than the usual
-  escape floor the step relaxes to `0.15`, then `0.10`, and drops the filter for
-  that pick if no candidates remain. The ranker scores only the surviving pool.
+  below (down) that quantile. The station median bounds the move: energy up never
+  goes below the median and energy down never goes above it, so a low-energy
+  start still reaches the upper half of the station and a compressed high-energy
+  station keeps a smaller absolute step. If the qualifying pool is smaller than
+  the usual escape floor the step relaxes to `0.15`, then `0.10`, and drops the
+  filter for that pick if no candidates remain. The ranker scores only the
+  surviving pool.
 - **Change style** uses station-relative embedding distances from the reference.
   The first pick comes from the distance band between the `q75` and `q90`
   quantiles and becomes the new anchor `A`; the remaining picks must be at least
