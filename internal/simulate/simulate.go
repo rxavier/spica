@@ -130,6 +130,8 @@ type options struct {
 	styleMovement float64
 	styleHalfLife float64
 	styleWindow   int
+	styleGrace    float64
+	stylePower    float64
 	yearBudget    float64
 	yearMovement  float64
 	yearHalfLife  float64
@@ -171,6 +173,12 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	}
 	if opts.styleWindow > 0 {
 		styleAnchorParams.Window = opts.styleWindow
+	}
+	if opts.styleGrace > 0 {
+		styleAnchorParams.Grace = opts.styleGrace
+	}
+	if opts.stylePower > 0 {
+		styleAnchorParams.Power = opts.stylePower
 	}
 	yearParams := picker.YearParams{
 		Movement: opts.yearMovement,
@@ -583,6 +591,8 @@ func Main(args []string) int {
 	styleMovement := fs.Float64("style-movement", 0, "")
 	styleHalfLife := fs.Float64("style-half-life", 0, "")
 	styleWindow := fs.Int("style-window", 0, "")
+	styleGrace := fs.Float64("style-grace", 0, "")
+	stylePower := fs.Float64("style-power", 0, "")
 	yearBudget := fs.Float64("year-budget", 0, "")
 	yearMovement := fs.Float64("year-movement", 0, "")
 	yearHalfLife := fs.Float64("year-half-life", 0, "")
@@ -648,7 +658,7 @@ func Main(args []string) int {
 		steps: *steps, seed: *seed, start: start,
 		chain: !*noChain, minP: *minP, pool: *pool,
 		styleBudget: *styleBudget, styleMovement: *styleMovement,
-		styleHalfLife: *styleHalfLife, styleWindow: *styleWindow,
+		styleHalfLife: *styleHalfLife, styleWindow: *styleWindow, styleGrace: *styleGrace, stylePower: *stylePower,
 		yearBudget: *yearBudget, yearMovement: *yearMovement,
 		yearHalfLife: *yearHalfLife, yearWindow: *yearWindow,
 	})

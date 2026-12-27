@@ -46,7 +46,7 @@
                {{if .item.penalize_transition}}checked{{end}}>
           <span>smooth transitions</span></label>
       </div>
-      <p class="hint">Both toggles depend on a weighted combination of the tagger's energy, valence, acousticness and danceability plus BPM. Prevent style anchoring lowers tracks that stay too close to the recent sound: picks near the same style spend a budget; as it empties the penalty grows, and when it is gone the picker must move to a different style. Smooth transitions lower tracks whose weighted combination jumps too far from the track on air. Together they keep the station moving without jarring changes.</p>
+      <p class="hint">Both toggles depend on a weighted combination of the tagger's energy, valence, acousticness and danceability plus BPM. Prevent style anchoring lowers tracks that stay too close to the recent sound: picks near the same style spend a budget, but normal movement keeps a free margin; only sustained repetition uses it up, after which the penalty grows and finally forces a change of style. Smooth transitions lower tracks whose weighted combination jumps too far from the track on air. Together they keep the station moving without jarring changes.</p>
     </div>
   </div>
   <p class="hint">Coverage, model health and the jobs behind the picker are on the <a href="/admin/jobs">Jobs</a> page.</p>

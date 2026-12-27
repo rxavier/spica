@@ -11,12 +11,26 @@ import (
 // as a full move: 0 is the same sound, 1 IQR on every weighted axis averages to 1.
 const StyleAnchorMovementDefault = 0.80
 
+// StyleAnchorGraceDefault is the share of the budget that normal movement can
+// spend before the soft style-anchoring penalty starts.
+const StyleAnchorGraceDefault = 0.70
+
+// StyleAnchorPowerDefault bends the active pressure curve. Values below one
+// make the penalty bite soon after the grace budget runs out instead of waiting
+// until the budget is nearly exhausted.
+const StyleAnchorPowerDefault = 0.50
+
+// maxStyleAnchorGrace keeps grace strictly below 1 so the active curve stays defined.
+const maxStyleAnchorGrace = 0.99
+
 // StyleAnchorParams tunes the style-anchoring budget.
 type StyleAnchorParams struct {
 	Movement float64
 	Capacity float64
 	HalfLife float64
 	Window   int
+	Grace    float64
+	Power    float64
 }
 
 // DefaultStyleAnchorParams returns the default style-anchoring parameters.
@@ -26,6 +40,8 @@ func DefaultStyleAnchorParams() StyleAnchorParams {
 		Capacity: BudgetCapacityDefault,
 		HalfLife: BudgetHalfLifeDefault,
 		Window:   BudgetWindowDefault,
+		Grace:    StyleAnchorGraceDefault,
+		Power:    StyleAnchorPowerDefault,
 	}
 }
 
@@ -43,15 +59,26 @@ func (p StyleAnchorParams) withDefaults() StyleAnchorParams {
 	if p.Window <= 0 {
 		p.Window = d.Window
 	}
+	if p.Grace <= 0 {
+		p.Grace = d.Grace
+	}
+	if p.Grace >= 1 {
+		p.Grace = maxStyleAnchorGrace
+	}
+	if p.Power <= 0 {
+		p.Power = d.Power
+	}
 	return p
 }
 
 func (p StyleAnchorParams) budgetParams() budgetParams {
 	return budgetParams{
-		Movement: p.Movement,
-		Capacity: p.Capacity,
-		HalfLife: p.HalfLife,
-		Window:   p.Window,
+		Movement:     p.Movement,
+		Capacity:     p.Capacity,
+		HalfLife:     p.HalfLife,
+		Window:       p.Window,
+		PenaltyGrace: p.Grace,
+		PenaltyPower: p.Power,
 	}
 }
 
