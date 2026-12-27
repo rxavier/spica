@@ -874,7 +874,8 @@ details summary { cursor: pointer; }
 
 /* --- admin pick controls and the pick log on the queue tab ------------------ */
 .queue-controls .queue-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
-.queue-controls .queue-actions button { font-size: .7rem; padding: .45rem .7rem; }
+.queue-controls .queue-actions button { font-size: .7rem; padding: .45rem .7rem; margin-left: 0; }
+.station-controls .station-control-buttons button { margin-left: 0; }
 .picklog { margin: .6rem 0 1.6rem; }
 .picklog details { border-bottom: 1px solid var(--line-soft); }
 .picklog summary {
@@ -1270,3 +1271,19 @@ details summary { cursor: pointer; }
 
 /* Faceted dropdown availability */
 .lib-dropdowns .ms-panel label[data-available="0"] { display: none; }
+
+@media (max-width: 560px) {
+  .queue-controls .queue-actions,
+  .station-controls .station-control-buttons {
+    display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .45rem;
+  }
+  .queue-controls .queue-actions button,
+  .station-controls .station-control-buttons button {
+    width: 100%; margin-left: 0; padding: .55rem .4rem;
+    text-align: center; white-space: normal;
+  }
+  .queue-controls .queue-actions button:last-child:nth-child(odd),
+  .station-controls .station-control-buttons button:last-child:nth-child(odd) {
+    grid-column: 1 / -1;
+  }
+}
