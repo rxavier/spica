@@ -207,6 +207,11 @@ Base/page context keys:
   - `now`: `{artist, song, title, album, year}`
   - `next`: `{artist, title, album, year}`
   - `listeners int`, `present_reason string`
+  - `directive map|nil`: active pick directive `{kind, direction, label, remaining,
+    reference, reference_id}` from `stationQueueView`; `nil` when none
+  - `stick_picks int`: number of picks a directive applies for (`picker.ContextSize`)
+  - `control_message`, `control_error` strings (optional, set by
+    `POST /admin/stations/{id}/control` fragment responses)
   - `picks []pick`:
     - `at`, `t`, `id`, `title`, `artist`, `year` (display strings/ints),
       `why`, `strategy` strings
@@ -259,13 +264,19 @@ Base/page context keys:
   `/static/multiselect.js`, `/static/station-library.js`, `/static/station-tabs.js`.
 - Tabs: `.active_tab` picks the visible panel (`general`, `tracks`, `picker`,
   `queue`). The form wraps all panels; the logo and delete forms live outside it
-  and their controls reference them with `form="..."`.
+  and their controls reference them with `form="..."`. Queue pick-control buttons
+  use `hx-post="/admin/stations/{id}/control"` with `hx-vals` for `skip`, `energy`
+  (`direction` up/down), `style` and `clear`, targeting `#queue-view`.
 
-### `admin_stations.html`
+### `admin_stations.html` / `_station_list.html`
 
 - Keys: `items []station`, optional `query map[string]string` (`deleted`, `error`).
 - Station rows include `{id, name, tagline, logo_tag, live, listeners, now,
-  tracks, artists, albums, streams, rules, picker}` for the richer list view.
+  tracks, artists, albums, streams, rules, picker}` plus optional `directive`
+  (`{kind, direction, label, remaining, reference, reference_id}`) and
+  `control_message` / `control_error` for the pick-control feedback. The list
+  partial renders the `#station-list` wrapper and its card controls target it
+  with `hx-post="/admin/stations/{id}/control"` and `surface=list`.
 
 ### `login.html`
 

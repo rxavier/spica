@@ -142,6 +142,7 @@ func Handler() http.Handler {
 	adminMux.HandleFunc("POST /admin/stations/{station_id}", handleAdminStationSave)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/logo", handleAdminStationLogo)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/delete", handleAdminStationDelete)
+	adminMux.HandleFunc("POST /admin/stations/{station_id}/control", handleStationControl)
 	adminMux.HandleFunc("GET /admin/genres", handleAdminGenres)
 	adminMux.HandleFunc("POST /admin/genres/merge", handleAdminGenresMerge)
 	adminMux.HandleFunc("POST /admin/genres/add", handleAdminGenresAdd)
@@ -153,6 +154,8 @@ func Handler() http.Handler {
 	// JSON operator API.
 	adminMux.HandleFunc("GET /admin/api/status", handleStatus)
 	adminMux.HandleFunc("POST /admin/api/pick/{station_id}", handleForcePick)
+	adminMux.HandleFunc("POST /admin/api/skip/{station_id}", handleSkipNow)
+	adminMux.HandleFunc("POST /admin/api/directive/{station_id}", handleSetDirective)
 	adminMux.HandleFunc("POST /admin/api/rebuild", handleRebuild)
 	adminMux.HandleFunc("POST /admin/api/liq", handleLiq)
 	adminMux.HandleFunc("POST /admin/api/enrich", handleEnrich)

@@ -358,6 +358,35 @@ within-artist seat draw is always temperature 1.0. `argmax` ignores the seat dra
 and takes the top post-penalty candidate. When all candidate scores are identical
 the draw still uses the RNG.
 
+## Operator directives
+
+The station **Queue** tab has admin-only pick controls. They are persisted per
+station in `state/directives/<station>.json` and apply to the next `ContextSize = 4`
+picks; their reference is the track on air when the admin pressed the button.
+
+- **Skip now** cuts the current track (`mixer.Skip` live, or the synthetic clock
+  off air) and queues a fresh normal picker choice. The skipped play is marked
+  `skipped` in the history ledger: it stays for guards and audit, but is excluded
+  from ranker context, ranking picks, year/style budgets and soft penalties, and
+  is explicitly excluded from candidates for that pick. A skipped style anchor or
+  directive reference is re-anchored to the previous unskipped play, or the
+  directive is cleared if there is none.
+- **Energy up / down** is a hard candidate-pool filter using the station-relative
+  distribution of the analysed rows' `energy` tag. The current track's percentile
+  `p` sets the target `p ± 0.20`; candidates must be at or above (up) or at or
+  below (down) that quantile. If the qualifying pool is smaller than the usual
+  escape floor the step relaxes to `0.15`, then `0.10`, and drops the filter for
+  that pick if no candidates remain. The ranker scores only the surviving pool.
+- **Change style** uses station-relative embedding distances from the reference.
+  The first pick comes from the distance band between the `q75` and `q90`
+  quantiles and becomes the new anchor `A`; the remaining picks must be at least
+  the `q75` distance from the original reference and within the `q30` distance of
+  `A`. The same ladder relaxes the band and hold before dropping the filter.
+- While an energy or style directive is active, the **year** penalty/budget escape,
+  **transition** penalty and **style anchoring** penalty/guardrail are suppressed
+  so they cannot fight the operator's turn. The **artist** and **track** soft
+  penalties and all hard guards remain.
+
 ## Logging and diagnostics
 
 The picked track records:
@@ -370,6 +399,8 @@ The picked track records:
   and `fragment chain` when active
 - `year_escape` / `style_escape`: whether that budget's guardrail fired on this
   pick
+- skipped plays in the history ledger carry `skipped: true`; they are ignored by
+  the ranking context and pick penalties but still take part in live guards
 - `candidates`: count of surviving rows after rules/guards/filters/escape
 - `coverage`: share of those rows that have embeddings
 - `artist_rank`: the chosen track's 1-based ordinal among its own artist's

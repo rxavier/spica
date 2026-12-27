@@ -3,6 +3,33 @@
 {{if not $view}}
   <p class="sub">No queue view for this station.</p>
 {{else}}
+{{if $view.control_error}}<p class="flash bad">{{$view.control_error}}</p>{{end}}
+{{if $view.control_message}}<p class="flash">{{$view.control_message}}</p>{{end}}
+<div class="notice queue-controls">
+  <div class="muted">Pick controls</div>
+  <div class="sub">
+    {{if $view.directive}}
+      Active: {{$view.directive.label}} · {{$view.directive.remaining}} pick{{if ne $view.directive.remaining 1}}s{{end}} left relative to {{$view.directive.reference}}.
+    {{else}}
+      No active directive. Energy and style changes apply to the next {{$view.stick_picks}} picks from the track on air.
+    {{end}}
+  </div>
+  <div class="queue-actions">
+    <button type="button" class="danger" hx-post="/admin/stations/{{$view.station.id}}/control"
+            hx-vals='{"action":"skip"}' hx-target="#queue-view" hx-swap="innerHTML">Skip now</button>
+    <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
+            hx-vals='{"action":"energy","direction":"up"}' hx-target="#queue-view" hx-swap="innerHTML">Energy up</button>
+    <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
+            hx-vals='{"action":"energy","direction":"down"}' hx-target="#queue-view" hx-swap="innerHTML">Energy down</button>
+    <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
+            hx-vals='{"action":"style"}' hx-target="#queue-view" hx-swap="innerHTML">Change style</button>
+    {{if $view.directive}}
+      <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
+              hx-vals='{"action":"clear"}' hx-target="#queue-view" hx-swap="innerHTML">Clear directive</button>
+    {{end}}
+  </div>
+</div>
+
 <div class="grid2">
   <div class="notice">
     <div class="muted">On air</div>

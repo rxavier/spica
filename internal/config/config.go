@@ -351,6 +351,9 @@ func (s *Station) NowFile() string {
 func (s *Station) HandoffFile() string {
 	return filepath.Join(StateDir, "now", s.ID+".handoff")
 }
+func (s *Station) DirectiveFile() string {
+	return filepath.Join(StateDir, "directives", s.ID+".json")
+}
 
 func ParseTags(values any) []string {
 	var parts []string
@@ -642,7 +645,7 @@ func LoadStations(path string) ([]*Station, error) {
 }
 
 func EnsureDirs() error {
-	for _, sub := range []string{"pools", "queue", "history", "logs", "now"} {
+	for _, sub := range []string{"pools", "queue", "history", "logs", "now", "directives"} {
 		if err := os.MkdirAll(filepath.Join(StateDir, sub), 0o755); err != nil {
 			return err
 		}

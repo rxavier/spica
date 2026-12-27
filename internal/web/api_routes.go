@@ -11,6 +11,7 @@ import (
 
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/enrich"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
@@ -139,13 +140,23 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	unlock := lockStationOps(st.ID)
+	defer unlock()
 	lib, err := state.Library()
 	if err != nil {
 		apiServerError(w, r, "index unavailable", err)
 		return
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
-	p, err := picker.PickNext(lib, st, rng, nil, nil, true, nil)
+	dir, err := directive.Load(st)
+	if err != nil {
+		log.Printf("web: load directive for %s: %v", st.ID, err)
+	}
+	var opts *picker.PickOptions
+	if dir != nil {
+		opts = &picker.PickOptions{Directive: dir}
+	}
+	p, err := picker.PickNextWithOptions(lib, st, rng, nil, nil, true, nil, opts)
 	if err != nil {
 		apiServerError(w, r, "could not pick a track", err)
 		return
@@ -161,10 +172,16 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusConflict, aired.Why)
 		return
 	}
+	if dir != nil && p.DirectiveApplied {
+		if err := directive.Advance(st, dir.Generation, p.Track.ID); err != nil {
+			log.Printf("web: advance directive for %s: %v", st.ID, err)
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"station": st.ID,
-		"track":   p.Track.AsLine(),
-		"why":     p.Reason,
+		"station":   st.ID,
+		"track":     p.Track.AsLine(),
+		"why":       p.Reason,
+		"directive": currentDirectiveView(st),
 	})
 }
 

@@ -29,12 +29,20 @@ Unauthenticated API calls get a JSON `401`; console pages redirect to the login 
 |---|---|---|
 | GET | `/admin/api/status` | every station: identity, on air, listeners, streams, timing, next, history, presence |
 | POST | `/admin/api/pick/{station}` | force one pick, displacing what is waiting |
+| POST | `/admin/api/skip/{station}` | cut the on-air track and queue a fresh picker choice without it |
+| POST | `/admin/api/directive/{station}` | set or clear the sticky pick directive |
 | POST | `/admin/api/rebuild` | re-index Navidrome and rewrite the pools |
 | POST | `/admin/api/liq` | regenerate the mixer script |
 | POST | `/admin/api/enrich` | run one enrichment pass |
 | GET | `/admin/api/genres`, `/admin/api/aliases` | the vocabulary and the operator's aliases |
 | GET | `/admin/api/coverage` | genres, years, popularity, features and embeddings |
 | GET/POST | `/admin/api/jobs` | the job list, or queue a kind |
+
+`POST /admin/api/directive/{station}` takes JSON: `{"kind":"energy","direction":"up"}`,
+`{"kind":"energy","direction":"down"}`, `{"kind":"style"}` or `{"kind":"clear"}`.
+Directives are relative to the track on air and apply to the next 4 picks. The same
+controls are on the station **Queue** tab; see
+[Operator directives](picker-guards-and-penalties.md#operator-directives).
 
 Job kinds for `POST /admin/api/jobs` include `refresh`, `musicbrainz`, `years`,
 `popularity`, `analysis`, `loudness` and `reembed`; for example:

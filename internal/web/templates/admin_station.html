@@ -57,7 +57,7 @@
 
     <section class="tabpanel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"
              data-tab-panel="queue"{{if ne $tab "queue"}} hidden{{end}}>
-      {{template "_station_queue.html" .}}
+      <div id="queue-view">{{template "_station_queue.html" .}}</div>
     </section>
 
     <div id="save-result"></div>

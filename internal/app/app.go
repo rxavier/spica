@@ -16,6 +16,7 @@ import (
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/bootstrap"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/mixer"
@@ -250,7 +251,15 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 			}
 		}
 	}
-	p, err := picker.PickNext(lib, st, loopRNG, nil, queuedIDs, true, func(s string) { log.Print(s) })
+	dir, err := directive.Load(st)
+	if err != nil {
+		log.Printf("[%s] load directive: %v", st.ID, err)
+	}
+	var pickOpts *picker.PickOptions
+	if dir != nil {
+		pickOpts = &picker.PickOptions{Directive: dir}
+	}
+	p, err := picker.PickNextWithOptions(lib, st, loopRNG, nil, queuedIDs, true, func(s string) { log.Print(s) }, pickOpts)
 	if err != nil || p == nil {
 		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — playlist continues"})
 		return
@@ -260,6 +269,11 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": aired.Why})
 		log.Printf("[%s] dropped a pick: %s is already waiting", st.ID, queue.Queued(st))
 		return
+	}
+	if dir != nil && p.DirectiveApplied {
+		if err := directive.Advance(st, dir.Generation, p.Track.ID); err != nil {
+			log.Printf("[%s] advance directive: %v", st.ID, err)
+		}
 	}
 	reason := p.Reason
 	if len(reason) > 60 {
