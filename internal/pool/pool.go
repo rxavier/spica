@@ -334,20 +334,23 @@ func RewindTo(st *config.Station, trackID string, log func(string)) bool {
 	return false
 }
 
-func loadLoudnessRows() map[string]store.LoudnessRow {
+func loadLoudnessRows() (map[string]store.LoudnessRow, error) {
 	if !config.Analysis {
-		return nil
+		return nil, nil
 	}
 	storeConn, err := features.Connect("", false, true)
-	if err != nil || storeConn == nil {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("open feature store: %w", err)
+	}
+	if storeConn == nil {
+		return nil, nil
 	}
 	defer storeConn.Close()
 	rows, err := store.LoudnessRows(storeConn, cues.LoudnessVersion)
 	if err != nil {
-		return nil
+		return nil, fmt.Errorf("load loudness rows: %w", err)
 	}
-	return rows
+	return rows, nil
 }
 
 func rawPoolURL(line string) string {
@@ -376,7 +379,10 @@ func poolLine(st *config.Station, raw string, row *store.LoudnessRow) string {
 // annotations from an older build or policy. Unscanned tracks stay on the
 // fixed crossfade with no gain.
 func ApplyCues(stations []*config.Station, log func(string)) error {
-	rows := loadLoudnessRows()
+	rows, err := loadLoudnessRows()
+	if err != nil {
+		return fmt.Errorf("pool: %w", err)
+	}
 	var errs []error
 	for _, st := range stations {
 		if err := func() error {
@@ -467,7 +473,7 @@ func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(st
 	return errors.Join(errs...)
 }
 
-func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[string]bool, []string, string) {
+func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[string]bool, []string, string, error) {
 	need := sh.TrackWindow
 	if sh.ArtistWindow > need {
 		need = sh.ArtistWindow
@@ -488,13 +494,17 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 	}
 	ids := make([]string, 0, len(entries))
 	for _, e := range entries {
-		ids = append(ids, jsonval.MapString(e, "id"))
+		if id := jsonval.MapString(e, "id"); id != "" {
+			ids = append(ids, id)
+		}
 	}
 	rowsByID := map[string]*model.Track{}
-	if rows, err := store.TracksByIDs(conn, ids); err == nil {
-		for i := range rows {
-			rowsByID[rows[i].ID] = &rows[i]
-		}
+	rows, err := store.TracksByIDs(conn, ids)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("load recent tracks: %w", err)
+	}
+	for i := range rows {
+		rowsByID[rows[i].ID] = &rows[i]
 	}
 	artists := make([]string, 0)
 	album := ""
@@ -513,7 +523,10 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 			album = row.AlbumID
 		}
 	}
-	return avoid, artists, album
+	// entries are newest-first; Order expects seedArtists oldest-first so the
+	// most recently played artist gets the longest initial wait.
+	slices.Reverse(artists)
+	return avoid, artists, album, nil
 }
 
 // WritePools rebuilds every station's fallback rotation.
@@ -523,7 +536,10 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 	}
 	counts := map[string]int{}
 	var errs []error
-	loudness := loadLoudnessRows()
+	loudness, err := loadLoudnessRows()
+	if err != nil {
+		return counts, fmt.Errorf("pool: %w", err)
+	}
 	for _, st := range stations {
 		count, err := func() (int, error) {
 			unlock, err := lockPool(st)
@@ -537,7 +553,10 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 			}
 			known := rows
 			stShape := picker.ShapeOf(known)
-			avoid, recentArtists, lastAlbum := recentContext(conn, st, stShape)
+			avoid, recentArtists, lastAlbum, err := recentContext(conn, st, stShape)
+			if err != nil {
+				return 0, fmt.Errorf("pool %s: %w", st.ID, err)
+			}
 			if len(avoid) > 0 {
 				kept := make([]*model.Track, 0, len(rows))
 				for _, r := range rows {

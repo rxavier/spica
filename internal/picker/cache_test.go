@@ -34,19 +34,29 @@ func TestStationRuleChangesInvalidateCaches(t *testing.T) {
 	}
 	lib := NewLibrary(conn)
 	st := &config.Station{ID: "s", Name: "S", IncludeGenres: []string{"Rock"}, StreamSet: []string{"mp3"}}
-	rows := lib.StationRows(st)
+	rows, err := lib.StationRows(st)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(rows) != 1 || rows[0].ID != "r" {
 		t.Fatalf("rock rows = %v", rows)
 	}
 	// Mutating the same station in place must not reuse the old matcher/rows.
 	st.IncludeGenres = []string{"Pop"}
-	rows = lib.StationRows(st)
+	rows, err = lib.StationRows(st)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(rows) != 1 || rows[0].ID != "p" {
 		t.Fatalf("pop rows after rule edit = %v", rows)
 	}
 	// Empty includes mean the whole library and shape follows it.
 	st.IncludeGenres = nil
-	if sh := lib.ShapeOf(st); sh.Tracks != 2 {
+	sh, err := lib.ShapeOf(st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sh.Tracks != 2 {
 		t.Fatalf("shape tracks = %d, want 2", sh.Tracks)
 	}
 }
@@ -82,13 +92,22 @@ func TestStationCachesStayBoundedAcrossRuleEdits(t *testing.T) {
 		} else {
 			st.IncludeGenres = []string{"Pop"}
 		}
-		rows := lib.StationRows(st)
+		rows, err := lib.StationRows(st)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if len(rows) != 1 || rows[0].ID != want {
 			t.Fatalf("iteration %d rows = %v, want %s", i, rows, want)
 		}
-		lib.ShapeOf(st)
-		lib.EraBuckets(st)
-		lib.DurationCDF(st)
+		if _, err := lib.ShapeOf(st); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.EraBuckets(st); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := lib.DurationCDF(st); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := lib.TransitionScale(st); err != nil {
 			t.Fatal(err)
 		}
@@ -102,6 +121,46 @@ func TestStationCachesStayBoundedAcrossRuleEdits(t *testing.T) {
 		if n != 1 {
 			t.Fatalf("%s cache has %d entries, want 1", name, n)
 		}
+	}
+}
+
+func TestStationReadErrorsAreReturnedAndNotCached(t *testing.T) {
+	dir := t.TempDir()
+	oldState := config.StateDir
+	config.StateDir = dir
+	defer func() { config.StateDir = oldState }()
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "r", URI: "http://n/r", Title: "Rock", Artist: "A", AlbumArtist: "A", AlbumID: "a1", Duration: 200},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.InsertLabels(conn, []store.LabelPair{{TrackID: "r", Label: "Rock"}}, "tag"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.Exec("DROP TABLE track_genres"); err != nil {
+		t.Fatal(err)
+	}
+	lib := NewLibrary(conn)
+	st := &config.Station{ID: "s", Name: "S", IncludeGenres: []string{"Rock"}, StreamSet: []string{"mp3"}}
+	if _, err := lib.LabelsByTrack(); err == nil {
+		t.Fatal("LabelsByTrack hid the query error")
+	}
+	if _, err := lib.StationRows(st); err == nil {
+		t.Fatal("StationRows hid the query error")
+	}
+	if _, err := lib.ShapeOf(st); err == nil {
+		t.Fatal("ShapeOf hid the query error")
+	}
+	lib.mu.Lock()
+	defer lib.mu.Unlock()
+	if lib.labelsCache != nil || len(lib.rowsCache) != 0 || len(lib.shapeCache) != 0 {
+		t.Fatalf("failed reads were cached: labels=%v rows=%d shape=%d",
+			lib.labelsCache, len(lib.rowsCache), len(lib.shapeCache))
 	}
 }
 

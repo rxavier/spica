@@ -19,6 +19,12 @@ func (flatScorer) Score(context [][]float32, candidates [][]float32, chunk int) 
 	return out, nil
 }
 
+type failingScorer struct{}
+
+func (failingScorer) Score(context [][]float32, candidates [][]float32, chunk int) ([]float32, error) {
+	return nil, errors.New("score failed")
+}
+
 type fakeLibrary struct {
 	rows      []*model.Track
 	byID      map[string]*model.Track
@@ -42,14 +48,16 @@ type fakeLibrary struct {
 	durErr    error
 }
 
-func (f *fakeLibrary) StationRows(*config.Station) []*model.Track { return f.rows }
-func (f *fakeLibrary) PlayableTracks() ([]*model.Track, error)    { return f.rows, nil }
+func (f *fakeLibrary) StationRows(*config.Station) ([]*model.Track, error) {
+	return f.rows, nil
+}
+func (f *fakeLibrary) PlayableTracks() ([]*model.Track, error) { return f.rows, nil }
 func (f *fakeLibrary) ReadRecent(_ *config.Station, history []map[string]any, queued []string, _ int) Recent {
 	return Recent{Plays: history, Queued: queued}
 }
-func (f *fakeLibrary) ShapeOf(*config.Station) Shape { return f.shape }
-func (f *fakeLibrary) DurationCDF(*config.Station) DurationCDF {
-	return DurationCDF{}
+func (f *fakeLibrary) ShapeOf(*config.Station) (Shape, error) { return f.shape, nil }
+func (f *fakeLibrary) DurationCDF(*config.Station) (DurationCDF, error) {
+	return DurationCDF{}, nil
 }
 func (f *fakeLibrary) TransitionScale(*config.Station) (TransitionScale, error) {
 	return f.scale, f.scaleErr
@@ -241,6 +249,7 @@ func TestPickNextPropagatesLibraryErrors(t *testing.T) {
 		{"tracks", func(f *fakeLibrary) { f.tracksErr = errors.New("tracks failed") }},
 		{"embeddings", func(f *fakeLibrary) { f.embErr = errors.New("embeddings failed") }},
 		{"ranker", func(f *fakeLibrary) { f.rankErr = errors.New("ranker failed") }},
+		{"scorer", func(f *fakeLibrary) { f.scorer = failingScorer{} }},
 	}
 	for _, tc := range failures {
 		t.Run(tc.name, func(t *testing.T) {

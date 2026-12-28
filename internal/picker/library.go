@@ -3,7 +3,7 @@ package picker
 import (
 	"database/sql"
 	"encoding/json"
-	"log"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -144,26 +144,26 @@ func (l *Library) keyForStationLocked(station *config.Station, rev string) strin
 	return key
 }
 
-func (l *Library) LabelsByTrack() map[string][]string {
+func (l *Library) LabelsByTrack() (map[string][]string, error) {
 	stamp := l.indexStamp()
 	l.mu.Lock()
 	l.syncStampLocked(stamp)
 	if l.labelsCache != nil {
 		out := l.labelsCache
 		l.mu.Unlock()
-		return out
+		return out, nil
 	}
 	l.mu.Unlock()
 	data, err := store.LabelsByTrack(l.Conn)
 	if err != nil {
-		data = map[string][]string{}
+		return nil, fmt.Errorf("load labels: %w", err)
 	}
 	l.mu.Lock()
 	if l.stampCache == stamp {
 		l.labelsCache = data
 	}
 	l.mu.Unlock()
-	return data
+	return data, nil
 }
 
 func stationKey(st *config.Station) string {
@@ -178,52 +178,45 @@ func (l *Library) matcher(station *config.Station) (rules.Matcher, error) {
 	// Build the predicate from the current labels, popularity and tags. The
 	// station rows are cached for a few seconds by StationRows, so this stays
 	// cheap while still picking up newly analysed tag rows.
-	labels := l.LabelsByTrack()
+	labels, err := l.LabelsByTrack()
+	if err != nil {
+		return nil, err
+	}
 	return rules.StationMatcherWith(l.Conn, station, labels)
 }
 
-func (l *Library) stationRowsCached(station *config.Station, stamp, rev, key string) []*model.Track {
+func (l *Library) stationRowsCached(station *config.Station, stamp, rev, key string) ([]*model.Track, error) {
 	if station == nil {
-		rows, err := l.PlayableTracks()
-		if err != nil {
-			return nil
-		}
-		return rows
+		return l.PlayableTracks()
 	}
 	l.mu.Lock()
 	entry, ok := l.rowsCache[key]
 	if ok && time.Since(entry.at) < rowsCacheTTL {
 		rows := entry.rows
 		l.mu.Unlock()
-		return rows
+		return rows, nil
 	}
 	l.mu.Unlock()
 	m, err := l.matcher(station)
 	if err != nil {
-		log.Printf("picker: station %s rules: %v", station.ID, err)
-		return nil
+		return nil, fmt.Errorf("station %s rules: %w", station.ID, err)
 	}
 	rows, _, err := rules.StationMatchWith(l.Conn, station, m)
 	if err != nil {
-		log.Printf("picker: station %s match: %v", station.ID, err)
-		return nil
+		return nil, fmt.Errorf("station %s match: %w", station.ID, err)
 	}
 	l.mu.Lock()
 	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.rowsCache[key] = rowCacheEntry{at: time.Now(), rows: rows}
 	}
 	l.mu.Unlock()
-	return rows
+	return rows, nil
 }
 
 // StationRows returns the station's eligible rows.
-func (l *Library) StationRows(station *config.Station) []*model.Track {
+func (l *Library) StationRows(station *config.Station) ([]*model.Track, error) {
 	if station == nil {
-		rows, err := l.PlayableTracks()
-		if err != nil {
-			return nil
-		}
-		return rows
+		return l.PlayableTracks()
 	}
 	stamp := l.indexStamp()
 	rev := stationKey(station)
@@ -246,10 +239,13 @@ func (l *Library) PlayableTracks() ([]*model.Track, error) {
 	return out, nil
 }
 
-func (l *Library) ShapeOf(station *config.Station) Shape {
+func (l *Library) ShapeOf(station *config.Station) (Shape, error) {
 	if station == nil {
-		rows, _ := l.PlayableTracks()
-		return ShapeOf(rows)
+		rows, err := l.PlayableTracks()
+		if err != nil {
+			return Shape{}, err
+		}
+		return ShapeOf(rows), nil
 	}
 	stamp := l.indexStamp()
 	rev := stationKey(station)
@@ -258,12 +254,18 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.shapeCache[key]; ok {
 		l.mu.Unlock()
-		return v
+		return v, nil
 	}
 	l.mu.Unlock()
-	rows := l.stationRowsCached(station, stamp, rev, key)
+	rows, err := l.stationRowsCached(station, stamp, rev, key)
+	if err != nil {
+		return Shape{}, err
+	}
 	if len(rows) == 0 {
-		rows, _ = l.PlayableTracks()
+		rows, err = l.PlayableTracks()
+		if err != nil {
+			return Shape{}, err
+		}
 	}
 	v := ShapeOf(rows)
 	l.mu.Lock()
@@ -271,10 +273,10 @@ func (l *Library) ShapeOf(station *config.Station) Shape {
 		l.shapeCache[key] = v
 	}
 	l.mu.Unlock()
-	return v
+	return v, nil
 }
 
-func (l *Library) EraBuckets(station *config.Station) EraBuckets {
+func (l *Library) EraBuckets(station *config.Station) (EraBuckets, error) {
 	stamp := l.indexStamp()
 	rev := "nil"
 	if station != nil {
@@ -285,19 +287,23 @@ func (l *Library) EraBuckets(station *config.Station) EraBuckets {
 	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.eraCache[key]; ok {
 		l.mu.Unlock()
-		return v
+		return v, nil
 	}
 	l.mu.Unlock()
-	v := EraBucketsOf(l.stationRowsCached(station, stamp, rev, key), Buckets)
+	rows, err := l.stationRowsCached(station, stamp, rev, key)
+	if err != nil {
+		return EraBuckets{}, err
+	}
+	v := EraBucketsOf(rows, Buckets)
 	l.mu.Lock()
 	if l.stampCache == stamp && l.stationRevs[key] == rev {
 		l.eraCache[key] = v
 	}
 	l.mu.Unlock()
-	return v
+	return v, nil
 }
 
-func (l *Library) DurationCDF(station *config.Station) DurationCDF {
+func (l *Library) DurationCDF(station *config.Station) (DurationCDF, error) {
 	stamp := l.indexStamp()
 	rev := "nil"
 	if station != nil {
@@ -308,12 +314,18 @@ func (l *Library) DurationCDF(station *config.Station) DurationCDF {
 	key := l.keyForStationLocked(station, rev)
 	if v, ok := l.durCache[key]; ok {
 		l.mu.Unlock()
-		return v
+		return v, nil
 	}
 	l.mu.Unlock()
-	rows := l.stationRowsCached(station, stamp, rev, key)
+	rows, err := l.stationRowsCached(station, stamp, rev, key)
+	if err != nil {
+		return DurationCDF{}, err
+	}
 	if len(rows) == 0 {
-		rows, _ = l.PlayableTracks()
+		rows, err = l.PlayableTracks()
+		if err != nil {
+			return DurationCDF{}, err
+		}
 	}
 	v := DurationCDFOf(rows)
 	l.mu.Lock()
@@ -321,7 +333,7 @@ func (l *Library) DurationCDF(station *config.Station) DurationCDF {
 		l.durCache[key] = v
 	}
 	l.mu.Unlock()
-	return v
+	return v, nil
 }
 
 // withFeatureStore runs fn against the cached read-only feature store. A
@@ -507,9 +519,15 @@ func (l *Library) TransitionScale(station *config.Station) (TransitionScale, err
 		return v, nil
 	}
 	l.mu.Unlock()
-	rows := l.stationRowsCached(station, stamp, rev, key)
+	rows, err := l.stationRowsCached(station, stamp, rev, key)
+	if err != nil {
+		return TransitionScale{}, err
+	}
 	if len(rows) == 0 {
-		rows, _ = l.PlayableTracks()
+		rows, err = l.PlayableTracks()
+		if err != nil {
+			return TransitionScale{}, err
+		}
 	}
 	tagMap, err := l.Tags()
 	if err != nil {
