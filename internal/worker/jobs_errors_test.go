@@ -11,13 +11,13 @@ import (
 
 	"github.com/rxavier/spica/internal/enrich"
 	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/store"
 )
 
 func TestReportProgressLogsError(t *testing.T) {
-	conn, err := navidrome.Connect(filepath.Join(t.TempDir(), "index.db"))
+	conn, err := library.Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestRunPopularityProviderErrorFails(t *testing.T) {
 		enrich.ResetThrottle()
 	}()
 
-	conn, err := navidrome.Connect(filepath.Join(t.TempDir(), "index.db"))
+	conn, err := library.Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

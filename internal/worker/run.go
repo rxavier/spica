@@ -16,8 +16,8 @@ import (
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/models"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
@@ -208,7 +208,7 @@ func StaleReason(conn *sql.DB) (string, error) {
 		return "", err
 	}
 	if lastScan != "" && lastScan != indexedScan {
-		return "Navidrome scanned at " + lastScan, nil
+		return "Subsonic server scanned at " + lastScan, nil
 	}
 	failed, _ := store.Meta(conn, "scan_failed", "")
 	if failed != "" {
@@ -468,7 +468,7 @@ func MainContext(ctx context.Context) int {
 		fmt.Println(err)
 	}
 	_ = config.EnsureDirs()
-	conn, err := navidrome.Connect(config.StateDir + "/index.db")
+	conn, err := library.Connect(config.StateDir + "/index.db")
 	if err != nil {
 		fmt.Printf("worker: %v\n", err)
 		return 1

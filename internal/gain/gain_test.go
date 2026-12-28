@@ -57,51 +57,51 @@ func TestOffMeansNoGain(t *testing.T) {
 	if got := DB(m(-12, 0)); got != nil {
 		t.Fatalf("expected nil, got %v", *got)
 	}
-	if got := Annotate("http://navidrome/a", m(-12, 0)); got != "http://navidrome/a" {
+	if got := Annotate("http://subsonic/a", m(-12, 0)); got != "http://subsonic/a" {
 		t.Fatalf("got %q", got)
 	}
 }
 
 func TestAnnotationAndCue(t *testing.T) {
 	setLoudness(t, true, -14, -1)
-	annotated := `annotate:liq_amplify="-2.0 dB":http://navidrome/a`
-	if got := Annotate("http://navidrome/a", m(-12, 0)); got != annotated {
+	annotated := `annotate:liq_amplify="-2.0 dB":http://subsonic/a`
+	if got := Annotate("http://subsonic/a", m(-12, 0)); got != annotated {
 		t.Fatalf("got %q", got)
 	}
 	if got := WithCue(annotated, 12.34); got !=
-		`annotate:liq_cue_in=12.3,liq_amplify="-2.0 dB":http://navidrome/a` {
+		`annotate:liq_cue_in=12.3,liq_amplify="-2.0 dB":http://subsonic/a` {
 		t.Fatalf("got %q", got)
 	}
-	if got := WithCue("http://navidrome/a", 0); got != "annotate:liq_cue_in=0.0:http://navidrome/a" {
+	if got := WithCue("http://subsonic/a", 0); got != "annotate:liq_cue_in=0.0:http://subsonic/a" {
 		t.Fatalf("got %q", got)
 	}
 	if got := WithCue("", 3); got != "" {
 		t.Fatalf("got %q", got)
 	}
 	if got := WithHandoffCue(annotated, 12.34); got !=
-		`annotate:liq_cue_in=12.3,liq_disable_autocue="1",liq_handoff="1",liq_amplify="-2.0 dB":http://navidrome/a` {
+		`annotate:liq_cue_in=12.3,liq_disable_autocue="1",liq_handoff="1",liq_amplify="-2.0 dB":http://subsonic/a` {
 		t.Fatalf("handoff annotated got %q", got)
 	}
-	if got := WithHandoffCue("http://navidrome/a", 0); got !=
-		`annotate:liq_cue_in=0.0,liq_disable_autocue="1",liq_handoff="1":http://navidrome/a` {
+	if got := WithHandoffCue("http://subsonic/a", 0); got !=
+		`annotate:liq_cue_in=0.0,liq_disable_autocue="1",liq_handoff="1":http://subsonic/a` {
 		t.Fatalf("handoff plain got %q", got)
 	}
 	if got := WithHandoffCue("", 3); got != "" {
 		t.Fatalf("handoff empty got %q", got)
 	}
 	if got := WithoutAutocue(annotated); got !=
-		`annotate:liq_disable_autocue="1",liq_amplify="-2.0 dB":http://navidrome/a` {
+		`annotate:liq_disable_autocue="1",liq_amplify="-2.0 dB":http://subsonic/a` {
 		t.Fatalf("without autocue annotated got %q", got)
 	}
-	if got := WithoutAutocue("http://navidrome/a"); got !=
-		`annotate:liq_disable_autocue="1":http://navidrome/a` {
+	if got := WithoutAutocue("http://subsonic/a"); got !=
+		`annotate:liq_disable_autocue="1":http://subsonic/a` {
 		t.Fatalf("without autocue plain got %q", got)
 	}
 	if got := WithoutAutocue(""); got != "" {
 		t.Fatalf("without autocue empty got %q", got)
 	}
-	if got := WithoutAutocue(`annotate:liq_disable_autocue="1",liq_amplify="-2.0 dB":http://navidrome/a`); got !=
-		`annotate:liq_disable_autocue="1",liq_amplify="-2.0 dB":http://navidrome/a` {
+	if got := WithoutAutocue(`annotate:liq_disable_autocue="1",liq_amplify="-2.0 dB":http://subsonic/a`); got !=
+		`annotate:liq_disable_autocue="1",liq_amplify="-2.0 dB":http://subsonic/a` {
 		t.Fatalf("without autocue should be idempotent, got %q", got)
 	}
 }

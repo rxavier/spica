@@ -12,8 +12,8 @@ import (
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
@@ -39,7 +39,7 @@ func TestRunLoudnessSkipsFailuresAndDoesNotRequeue(t *testing.T) {
 	defer srv.Close()
 	config.StateDir = t.TempDir()
 	settings.ResetCache()
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: srv.URL, Auth: settings.AuthPassword, Username: "u", Password: "p",
 	}); err != nil {
 		t.Fatal(err)
@@ -47,7 +47,7 @@ func TestRunLoudnessSkipsFailuresAndDoesNotRequeue(t *testing.T) {
 	config.Analysis, config.AnalysisSlice, config.AnalysisWorkers = true, 100, 1
 	subsonic.ResetSalt()
 
-	conn, err := navidrome.Connect(filepath.Join(config.StateDir, "index.db"))
+	conn, err := library.Connect(filepath.Join(config.StateDir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

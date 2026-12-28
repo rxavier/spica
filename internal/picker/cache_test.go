@@ -6,8 +6,8 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -16,7 +16,7 @@ func TestStationRuleChangesInvalidateCaches(t *testing.T) {
 	oldState := config.StateDir
 	config.StateDir = dir
 	defer func() { config.StateDir = oldState }()
-	conn, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +56,7 @@ func TestStationCachesStayBoundedAcrossRuleEdits(t *testing.T) {
 	oldState := config.StateDir
 	config.StateDir = dir
 	defer func() { config.StateDir = oldState }()
-	conn, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

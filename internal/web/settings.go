@@ -12,7 +12,7 @@ import (
 	"github.com/rxavier/spica/internal/auth"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jobs"
-	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/state"
@@ -20,15 +20,15 @@ import (
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
-func navidromeConfigured() (bool, error) {
-	n, err := settings.NavidromeSettings()
+func subsonicConfigured() (bool, error) {
+	n, err := settings.SubsonicSettings()
 	if err != nil {
 		return false, err
 	}
 	return settings.Configured(n), nil
 }
 
-func navidromeAPIFields(n settings.Navidrome, configured bool) map[string]any {
+func subsonicAPIFields(n settings.Subsonic, configured bool) map[string]any {
 	authMode := n.Auth
 	if authMode == "" {
 		authMode = settings.AuthAPIKey
@@ -43,14 +43,14 @@ func navidromeAPIFields(n settings.Navidrome, configured bool) map[string]any {
 	}
 }
 
-func navidromeView(n settings.Navidrome, configured bool) map[string]any {
-	v := navidromeAPIFields(n, configured)
+func subsonicView(n settings.Subsonic, configured bool) map[string]any {
+	v := subsonicAPIFields(n, configured)
 	v["has_api_key"] = v["api_key_set"]
 	v["has_password"] = v["password_set"]
 	return v
 }
 
-type navidromePayload struct {
+type subsonicPayload struct {
 	URL      string `json:"url"`
 	Auth     string `json:"auth"`
 	APIKey   string `json:"api_key"`
@@ -58,8 +58,8 @@ type navidromePayload struct {
 	Password string `json:"password"`
 }
 
-func mergeNavidromePayload(current settings.Navidrome, p navidromePayload) settings.Navidrome {
-	cfg := settings.Navidrome{
+func mergeSubsonicPayload(current settings.Subsonic, p subsonicPayload) settings.Subsonic {
+	cfg := settings.Subsonic{
 		URL:  strings.TrimSpace(p.URL),
 		Auth: strings.ToLower(strings.TrimSpace(p.Auth)),
 	}
@@ -88,11 +88,11 @@ func mergeNavidromePayload(current settings.Navidrome, p navidromePayload) setti
 			cfg.Password = current.Password
 		}
 	}
-	return settings.NormalizeNavidrome(cfg)
+	return settings.NormalizeSubsonic(cfg)
 }
 
-func navidromeFormPayload(r *http.Request) navidromePayload {
-	return navidromePayload{
+func subsonicFormPayload(r *http.Request) subsonicPayload {
+	return subsonicPayload{
 		URL:      postValue(r, "url"),
 		Auth:     postValue(r, "auth"),
 		APIKey:   postValue(r, "api_key"),
@@ -101,8 +101,8 @@ func navidromeFormPayload(r *http.Request) navidromePayload {
 	}
 }
 
-func settingsPageData(override *settings.Navidrome, errorMsg, notice string) (map[string]any, error) {
-	nav, err := settings.NavidromeSettings()
+func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map[string]any, error) {
+	nav, err := settings.SubsonicSettings()
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +111,7 @@ func settingsPageData(override *settings.Navidrome, errorMsg, notice string) (ma
 	if override != nil {
 		viewCfg = *override
 	}
-	view := navidromeView(viewCfg, configured)
+	view := subsonicView(viewCfg, configured)
 	// The placeholder says whether a secret is actually saved, not merely typed
 	// into the form that failed validation.
 	view["has_api_key"] = nav.APIKey != ""
@@ -121,7 +121,7 @@ func settingsPageData(override *settings.Navidrome, errorMsg, notice string) (ma
 		return nil, err
 	}
 	data := map[string]any{
-		"navidrome":      view,
+		"subsonic":       view,
 		"admin_username": username,
 		"configured":     configured,
 		"tested":         override != nil && errorMsg == "" && notice != "",
@@ -137,7 +137,7 @@ func settingsPageData(override *settings.Navidrome, errorMsg, notice string) (ma
 	return data, nil
 }
 
-func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, override *settings.Navidrome, errorMsg, notice string) {
+func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, override *settings.Subsonic, errorMsg, notice string) {
 	data, err := settingsPageData(override, errorMsg, notice)
 	if err != nil {
 		serverError(w, r, "could not load settings", err)
@@ -162,29 +162,29 @@ func handleAdminSettings(w http.ResponseWriter, r *http.Request) {
 	renderSettingsPage(w, r, http.StatusOK, nil, "", "")
 }
 
-func validateNavidromeCandidate(current settings.Navidrome, p navidromePayload) (settings.Navidrome, error) {
-	candidate := mergeNavidromePayload(current, p)
-	if err := settings.ValidateNavidrome(candidate); err != nil {
+func validateSubsonicCandidate(current settings.Subsonic, p subsonicPayload) (settings.Subsonic, error) {
+	candidate := mergeSubsonicPayload(current, p)
+	if err := settings.ValidateSubsonic(candidate); err != nil {
 		return candidate, err
 	}
 	return candidate, nil
 }
 
-func handleAdminSettingsNavidrome(w http.ResponseWriter, r *http.Request) {
+func handleAdminSettingsSubsonic(w http.ResponseWriter, r *http.Request) {
 	if !parseURLFormOK(w, r) {
 		return
 	}
 	action := postValue(r, "action")
 	if action == "test" {
-		testNavidromeForm(w, r)
+		testSubsonicForm(w, r)
 		return
 	}
-	current, err := settings.NavidromeSettings()
+	current, err := settings.SubsonicSettings()
 	if err != nil {
 		serverError(w, r, "could not load settings", err)
 		return
 	}
-	candidate, err := validateNavidromeCandidate(current, navidromeFormPayload(r))
+	candidate, err := validateSubsonicCandidate(current, subsonicFormPayload(r))
 	if err != nil {
 		renderSettingsPage(w, r, http.StatusOK, &candidate, err.Error(), "")
 		return
@@ -193,22 +193,22 @@ func handleAdminSettingsNavidrome(w http.ResponseWriter, r *http.Request) {
 		renderSettingsPage(w, r, http.StatusOK, &candidate, err.Error(), "")
 		return
 	}
-	indexed, counts, pruned, err := reconnectNavidrome(r.Context(), candidate)
+	indexed, counts, pruned, err := reconnectSubsonic(r.Context(), candidate)
 	if err != nil {
 		renderSettingsPage(w, r, http.StatusOK, &candidate, err.Error(), "")
 		return
 	}
-	log.Printf("web: Navidrome connection saved: %s", rebuildMessage(indexed, counts, pruned))
+	log.Printf("web: Subsonic server connection saved: %s", rebuildMessage(indexed, counts, pruned))
 	redirectTo(w, "/admin/settings?connected=1", http.StatusSeeOther)
 }
 
-func testNavidromeForm(w http.ResponseWriter, r *http.Request) {
-	current, err := settings.NavidromeSettings()
+func testSubsonicForm(w http.ResponseWriter, r *http.Request) {
+	current, err := settings.SubsonicSettings()
 	if err != nil {
 		serverError(w, r, "could not load settings", err)
 		return
 	}
-	candidate, err := validateNavidromeCandidate(current, navidromeFormPayload(r))
+	candidate, err := validateSubsonicCandidate(current, subsonicFormPayload(r))
 	if err != nil {
 		renderSettingsPage(w, r, http.StatusOK, &candidate, err.Error(), "")
 		return
@@ -263,31 +263,31 @@ func handleAdminSettingsAdmin(w http.ResponseWriter, r *http.Request) {
 	redirectTo(w, "/admin/settings?saved=admin", http.StatusSeeOther)
 }
 
-// reconnectNavidrome persists the new connection, re-pages the library
+// reconnectSubsonic persists the new connection, re-pages the library
 // synchronously (rewriting pools), then drops queued tracks whose embedded auth
 // is now stale. A failed rebuild restores the previous connection. Once a
 // library is indexed, the initial analysis jobs are queued if none have ever
 // been queued for this installation.
-func reconnectNavidrome(ctx context.Context, cfg settings.Navidrome) (navidrome.IndexResult, map[string]int, int, error) {
+func reconnectSubsonic(ctx context.Context, cfg settings.Subsonic) (library.IndexResult, map[string]int, int, error) {
 	conn, err := state.Conn()
 	if err != nil {
-		return navidrome.IndexResult{}, nil, 0, err
+		return library.IndexResult{}, nil, 0, err
 	}
-	previous, err := settings.NavidromeSettings()
+	previous, err := settings.SubsonicSettings()
 	if err != nil {
-		return navidrome.IndexResult{}, nil, 0, err
+		return library.IndexResult{}, nil, 0, err
 	}
-	if err := settings.SetNavidrome(cfg); err != nil {
-		return navidrome.IndexResult{}, nil, 0, err
+	if err := settings.SetSubsonic(cfg); err != nil {
+		return library.IndexResult{}, nil, 0, err
 	}
-	logf := func(msg string) { log.Printf("navidrome: %s", msg) }
+	logf := func(msg string) { log.Printf("subsonic: %s", msg) }
 	indexed, counts, pruned, err := runRebuild(ctx, conn, logf)
 	if err != nil {
 		if restoreErr := settings.Update(func(f *settings.File) error {
-			f.Navidrome = previous
+			f.Subsonic = previous
 			return nil
 		}); restoreErr != nil {
-			log.Printf("web: restore previous Navidrome settings: %v", restoreErr)
+			log.Printf("web: restore previous Subsonic settings: %v", restoreErr)
 		}
 		return indexed, counts, pruned, fmt.Errorf("re-indexing failed; the connection was not saved: %w", err)
 	}
@@ -334,17 +334,17 @@ func queueInitialLibraryJobs(conn *sql.DB) {
 	}
 }
 
-func handleNavidromeSettingsGetAPI(w http.ResponseWriter, r *http.Request) {
-	nav, err := settings.NavidromeSettings()
+func handleSubsonicSettingsGetAPI(w http.ResponseWriter, r *http.Request) {
+	nav, err := settings.SubsonicSettings()
 	if err != nil {
 		apiServerError(w, r, "could not load settings", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, navidromeAPIFields(nav, settings.Configured(nav)))
+	writeJSON(w, http.StatusOK, subsonicAPIFields(nav, settings.Configured(nav)))
 }
 
-func decodeNavidromePayload(w http.ResponseWriter, r *http.Request) (navidromePayload, bool) {
-	var p navidromePayload
+func decodeSubsonicPayload(w http.ResponseWriter, r *http.Request) (subsonicPayload, bool) {
+	var p subsonicPayload
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		fastAPIError(w, http.StatusUnprocessableEntity, "invalid request body")
 		return p, false
@@ -352,17 +352,17 @@ func decodeNavidromePayload(w http.ResponseWriter, r *http.Request) (navidromePa
 	return p, true
 }
 
-func handleNavidromeSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
-	p, ok := decodeNavidromePayload(w, r)
+func handleSubsonicSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
+	p, ok := decodeSubsonicPayload(w, r)
 	if !ok {
 		return
 	}
-	current, err := settings.NavidromeSettings()
+	current, err := settings.SubsonicSettings()
 	if err != nil {
 		apiServerError(w, r, "could not load settings", err)
 		return
 	}
-	candidate, err := validateNavidromeCandidate(current, p)
+	candidate, err := validateSubsonicCandidate(current, p)
 	if err != nil {
 		fastAPIError(w, http.StatusUnprocessableEntity, err.Error())
 		return
@@ -371,14 +371,14 @@ func handleNavidromeSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusUnprocessableEntity, err.Error())
 		return
 	}
-	indexed, counts, pruned, err := reconnectNavidrome(r.Context(), candidate)
+	indexed, counts, pruned, err := reconnectSubsonic(r.Context(), candidate)
 	if err != nil {
-		apiServerError(w, r, "could not reconnect Navidrome", err)
+		apiServerError(w, r, "could not reconnect the Subsonic server", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":        true,
-		"navidrome": navidromeAPIFields(candidate, true),
+		"ok":       true,
+		"subsonic": subsonicAPIFields(candidate, true),
 		"rebuild": map[string]any{
 			"tracks":  indexed.Tracks,
 			"pools":   counts,
@@ -389,17 +389,17 @@ func handleNavidromeSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func handleNavidromeSettingsTestAPI(w http.ResponseWriter, r *http.Request) {
-	p, ok := decodeNavidromePayload(w, r)
+func handleSubsonicSettingsTestAPI(w http.ResponseWriter, r *http.Request) {
+	p, ok := decodeSubsonicPayload(w, r)
 	if !ok {
 		return
 	}
-	current, err := settings.NavidromeSettings()
+	current, err := settings.SubsonicSettings()
 	if err != nil {
 		apiServerError(w, r, "could not load settings", err)
 		return
 	}
-	candidate, err := validateNavidromeCandidate(current, p)
+	candidate, err := validateSubsonicCandidate(current, p)
 	if err != nil {
 		fastAPIError(w, http.StatusUnprocessableEntity, err.Error())
 		return

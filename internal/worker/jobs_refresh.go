@@ -7,7 +7,7 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/pool"
 )
 
@@ -21,7 +21,7 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	reporter := newProgressReporter(conn, jobID, 2, log)
 	reporter.report(0)
 	log("refresh: indexing the library")
-	indexed, err := navidrome.RebuildIndex(ctx, conn, log, true)
+	indexed, err := library.RebuildIndex(ctx, conn, log, true)
 	if err != nil {
 		return nil, err
 	}

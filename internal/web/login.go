@@ -32,7 +32,7 @@ func setAdminCookie(w http.ResponseWriter, r *http.Request, token string) {
 }
 
 func loginRedirectPath() (string, error) {
-	configured, err := navidromeConfigured()
+	configured, err := subsonicConfigured()
 	if err != nil {
 		return "", err
 	}

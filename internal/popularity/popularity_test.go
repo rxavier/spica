@@ -43,7 +43,7 @@ func seed(artist string, plays []int, source string) ([]model.Track, []store.Pop
 	for i, plays := range plays {
 		id := fmt.Sprintf("%s%d", prefix, i)
 		tracks = append(tracks, model.Track{
-			ID: id, URI: "http://navidrome/" + id + ".flac",
+			ID: id, URI: "http://subsonic/" + id + ".flac",
 			Title: fmt.Sprintf("%s %d", artist, i), Artist: artist,
 			AlbumArtist: artist, Album: "Record",
 		})

@@ -66,7 +66,7 @@ var (
 	// replacement when it differs from the default.
 	MBGet = defaultMBGet
 
-	// SubsonicGetArtist is the Navidrome lookup used for artist MBIDs.
+	// SubsonicGetArtist is the Subsonic lookup used for artist MBIDs.
 	SubsonicGetArtist = subsonic.GetArtist
 
 	// ArtistPause is the courtesy delay between MusicBrainz artist calls.
@@ -635,10 +635,10 @@ func RememberMBIDAt(conn *sql.DB, name, mbid, source string, fetchedAt int64) er
 	return store.RememberMBID(conn, name, mbid, source, fetchedAt)
 }
 
-// NavidromeArtistMBIDContext returns the artist's MusicBrainz id straight out
-// of Navidrome, or "" if it has none. Most libraries already carry this on
-// getArtist.
-func NavidromeArtistMBIDContext(ctx context.Context, artistID string) (string, error) {
+// SubsonicArtistMBIDContext returns the artist's MusicBrainz id straight out
+// of the Subsonic server, or "" if it has none. Most libraries already carry
+// this on getArtist.
+func SubsonicArtistMBIDContext(ctx context.Context, artistID string) (string, error) {
 	if artistID == "" {
 		return "", nil
 	}
@@ -774,8 +774,8 @@ func releaseTitles(ctx context.Context, mbid string) map[string]bool {
 // MBArtistGenresContext returns MusicBrainz genres for an artist, most voted
 // first, honouring caller cancellation.
 //
-// With mbid — the id Navidrome already carries for the artist — this is one
-// lookup instead of a search. nil result means the question could not be asked
+// With mbid — the id the Subsonic server already carries for the artist — this
+// is one lookup instead of a search. nil result means the question could not be asked
 // (timeout, limiter outage); an empty Genres slice is a definitive answer.
 func MBArtistGenresContext(ctx context.Context, artist string, albums []string, mbid string) (*ArtistGenres, error) {
 	if artist == "" {

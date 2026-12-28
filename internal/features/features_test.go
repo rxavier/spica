@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -109,7 +109,7 @@ func TestEmbeddingsRoundTripWidthAndTodo(t *testing.T) {
 
 func TestTodoCoverageAndPrune(t *testing.T) {
 	conn, dir := setupStore(t)
-	idx, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	idx, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -286,7 +286,7 @@ var _ = config.Analysis
 
 func TestLoudnessTodoCoverageMD5AndSkips(t *testing.T) {
 	conn, dir := setupStore(t)
-	idx, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	idx, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

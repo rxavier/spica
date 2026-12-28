@@ -70,7 +70,7 @@ func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
 
 func TestPushFirstWriterWinsAndLabelExistsFirst(t *testing.T) {
 	st := setupStation(t)
-	uri := "http://navidrome/rest/stream?id=abc123"
+	uri := "http://subsonic/rest/stream?id=abc123"
 	ok, err := Push(st, uri, "  Artist - Title  ")
 	if err != nil || !ok {
 		t.Fatalf("first push: ok=%v err=%v", ok, err)
@@ -94,11 +94,11 @@ func TestPushFirstWriterWinsAndLabelExistsFirst(t *testing.T) {
 
 func TestReplaceDisplacesAndClear(t *testing.T) {
 	st := setupStation(t)
-	old := "annotate:liq_amplify=\"-2.0 dB\":http://navidrome/rest/stream?id=oldid"
+	old := "annotate:liq_amplify=\"-2.0 dB\":http://subsonic/rest/stream?id=oldid"
 	if _, err := Push(st, old, "Old"); err != nil {
 		t.Fatal(err)
 	}
-	displaced, err := Replace(st, "http://navidrome/rest/stream?id=newid", "New")
+	displaced, err := Replace(st, "http://subsonic/rest/stream?id=newid", "New")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -277,7 +277,7 @@ func TestMetadataFormatting(t *testing.T) {
 		!strings.Contains(handoff, `liq_disable_autocue="1"`) {
 		t.Fatalf("handoff metadata = %s", handoff)
 	}
-	if !HasCues(c.Metadata()) || HasCues("http://navidrome/rest/stream?id=x") {
+	if !HasCues(c.Metadata()) || HasCues("http://subsonic/rest/stream?id=x") {
 		t.Fatal("HasCues wrong")
 	}
 }
@@ -305,7 +305,7 @@ func TestURIsWithStoredLoudness(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := &config.Station{ID: "s", Name: "S", CuePreset: PresetStandard}
-	base := `http://navidrome/rest/stream?id=night-owl`
+	base := `http://subsonic/rest/stream?id=night-owl`
 
 	got := ForQueueURI(st, "night-owl", base)
 	for _, part := range []string{

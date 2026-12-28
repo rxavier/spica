@@ -8,9 +8,9 @@ import (
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/store"
 )
@@ -60,7 +60,7 @@ func Reset() {
 
 func connLocked() (*sql.DB, error) {
 	if cur.conn == nil {
-		conn, err := navidrome.Connect(DBPath())
+		conn, err := library.Connect(DBPath())
 		if err != nil {
 			return nil, err
 		}

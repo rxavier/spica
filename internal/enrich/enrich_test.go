@@ -645,7 +645,7 @@ func TestReleaseTitlesDoesNotRetryAtopMBGet(t *testing.T) {
 	}
 }
 
-func TestNavidromeArtistMBID(t *testing.T) {
+func TestSubsonicArtistMBID(t *testing.T) {
 	isolate(t)
 	called := ""
 	SubsonicGetArtist = func(ctx context.Context, artistID string) (map[string]any, error) {
@@ -655,14 +655,14 @@ func TestNavidromeArtistMBID(t *testing.T) {
 		}
 		return map[string]any{"musicBrainzId": "mbid-1"}, nil
 	}
-	if got, err := NavidromeArtistMBIDContext(context.Background(), "a1"); err != nil || got != "mbid-1" || called != "a1" {
+	if got, err := SubsonicArtistMBIDContext(context.Background(), "a1"); err != nil || got != "mbid-1" || called != "a1" {
 		t.Fatalf("got %q err %v called %q", got, err, called)
 	}
-	if got, err := NavidromeArtistMBIDContext(context.Background(), "bad"); err == nil || got != "" {
+	if got, err := SubsonicArtistMBIDContext(context.Background(), "bad"); err == nil || got != "" {
 		t.Fatalf("bad = %q %v", got, err)
 	}
 	called = ""
-	if got, err := NavidromeArtistMBIDContext(context.Background(), ""); err != nil || got != "" || called != "" {
+	if got, err := SubsonicArtistMBIDContext(context.Background(), ""); err != nil || got != "" || called != "" {
 		t.Fatalf("empty = %q %v called %q", got, err, called)
 	}
 }
@@ -731,7 +731,7 @@ func TestSchemaAndMBIDCache(t *testing.T) {
 	if _, ok := CachedMBID(conn, "Band"); ok {
 		t.Fatal("unexpected cached mbid")
 	}
-	if err := RememberMBIDAt(conn, "Band", "mbid-1", "navidrome", 123); err != nil {
+	if err := RememberMBIDAt(conn, "Band", "mbid-1", "subsonic", 123); err != nil {
 		t.Fatal(err)
 	}
 	if got, ok := CachedMBID(conn, "Band"); !ok || got != "mbid-1" {

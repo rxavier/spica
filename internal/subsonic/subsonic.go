@@ -1,16 +1,16 @@
-// Package subsonic is the Navidrome Subsonic API client.
+// Package subsonic is the Subsonic/OpenSubsonic API client.
 //
-// The radio treats Navidrome as a service, not as a set of files: the index is
-// paged out of getAlbumList2 + getAlbum, and tracks are played by handing
-// Liquidsoap a rest/stream?id=... URL. Nothing here needs Navidrome's database,
-// its storage layout, or a mount of the music tree.
+// The radio treats the music server as a service, not as a set of files: the
+// index is paged out of getAlbumList2 + getAlbum, and tracks are played by
+// handing Liquidsoap a rest/stream?id=... URL. Nothing here needs the server's
+// database, its storage layout, or a mount of the music tree.
 //
 // The connection (URL and credentials) is configured in the console and kept in
 // state/settings.json. Two auth modes are supported: an OpenSubsonic API key
-// (apiKey=nds_..., Navidrome 0.65+) and the classic username with a salted-md5
-// token. The password or key never appears in a request URL for the token auth
-// path, but API-key stream URLs carry the key because Liquidsoap fetches them
-// directly; keys are revocable per player.
+// (apiKey=nds_..., the apiKeyAuthentication extension; Navidrome 0.65+) and the
+// classic username with a salted-md5 token. The password or key never appears
+// in a request URL for the token auth path, but API-key stream URLs carry the
+// key because Liquidsoap fetches them directly; keys are revocable per player.
 package subsonic
 
 import (
@@ -47,17 +47,18 @@ const (
 	AlbumPage  = 500
 )
 
-// ErrNotConfigured means the operator has not saved a Navidrome connection yet.
-var ErrNotConfigured = errors.New("Navidrome connection is not configured")
+// ErrNotConfigured means the operator has not saved a Subsonic server
+// connection yet.
+var ErrNotConfigured = errors.New("Subsonic server connection is not configured")
 
 // retryable statuses mean "later".
 var retryable = map[int]bool{429: true, 500: true, 502: true, 503: true, 504: true}
 
-// ErrCoverUnavailable means Navidrome could not answer for this cover. It says
-// nothing about the artwork itself.
+// ErrCoverUnavailable means the server could not answer for this cover. It
+// says nothing about the artwork itself.
 var ErrCoverUnavailable = errors.New("cover unavailable")
 
-// HTTPError is a non-2xx response from Navidrome.
+// HTTPError is a non-2xx response from the server.
 type HTTPError struct {
 	StatusCode int
 	URL        string
@@ -75,9 +76,9 @@ type APIError struct {
 
 func (e *APIError) Error() string {
 	if e.Message == "" {
-		return fmt.Sprintf("Navidrome error %s", e.Code)
+		return fmt.Sprintf("Subsonic error %s", e.Code)
 	}
-	return fmt.Sprintf("Navidrome error %s: %s", e.Code, e.Message)
+	return fmt.Sprintf("Subsonic error %s: %s", e.Code, e.Message)
 }
 
 // authKeysFor returns the query keys used by one auth map, in wire order.
@@ -222,18 +223,18 @@ func waitForSalt(path string) (string, error) {
 	return "", lastErr
 }
 
-func resolveConfig(cfg settings.Navidrome) (settings.Navidrome, string, error) {
-	cfg = settings.NormalizeNavidrome(cfg)
+func resolveConfig(cfg settings.Subsonic) (settings.Subsonic, string, error) {
+	cfg = settings.NormalizeSubsonic(cfg)
 	if strings.TrimSpace(cfg.URL) == "" {
 		return cfg, "", ErrNotConfigured
 	}
-	if err := settings.ValidateNavidrome(cfg); err != nil {
+	if err := settings.ValidateSubsonic(cfg); err != nil {
 		return cfg, "", err
 	}
 	return cfg, strings.TrimRight(strings.TrimSpace(cfg.URL), "/"), nil
 }
 
-func authForResolved(cfg settings.Navidrome) (map[string]string, error) {
+func authForResolved(cfg settings.Subsonic) (map[string]string, error) {
 	switch cfg.Auth {
 	case settings.AuthAPIKey:
 		return map[string]string{
@@ -259,7 +260,7 @@ func authForResolved(cfg settings.Navidrome) (map[string]string, error) {
 	}
 }
 
-func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
+func authForConfig(cfg settings.Subsonic) (map[string]string, error) {
 	cfg, _, err := resolveConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -268,7 +269,7 @@ func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
 }
 
 func loadConnection() (string, map[string]string, error) {
-	cfg, err := settings.NavidromeSettings()
+	cfg, err := settings.SubsonicSettings()
 	if err != nil {
 		return "", nil, err
 	}
@@ -322,7 +323,7 @@ func sanitizeTransportError(err error) error {
 	var urlErr *url.Error
 	if errors.As(err, &urlErr) {
 		if urlErr.Err == nil {
-			return errors.New("Navidrome request failed")
+			return errors.New("server request failed")
 		}
 		return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
 	}
@@ -352,7 +353,7 @@ func open(ctx context.Context, rawURL string, timeout time.Duration, attempts in
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			cancel()
-			return nil, errors.New("invalid Navidrome request URL")
+			return nil, errors.New("invalid request URL")
 		}
 		resp, err := httpClient.Do(req)
 		if err == nil {
@@ -382,7 +383,7 @@ func open(ctx context.Context, rawURL string, timeout time.Duration, attempts in
 		}
 	}
 	if last == nil {
-		last = errors.New("no Navidrome response")
+		last = errors.New("no server response")
 	}
 	return nil, last
 }
@@ -577,7 +578,7 @@ func AlbumSongs(ctx context.Context, albumID string) ([]map[string]any, error) {
 	return out, nil
 }
 
-// GetArtist returns one artist, including the `musicBrainzId` Navidrome holds
+// GetArtist returns one artist, including the `musicBrainzId` the server holds
 // for it.
 func GetArtist(ctx context.Context, artistID string) (map[string]any, error) {
 	payload, err := Call(ctx, "getArtist", map[string]string{"id": artistID})
@@ -675,9 +676,9 @@ func SongID(rawURL string) string {
 	return ids[0]
 }
 
-// ScanStatus returns Navidrome's own view of the library: cheap proof that the
-// index is stale. It returns an error when Navidrome cannot answer; an outage is
-// not the same fact as "no scan running".
+// ScanStatus returns the server's own view of the library: cheap proof that
+// the index is stale. It returns an error when the server cannot answer; an
+// outage is not the same fact as "no scan running".
 func ScanStatus(ctx context.Context) (map[string]any, error) {
 	payload, err := Call(ctx, "getScanStatus", nil)
 	if err != nil {
@@ -773,7 +774,7 @@ func Download(ctx context.Context, songID, target string) (string, error) {
 
 // DownloadTranscoded fetches a track for analysis rather than for listening.
 //
-// Analysis works at 16 kHz mono, so asking Navidrome for a small MP3 costs a
+// Analysis works at 16 kHz mono, so asking the server for a small MP3 costs a
 // fraction of the bytes of the original FLAC and changes nothing the models see.
 // bitrate <= 0 and an empty format use the Python defaults (96, "mp3").
 func DownloadTranscoded(ctx context.Context, songID, target string, bitrate int, format string) (string, error) {
@@ -813,7 +814,7 @@ type ServerInfo struct {
 // TestConnection validates a candidate connection without saving it. It checks
 // the OpenSubsonic API-key extension when relevant and pings with the
 // candidate credentials, giving a readable error for the common failures.
-func TestConnection(ctx context.Context, cfg settings.Navidrome) (ServerInfo, error) {
+func TestConnection(ctx context.Context, cfg settings.Subsonic) (ServerInfo, error) {
 	cfg, base, err := resolveConfig(cfg)
 	if err != nil {
 		return ServerInfo{}, err
@@ -831,13 +832,13 @@ func TestConnection(ctx context.Context, cfg settings.Navidrome) (ServerInfo, er
 		if errors.As(err, &apiErr) {
 			switch apiErr.Code {
 			case "44":
-				return info, errors.New("invalid or revoked Navidrome API key (error 44)")
+				return info, errors.New("invalid or revoked API key (error 44)")
 			case "40":
-				return info, errors.New("wrong Navidrome username or password, or too many failed logins (error 40)")
+				return info, errors.New("wrong username or password, or too many failed logins (error 40)")
 			}
 		}
 		if cfg.Auth == settings.AuthAPIKey && reachable && !supported {
-			return info, errors.New("this server does not advertise OpenSubsonic API key login (Navidrome 0.65+ is required)")
+			return info, errors.New("this server does not advertise OpenSubsonic API key login (apiKeyAuthentication; Navidrome 0.65+ supports it)")
 		}
 		return info, err
 	}
@@ -846,7 +847,7 @@ func TestConnection(ctx context.Context, cfg settings.Navidrome) (ServerInfo, er
 	info.ServerVersion = jsonval.PyString(payload["serverVersion"])
 	info.OpenSubsonic = jsonval.Truthy(payload["openSubsonic"])
 	if cfg.Auth == settings.AuthAPIKey && reachable && !supported {
-		return info, errors.New("this server does not advertise OpenSubsonic API key login (Navidrome 0.65+ is required)")
+		return info, errors.New("this server does not advertise OpenSubsonic API key login (apiKeyAuthentication; Navidrome 0.65+ supports it)")
 	}
 	return info, nil
 }

@@ -7,13 +7,13 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jobs"
-	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/store"
 )
 
 func TestFollowupsQueueOnlyOnGrowthAndRetry(t *testing.T) {
 	dir := t.TempDir()
-	conn, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

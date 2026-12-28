@@ -1,13 +1,14 @@
-// Package navidrome is the library index, built from Navidrome's Subsonic API.
+// Package library is the library index, built from a Subsonic/OpenSubsonic
+// server's API.
 //
-// Navidrome is treated as a service, not as a filesystem: the index is paged out
-// of getAlbumList2 + getAlbum, and every track is played by handing Liquidsoap a
-// rest/stream?id=... URL. Nothing here reads Navidrome's database, its storage
-// layout, or a mount of the music tree.
+// The music server is treated as a service, not as a filesystem: the index is
+// paged out of getAlbumList2 + getAlbum, and every track is played by handing
+// Liquidsoap a rest/stream?id=... URL. Nothing here reads the server's database,
+// its storage layout, or a mount of the music tree.
 //
 // The index itself is disposable: a rebuild drops it and re-pages the library, so
 // a schema or API change breaks a rebuild, not the data.
-package navidrome
+package library
 
 import (
 	"database/sql"
@@ -32,8 +33,8 @@ const IndexRetryS = 3600
 // shared model type, which the picker and the rest of the Go port use.
 type Track = model.Track
 
-// NameKey is re-exported from names for parity with Python callers that reached
-// it through the navidrome module.
+// NameKey is re-exported from names for callers that reached it through this
+// package.
 var NameKey = names.NameKey
 
 // Fill a track's missing genre from the level above, but only when that level

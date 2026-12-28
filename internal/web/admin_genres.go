@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/rxavier/spica/internal/genres"
-	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -207,7 +207,7 @@ func genreTracksContext(conn *sql.DB, labels []string) (map[string]any, error) {
 	if err != nil {
 		return nil, fmt.Errorf("distinct labels: %w", err)
 	}
-	explorer, err := navidrome.LabelExplorer(conn, labels)
+	explorer, err := library.LabelExplorer(conn, labels)
 	if err != nil {
 		return nil, fmt.Errorf("label explorer: %w", err)
 	}
