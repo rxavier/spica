@@ -12,9 +12,14 @@ settings.server.telnet.bind_addr := "0.0.0.0"
 q_example = request.queue(id="q_example")
 def poll_example() =
   try
+    taken = "state/queue/example.txt.taken"
+    if file.exists(taken) then
+      file.unlink(taken)
+    end
     if file.exists("state/queue/example.txt") then
-      contents = string.trim(file.contents("state/queue/example.txt"))
-      file.remove("state/queue/example.txt")
+      file.move("state/queue/example.txt", taken)
+      contents = string.trim(file.contents(taken))
+      file.unlink(taken)
       if contents != "" then
         log("[example] queueing #{contents}")
         ignore(q_example.push(request.create(contents)))
@@ -80,9 +85,14 @@ output.icecast(%opus(bitrate=128, samplerate=48000, channels=2),
 q_jazz = request.queue(id="q_jazz")
 def poll_jazz() =
   try
+    taken = "state/queue/jazz.txt.taken"
+    if file.exists(taken) then
+      file.unlink(taken)
+    end
     if file.exists("state/queue/jazz.txt") then
-      contents = string.trim(file.contents("state/queue/jazz.txt"))
-      file.remove("state/queue/jazz.txt")
+      file.move("state/queue/jazz.txt", taken)
+      contents = string.trim(file.contents(taken))
+      file.unlink(taken)
       if contents != "" then
         log("[jazz] queueing #{contents}")
         ignore(q_jazz.push(request.create(contents)))

@@ -1,6 +1,8 @@
 package queue
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -27,5 +29,27 @@ func TestMarkSkippedAndLatestUnskipped(t *testing.T) {
 	}
 	if got := LatestUnskippedID(st); got != "t1" {
 		t.Fatalf("missing id changed latest unskipped: %q", got)
+	}
+}
+
+func TestMarkSkippedMalformedTimestampOnlyMarksLatest(t *testing.T) {
+	st := setupStation(t)
+	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := `{"t":"2026-01-01T00:00:00Z","id":"t1","title":"One","artist":"A","source":"dj"}` + "\n" +
+		`{"t":"not-a-timestamp","id":"t1","title":"One","artist":"A","source":"dj"}` + "\n"
+	if err := os.WriteFile(st.HistoryFile(), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkSkipped(st, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	rows := readJSONLines(t, st.HistoryFile())
+	if len(rows) != 2 {
+		t.Fatalf("rows=%v", rows)
+	}
+	if rows[0]["skipped"] != nil || rows[1]["skipped"] != true {
+		t.Fatalf("malformed timestamp rewrote older rows: %v", rows)
 	}
 }

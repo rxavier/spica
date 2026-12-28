@@ -4,8 +4,10 @@ package mixer
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"os"
 	"path/filepath"
@@ -39,12 +41,26 @@ func dropSession() {
 	sessionAddr = sessionAddress{}
 }
 
+type noSendError struct{ err error }
+
+func (e *noSendError) Error() string { return e.err.Error() }
+func (e *noSendError) Unwrap() error { return e.err }
+
+var (
+	errMixerTimeout = errors.New("timed out waiting for mixer")
+	errMixerClosed  = errors.New("mixer closed the control connection")
+)
+
 func exchange(conn net.Conn, line string, timeout float64) (string, error) {
 	deadline := time.Now().Add(time.Duration(timeout * float64(time.Second)))
 	if err := conn.SetDeadline(deadline); err != nil {
-		return "", err
+		return "", &noSendError{err}
 	}
-	if _, err := conn.Write([]byte(line + "\n")); err != nil {
+	n, err := conn.Write([]byte(line + "\n"))
+	if err != nil {
+		if n == 0 {
+			return "", &noSendError{err}
+		}
 		return "", err
 	}
 	buf := make([]byte, 0, 256)
@@ -53,15 +69,21 @@ func exchange(conn net.Conn, line string, timeout float64) (string, error) {
 		n, err := conn.Read(chunk)
 		if err != nil {
 			if ne, ok := err.(net.Error); ok && ne.Timeout() {
-				return "", fmt.Errorf("timed out waiting for mixer")
+				return "", errMixerTimeout
 			}
-			if err == io.EOF {
-				return "", fmt.Errorf("mixer closed the control connection")
+			if err == io.EOF || n == 0 {
+				if len(buf) == 0 {
+					return "", errMixerClosed
+				}
+				return "", fmt.Errorf("mixer closed after a partial reply")
 			}
 			return "", err
 		}
 		if n == 0 {
-			return "", fmt.Errorf("mixer closed the control connection")
+			if len(buf) == 0 {
+				return "", errMixerClosed
+			}
+			return "", fmt.Errorf("mixer closed after a partial reply")
 		}
 		buf = append(buf, chunk[:n]...)
 	}
@@ -84,7 +106,9 @@ func telnetAddress(raw string) (sessionAddress, error) {
 }
 
 // Command sends one command and returns its reply without the END sentinel. One
-// persistent telnet connection is shared and reopened once if it drops.
+// persistent telnet connection is shared and reopened once if it is stale before
+// delivery. A read timeout is returned instead of replaying a non-idempotent
+// command that may already have executed.
 func Command(line string, timeouts ...float64) (string, error) {
 	if line == "" || strings.ContainsAny(line, "\r\n") {
 		return "", fmt.Errorf("invalid mixer command")
@@ -103,6 +127,12 @@ func Command(line string, timeouts ...float64) (string, error) {
 		reply, err := exchange(sessionConn, line, timeout)
 		if err == nil {
 			return reply, nil
+		}
+		var noSend *noSendError
+		retry := errors.As(err, &noSend) || errors.Is(err, errMixerClosed)
+		dropSession()
+		if !retry {
+			return "", err
 		}
 	}
 	dropSession()
@@ -300,8 +330,10 @@ func ClearWaiting(station *config.Station) bool {
 		if err != nil {
 			return false
 		}
+		// ERROR here usually means Liquidsoap already consumed this request
+		// between the listing and the remove; keep clearing the rest.
 		if strings.HasPrefix(reply, "ERROR") {
-			return false
+			log.Printf("mixer: clear waiting %s rid %s: %s", station.ID, rid, reply)
 		}
 	}
 	return true
@@ -398,10 +430,15 @@ func PendingURIs(station *config.Station) []string {
 	return out
 }
 
-// QueuedIDs returns the library ids of requests waiting, in play order.
+// QueuedIDs returns the library ids of requests waiting, in play order, or nil
+// when the control server did not answer.
 func QueuedIDs(station *config.Station) []string {
-	out := make([]string, 0)
-	for _, uri := range PendingURIs(station) {
+	uris := PendingURIs(station)
+	if uris == nil {
+		return nil
+	}
+	out := make([]string, 0, len(uris))
+	for _, uri := range uris {
 		if id := subsonic.SongID(uri); id != "" {
 			out = append(out, id)
 		}
@@ -431,27 +468,31 @@ func offsetFile(station *config.Station) string {
 	return strings.TrimSuffix(now, filepath.Ext(now)) + ".offset"
 }
 
-func loadOffset(station *config.Station, size int64) int64 {
-	data, err := os.ReadFile(offsetFile(station))
+func loadOffset(station *config.Station, size int64) (int64, error) {
+	path := offsetFile(station)
+	data, err := os.ReadFile(path)
 	if err != nil {
-		return size
+		if os.IsNotExist(err) {
+			return size, nil
+		}
+		return size, fmt.Errorf("read %s: %w", path, err)
 	}
 	text := strings.TrimSpace(string(data))
 	if text == "" {
-		return 0
+		return 0, nil
 	}
 	saved, err := strconv.ParseInt(text, 10, 64)
 	if err != nil {
-		return size
+		return size, fmt.Errorf("parse %s: %w", path, err)
 	}
 	if saved < 0 || saved > size {
-		return size
+		return size, fmt.Errorf("offset %d out of range for size %d in %s", saved, size, path)
 	}
-	return saved
+	return saved, nil
 }
 
-func saveOffset(station *config.Station, offset int64) {
-	_ = atomic.Write(offsetFile(station), strconv.FormatInt(offset, 10)+"\n", nil)
+func saveOffset(station *config.Station, offset int64) error {
+	return atomic.Write(offsetFile(station), strconv.FormatInt(offset, 10)+"\n", nil)
 }
 
 func nowTailLocked(station *config.Station) string {
@@ -508,10 +549,16 @@ func nowLinesLocked(station *config.Station) []string {
 	size := info.Size()
 	offset, ok := nowOffsets[station.ID]
 	if !ok {
-		offset = loadOffset(station, size)
+		saved, err := loadOffset(station, size)
+		if err != nil {
+			log.Printf("mixer: %s: %v; starting at the current end of the now file", station.ID, err)
+		}
+		offset = saved
 		nowOffsets[station.ID] = offset
 		if _, err := os.Stat(offsetFile(station)); os.IsNotExist(err) {
-			saveOffset(station, offset)
+			if err := saveOffset(station, offset); err != nil {
+				log.Printf("mixer: %s: save offset: %v", station.ID, err)
+			}
 		}
 	}
 	if offset > size {
@@ -543,7 +590,9 @@ func nowLinesLocked(station *config.Station) []string {
 			}
 			offset += int64(cut + 1)
 			nowOffsets[station.ID] = offset
-			saveOffset(station, offset)
+			if err := saveOffset(station, offset); err != nil {
+				log.Printf("mixer: %s: save offset: %v", station.ID, err)
+			}
 		}
 	}
 
@@ -562,10 +611,16 @@ func nowLinesLocked(station *config.Station) []string {
 				atime = time.Unix(st.Atim.Sec, st.Atim.Nsec)
 				mtime = time.Unix(st.Mtim.Sec, st.Mtim.Nsec)
 			}
-			if err := os.WriteFile(path, kept, 0o644); err == nil {
-				if err := os.Chtimes(path, atime, mtime); err == nil {
-					nowOffsets[station.ID] = int64(len(kept))
-					saveOffset(station, int64(len(kept)))
+			mode := info.Mode().Perm()
+			if err := atomic.Write(path, string(kept), &mode); err != nil {
+				log.Printf("mixer: %s: rotate now file: %v", station.ID, err)
+			} else {
+				if err := os.Chtimes(path, atime, mtime); err != nil {
+					log.Printf("mixer: %s: restore now mtime: %v", station.ID, err)
+				}
+				nowOffsets[station.ID] = int64(len(kept))
+				if err := saveOffset(station, int64(len(kept))); err != nil {
+					log.Printf("mixer: %s: save rotated offset: %v", station.ID, err)
 				}
 			}
 		}
@@ -575,34 +630,38 @@ func nowLinesLocked(station *config.Station) []string {
 
 // WriteNow appends a synthetic track start and advances the reader past it,
 // returning any unread live lines as pending.
-func WriteNow(station *config.Station, line string) []string {
+func WriteNow(station *config.Station, line string) ([]string, error) {
 	line = strings.TrimSpace(line)
 	if line == "" {
-		return []string{}
+		return []string{}, nil
 	}
 	path := station.NowFile()
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return []string{}, err
+	}
 	nowLock.Lock()
 	defer nowLock.Unlock()
 	pending := nowLinesLocked(station)
 	fh, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666)
 	if err != nil {
-		return pending
+		return pending, err
 	}
 	if _, err := fh.Write([]byte(line + "\n")); err != nil {
 		_ = fh.Close()
-		return pending
+		return pending, err
 	}
 	if err := fh.Close(); err != nil {
-		return pending
+		return pending, err
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return pending
+		return pending, err
 	}
 	nowOffsets[station.ID] = info.Size()
-	saveOffset(station, info.Size())
-	return pending
+	if err := saveOffset(station, info.Size()); err != nil {
+		return pending, err
+	}
+	return pending, nil
 }
 
 // NowLines returns tracks the mixer has started since the last call, oldest first.

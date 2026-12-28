@@ -93,7 +93,7 @@ func keyFor(artist, title string) string {
 	return names.Norm(artist + " " + title)
 }
 
-func recordResolved(st *config.Station, raw string) {
+func recordResolved(st *config.Station, raw string) error {
 	artist, song := queue.SplitTitle(raw)
 	titleForLookup := song
 	if titleForLookup == "" {
@@ -108,7 +108,10 @@ func recordResolved(st *config.Station, raw string) {
 		rowTitle = row.Title
 		rowArtist = row.Artist
 	}
-	why := ledger.ReasonFor(st, rowID, titleForLookup)
+	why, err := ledger.ReasonForE(st, rowID, titleForLookup)
+	if err != nil {
+		return err
+	}
 	title := song
 	if found {
 		title = rowTitle
@@ -124,7 +127,7 @@ func recordResolved(st *config.Station, raw string) {
 	if why != "" {
 		source = "dj"
 	}
-	reportErr(queue.Record(st, rowID, title, artistOut, source, why))
+	return queue.Record(st, rowID, title, artistOut, source, why)
 }
 
 // Record records one airing from one line of the mixer's now file.
@@ -133,7 +136,9 @@ func Record(st *config.Station, rawTitle string) {
 	if raw == "" || strings.Contains(raw, "://") {
 		return
 	}
-	recordResolved(st, raw)
+	if err := recordResolved(st, raw); err != nil {
+		reportErr(err)
+	}
 }
 
 // RecordTrack records an airing when the caller already resolved the track. A nil
@@ -141,7 +146,11 @@ func Record(st *config.Station, rawTitle string) {
 // fallback rotation.
 func RecordTrack(st *config.Station, trackID, title, artist string, source *string, why string) {
 	if source == nil {
-		why = ledger.ReasonFor(st, trackID, title)
+		reason, err := ledger.ReasonForE(st, trackID, title)
+		if err != nil {
+			reportErr(err)
+		}
+		why = reason
 		if why != "" {
 			s := "dj"
 			source = &s
@@ -150,7 +159,9 @@ func RecordTrack(st *config.Station, trackID, title, artist string, source *stri
 			source = &s
 		}
 	}
-	reportErr(queue.Record(st, trackID, title, artist, *source, why))
+	if err := queue.Record(st, trackID, title, artist, *source, why); err != nil {
+		reportErr(err)
+	}
 }
 
 // Observe records a title seen on Icecast once per change, for a station without
@@ -164,21 +175,35 @@ func Observe(st *config.Station, rawTitle string) {
 	key := keyFor(artist, song)
 	observedMu.Lock()
 	lastKey, seen := observed[st.ID]
+	observedMu.Unlock()
 	if !seen {
-		last := queue.Recent(st, 1)
-		if len(last) > 0 {
-			entry := last[len(last)-1]
-			lastKey = keyFor(jsonval.String(entry["artist"]), jsonval.String(entry["title"]))
-		} else {
-			lastKey = ""
+		recent, err := queue.RecentE(st, 1)
+		if err != nil {
+			reportErr(err)
+			return
 		}
-		observed[st.ID] = lastKey
+		seed := ""
+		if len(recent) > 0 {
+			entry := recent[len(recent)-1]
+			seed = keyFor(jsonval.String(entry["artist"]), jsonval.String(entry["title"]))
+		}
+		observedMu.Lock()
+		if existing, ok := observed[st.ID]; ok {
+			lastKey = existing
+		} else {
+			observed[st.ID] = seed
+			lastKey = seed
+		}
+		observedMu.Unlock()
 	}
 	if lastKey == key {
-		observedMu.Unlock()
 		return
 	}
+	if err := recordResolved(st, raw); err != nil {
+		reportErr(err)
+		return
+	}
+	observedMu.Lock()
 	observed[st.ID] = key
 	observedMu.Unlock()
-	recordResolved(st, raw)
 }

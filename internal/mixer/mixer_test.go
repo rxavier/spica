@@ -135,7 +135,9 @@ func TestWriteNowAdvancesAndHandsBackLiveLines(t *testing.T) {
 		t.Fatal(err)
 	}
 	NowTail(st)
-	WriteNow(st, "New - Track")
+	if _, err := WriteNow(st, "New - Track"); err != nil {
+		t.Fatal(err)
+	}
 	if got := NowLines(st); len(got) != 0 {
 		t.Fatalf("now lines=%v", got)
 	}
@@ -152,7 +154,10 @@ func TestWriteNowAdvancesAndHandsBackLiveLines(t *testing.T) {
 		[]byte("0\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	pending := WriteNow(st, "Synthetic - Next")
+	pending, err := WriteNow(st, "Synthetic - Next")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(pending) != 1 || pending[0] != "Live - Aired" {
 		t.Fatalf("pending=%v", pending)
 	}
@@ -334,6 +339,73 @@ func TestCommandRejectsControlCharsAndSwitchesOnlyKnownCodecs(t *testing.T) {
 	fake.mu.Unlock()
 	if sent != "out_test_mp3.stop" {
 		t.Fatalf("sent=%q", sent)
+	}
+}
+
+func TestCommandTimeoutDoesNotReplay(t *testing.T) {
+	release := make(chan struct{})
+	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
+		if line == "hang" {
+			<-release
+			return "", false
+		}
+		return "ok", false
+	})
+	setTelnet(t, addr)
+	if reply, err := Command("ok", 1.0); err != nil || reply != "ok" {
+		t.Fatalf("first command: %q %v", reply, err)
+	}
+	if _, err := Command("hang", 0.05); err == nil {
+		t.Fatal("timed-out command succeeded")
+	}
+	fake.mu.Lock()
+	conns := fake.conns
+	lines := append([]string(nil), fake.lines...)
+	fake.mu.Unlock()
+	close(release)
+	if conns != 1 {
+		t.Fatalf("timeout opened %d connections, want 1 (no replay)", conns)
+	}
+	if strings.Join(lines, ",") != "ok,hang" {
+		t.Fatalf("sent lines = %v", lines)
+	}
+}
+
+func TestClearWaitingContinuesPastConsumedRequest(t *testing.T) {
+	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
+		switch line {
+		case "q_example.queue":
+			return "12 13", false
+		case "q_example.remove 12":
+			return "ERROR no such request", false
+		case "q_example.remove 13":
+			return "Done", false
+		}
+		return "ERROR unknown", false
+	})
+	setTelnet(t, addr)
+	st := &config.Station{ID: "example", Name: "Example"}
+	if !ClearWaiting(st) {
+		t.Fatal("ClearWaiting failed after a per-request ERROR")
+	}
+	fake.mu.Lock()
+	lines := strings.Join(fake.lines, ",")
+	fake.mu.Unlock()
+	if lines != "q_example.queue,q_example.remove 12,q_example.remove 13" {
+		t.Fatalf("lines=%q", lines)
+	}
+}
+
+func TestWriteNowReportsWriteErrors(t *testing.T) {
+	st := setupStation(t)
+	if err := os.MkdirAll(filepath.Dir(st.NowFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(st.NowFile(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := WriteNow(st, "A - B"); err == nil {
+		t.Fatal("WriteNow succeeded when the now path is a directory")
 	}
 }
 
