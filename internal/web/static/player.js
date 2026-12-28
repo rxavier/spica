@@ -152,6 +152,15 @@
     reconnectTimer = 0;
   }
 
+  function detachStream() {
+    playing = false;
+    stopBeat();
+    stream.pause();
+    stream.removeAttribute("src");
+    stream.load();
+    stopAnimation();
+  }
+
   // The radio only talks when somebody can hear it, and a socket is not proof of
   // that. A closed tab stops beating, so the DJ stops within a minute.
   function startBeat(station) {
@@ -258,6 +267,8 @@
     clearReconnect();
     reconnecting = false;
     failures = 0;
+    stopBeat();
+    if (playing || stream.getAttribute("src")) detachStream();
     const { start, state: stateUrl, station } = bar.dataset;
     // Through the relay, so the picker can tell a browser from a VLC. A station
     // with more than one stream plays the one picked in the format selector.
@@ -267,8 +278,12 @@
 
     if (await isLive(stateUrl + streamQuery())) {
       if (mine !== attempt) return;
-      if (!(await join(src))) setPill("off air");
-      else startBeat(station);
+      if (!(await join(src))) {
+        detachStream();
+        setPill("off air");
+      } else {
+        startBeat(station);
+      }
       return;
     }
 
@@ -286,6 +301,7 @@
       }
     }
     if (mine !== attempt) return;
+    detachStream();
     setPill("off air");
   }
 

@@ -15,7 +15,11 @@
     </datalist>
     <button class="primary" type="submit">Merge / rename</button>
     <button class="link" type="button" id="clear-picks">Clear</button>
+    <button class="link" type="button"
+            hx-get="/admin/genres/tracks" hx-include="#genre-merge"
+            hx-target="#explorer" hx-swap="outerHTML">Explore tracks</button>
   </div>
+  <div id="explorer"></div>
 
   <div class="field">
     <input id="genre-filter" type="text" autocomplete="off" placeholder="filter labels">

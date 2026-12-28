@@ -274,6 +274,30 @@ func InsertLabels(conn *sql.DB, pairs []LabelPair, source string) error {
 	})
 }
 
+// AssignTrackLabel adds one label to tracks with the given source.
+func AssignTrackLabel(conn *sql.DB, trackIDs []string, label, source string) error {
+	pairs := make([]LabelPair, 0, len(trackIDs))
+	for _, trackID := range trackIDs {
+		pairs = append(pairs, LabelPair{TrackID: trackID, Label: label})
+	}
+	return InsertLabels(conn, pairs, source)
+}
+
+// UnassignTrackLabel removes one label from tracks and records the veto in the
+// same transaction.
+func UnassignTrackLabel(conn *sql.DB, trackIDs []string, label string) error {
+	pairs := make([]LabelPair, 0, len(trackIDs))
+	for _, trackID := range trackIDs {
+		pairs = append(pairs, LabelPair{TrackID: trackID, Label: label})
+	}
+	return withTx(conn, func(tx *sql.Tx) error {
+		if err := VetoLabelsTx(tx, pairs); err != nil {
+			return err
+		}
+		return DeleteLabelsForTracksTx(tx, trackIDs, label)
+	})
+}
+
 // DeleteLabels deletes the given (track, label) rows, returning rows removed.
 func DeleteLabels(conn *sql.DB, pairs []LabelPair) (int, error) {
 	return txValue(conn, func(tx *sql.Tx) (int, error) {

@@ -2,6 +2,7 @@ package web
 
 import (
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -55,7 +56,12 @@ func headerText(value string) string {
 
 func handleIndex(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
-	if err != nil || len(stations) == 0 {
+	if err != nil {
+		log.Printf("web: load stations for index: %v", err)
+		http.Error(w, "could not load stations", http.StatusInternalServerError)
+		return
+	}
+	if len(stations) == 0 {
 		http.Error(w, "no stations configured", http.StatusInternalServerError)
 		return
 	}

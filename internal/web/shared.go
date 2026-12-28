@@ -743,7 +743,10 @@ func poolPreview(st *config.Station) (map[string]any, error) {
 
 func stationContext(st *config.Station) map[string]any {
 	now := NowPlaying(st)
-	stations, _ := state.Stations()
+	stations, err := state.Stations()
+	if err != nil {
+		log.Printf("web: load stations for station context: %v", err)
+	}
 	return map[string]any{
 		"station":  stationToMap(st),
 		"stations": stationMaps(stations),
@@ -952,21 +955,31 @@ type stateMove struct {
 	src, dst, label string
 }
 
+type stationStatePair struct {
+	folder, suffix string
+}
+
+// stationStatePairs is the canonical list of per-station state files.
+var stationStatePairs = []stationStatePair{
+	{"pools", ".m3u"},
+	{"queue", ".txt"},
+	{"queue", ".label"},
+	{"history", ".jsonl"},
+	{"history", ".picks.jsonl"},
+	{"now", ".txt"},
+	{"now", ".handoff"},
+	{"now", ".offset"},
+}
+
+func stationStatePath(stationID string, pair stationStatePair) string {
+	return filepath.Join(config.StateDir, pair.folder, stationID+pair.suffix)
+}
+
 // moveState renames every per-station state file from oldID to newID. It skips
-// files that do not exist and destinations that already exist, and rolls back
-// earlier renames if a move fails so the station's state stays in one place.
+// files that do not exist, refuses to overwrite an existing destination, and
+// rolls back earlier renames if a move fails so the station's state stays in one
+// place.
 func moveState(oldID, newID string) ([]string, error) {
-	type filePair struct{ folder, suffix string }
-	pairs := []filePair{
-		{"pools", ".m3u"},
-		{"queue", ".txt"},
-		{"queue", ".label"},
-		{"history", ".jsonl"},
-		{"history", ".picks.jsonl"},
-		{"now", ".txt"},
-		{"now", ".handoff"},
-		{"now", ".offset"},
-	}
 	moved := []stateMove{}
 	rollback := func() {
 		for i := len(moved) - 1; i >= 0; i-- {
@@ -975,9 +988,9 @@ func moveState(oldID, newID string) ([]string, error) {
 			}
 		}
 	}
-	for _, pair := range pairs {
-		src := filepath.Join(config.StateDir, pair.folder, oldID+pair.suffix)
-		dst := filepath.Join(config.StateDir, pair.folder, newID+pair.suffix)
+	for _, pair := range stationStatePairs {
+		src := stationStatePath(oldID, pair)
+		dst := stationStatePath(newID, pair)
 		if _, err := os.Stat(src); err != nil {
 			if os.IsNotExist(err) {
 				continue
@@ -986,7 +999,8 @@ func moveState(oldID, newID string) ([]string, error) {
 			return nil, fmt.Errorf("stat %s: %w", src, err)
 		}
 		if _, err := os.Stat(dst); err == nil {
-			continue
+			rollback()
+			return nil, fmt.Errorf("destination state file %s already exists", dst)
 		} else if !os.IsNotExist(err) {
 			rollback()
 			return nil, fmt.Errorf("stat %s: %w", dst, err)

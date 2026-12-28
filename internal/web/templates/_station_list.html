@@ -4,6 +4,7 @@
     <article class="station-card">
       <img class="station-logo" src="/logo/{{.id}}.png?v={{.logo_tag}}" alt="">
       <div class="station-main">
+        {{if .preview_error}}<p class="flash bad">{{.preview_error}}</p>{{end}}
         <div class="station-title">
           <a href="/admin/stations/{{.id}}">{{.name}}</a>
           <span class="station-slug">{{.id}}</span>

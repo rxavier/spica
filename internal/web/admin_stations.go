@@ -327,6 +327,25 @@ func stationListItems() ([]map[string]any, error) {
 		if st == nil {
 			parsed, parseErr := config.StationFromMap(item)
 			if parseErr != nil {
+				log.Printf("web: station %s config invalid: %v", id, parseErr)
+				items = append(items, map[string]any{
+					"id":            id,
+					"name":          pyStr(item["name"]),
+					"tagline":       pyStr(item["tagline"]),
+					"logo_tag":      stationLogoTag(item),
+					"copy_name":     nextStationCopyName(usedNames, pyStr(item["name"])),
+					"copy_id":       nextStationCopyID(usedIDs, id),
+					"live":          false,
+					"listeners":     0,
+					"now":           "",
+					"tracks":        0,
+					"artists":       0,
+					"albums":        0,
+					"streams":       "invalid configuration",
+					"rules":         "invalid configuration: " + parseErr.Error(),
+					"picker":        "invalid configuration",
+					"preview_error": "Station configuration is invalid: " + parseErr.Error(),
+				})
 				continue
 			}
 			st = parsed
@@ -351,28 +370,33 @@ func stationListItems() ([]map[string]any, error) {
 			nowText = song
 		}
 		tracks, artists, albums := PoolSize(st), 0, 0
-		if preview, previewErr := poolPreview(st); previewErr == nil {
+		previewError := ""
+		if preview, previewErr := poolPreview(st); previewErr != nil {
+			log.Printf("web: station %s preview: %v", id, previewErr)
+			previewError = "Preview unavailable: " + previewErr.Error()
+		} else {
 			tracks = intOrZero(preview["tracks"])
 			artists = intOrZero(preview["artists"])
 			albums = intOrZero(preview["albums"])
 		}
 		items = append(items, map[string]any{
-			"id":        id,
-			"name":      pyStr(item["name"]),
-			"tagline":   pyStr(item["tagline"]),
-			"logo_tag":  stationLogoTag(item),
-			"copy_name": nextStationCopyName(usedNames, pyStr(item["name"])),
-			"copy_id":   nextStationCopyID(usedIDs, id),
-			"live":      live,
-			"listeners": listeners,
-			"now":       nowText,
-			"tracks":    tracks,
-			"artists":   artists,
-			"albums":    albums,
-			"streams":   stationStreamsText(st),
-			"rules":     stationRulesText(st),
-			"picker":    stationPickerText(st),
-			"directive": currentDirectiveView(st),
+			"id":            id,
+			"name":          pyStr(item["name"]),
+			"tagline":       pyStr(item["tagline"]),
+			"logo_tag":      stationLogoTag(item),
+			"copy_name":     nextStationCopyName(usedNames, pyStr(item["name"])),
+			"copy_id":       nextStationCopyID(usedIDs, id),
+			"live":          live,
+			"listeners":     listeners,
+			"now":           nowText,
+			"tracks":        tracks,
+			"artists":       artists,
+			"albums":        albums,
+			"streams":       stationStreamsText(st),
+			"rules":         stationRulesText(st),
+			"picker":        stationPickerText(st),
+			"directive":     currentDirectiveView(st),
+			"preview_error": previewError,
 		})
 	}
 	return items, nil
@@ -825,15 +849,12 @@ func stationFromRequest(r *http.Request, item map[string]any, sets lineupSets) (
 	}
 	candidate["id"] = stationID
 	st, err := config.StationFromMap(candidate)
-	if err == nil {
-		return st, nil
+	if err != nil {
+		return nil, fmt.Errorf("parse station draft: %w", err)
 	}
-	if saved, err := config.StationFromMap(item); err == nil {
-		saved.IncludeTracks = sets.Include
-		saved.ExcludeTracks = sets.Exclude
-		return saved, nil
-	}
-	return &config.Station{ID: stationID, IncludeTracks: sets.Include, ExcludeTracks: sets.Exclude}, nil
+	st.IncludeTracks = sets.Include
+	st.ExcludeTracks = sets.Exclude
+	return st, nil
 }
 
 func renameStation(raw []map[string]any, stationID, newID string) ([]map[string]any, string, string) {
@@ -909,27 +930,41 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Rules that resolve to nothing would put a silent station on air; refuse
-	// them before anything is written or state files move.
-	if conn, err := state.Conn(); err == nil {
-		playable := 0
-		if rows, err := store.PlayableTracks(conn); err == nil {
-			for i := range rows {
-				if rules.Usable(&rows[i]) {
-					playable++
-				}
-			}
+	// them before anything is written or state files move. A failed validation
+	// read fails the save closed instead of silently passing.
+	conn, err := state.Conn()
+	if err != nil {
+		serverError(w, r, "could not validate station rules", err)
+		return
+	}
+	rows, err := store.PlayableTracks(conn)
+	if err != nil {
+		serverError(w, r, "could not validate station rules", err)
+		return
+	}
+	playable := 0
+	for i := range rows {
+		if rules.Usable(&rows[i]) {
+			playable++
 		}
-		if candidate, perr := config.StationFromMap(item); perr == nil {
-			matches, merr := rules.PlayableMatches(conn, candidate)
-			if merr == nil && playable > 0 && len(matches) == 0 {
-				renderFragment(w, r, "_saved.html", map[string]any{
-					"message":    "Nothing would play: these rules match no playable tracks. Nothing was saved.",
-					"station_id": originalID,
-					"error":      true,
-				})
-				return
-			}
-		}
+	}
+	candidate, err := config.StationFromMap(item)
+	if err != nil {
+		serverError(w, r, "could not validate station rules", err)
+		return
+	}
+	matches, err := rules.PlayableMatches(conn, candidate)
+	if err != nil {
+		serverError(w, r, "could not validate station rules", err)
+		return
+	}
+	if playable > 0 && len(matches) == 0 {
+		renderFragment(w, r, "_saved.html", map[string]any{
+			"message":    "Nothing would play: these rules match no playable tracks. Nothing was saved.",
+			"station_id": originalID,
+			"error":      true,
+		})
+		return
 	}
 
 	if err := writeStations(raw); err != nil {
@@ -959,7 +994,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not rebuild pools", err)
 		return
 	}
-	if note != "" || scriptChanged {
+	if stationID != originalID || note != "" || scriptChanged {
 		note += " " + restartMixerNote("saving station")
 	}
 	message := fmt.Sprintf("Saved. Rotation: %d tracks.%s", counts[stationID], note)
@@ -970,8 +1005,12 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("HX-Redirect", "/admin/stations/"+stationID+"?"+q.Encode())
 	}
+	// Everything below is read-only presentation after the save has committed;
+	// failures are logged and the save still returns success.
 	var savedSt *config.Station
-	if stations, err := state.Stations(); err == nil {
+	if stations, loadErr := state.Stations(); loadErr != nil {
+		log.Printf("web: load stations after save: %v", loadErr)
+	} else {
 		for _, st := range stations {
 			if st.ID == stationID {
 				savedSt = st
@@ -982,28 +1021,27 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	var preview map[string]any
 	var libraryCtx map[string]any
 	if savedSt != nil {
-		preview, err = poolPreview(savedSt)
-		if err != nil {
-			serverError(w, r, "could not build station preview", err)
-			return
+		if p, previewErr := poolPreview(savedSt); previewErr != nil {
+			log.Printf("web: station %s preview after save: %v", stationID, previewErr)
+		} else {
+			preview = p
 		}
-		conn, ok := adminConn(w, r)
-		if !ok {
-			return
-		}
-		itemCtx := copyItemMap(baseItem)
-		itemCtx["id"] = stationID
-		itemCtx = itemWithLineup(itemCtx, sets)
-		view, err := buildLibrary(conn, stationID, savedSt, sets, requestParams(r))
-		if err != nil {
-			serverError(w, r, "could not build station library", err)
-			return
-		}
-		libraryCtx = map[string]any{
-			"item":    itemCtx,
-			"library": view,
-			"lineup":  lineupSummaryFor(sets),
-			"oob":     false,
+		if conn, connErr := state.Conn(); connErr != nil {
+			log.Printf("web: index after station save: %v", connErr)
+		} else {
+			itemCtx := copyItemMap(baseItem)
+			itemCtx["id"] = stationID
+			itemCtx = itemWithLineup(itemCtx, sets)
+			if view, viewErr := buildLibrary(conn, stationID, savedSt, sets, requestParams(r)); viewErr != nil {
+				log.Printf("web: station %s library after save: %v", stationID, viewErr)
+			} else {
+				libraryCtx = map[string]any{
+					"item":    itemCtx,
+					"library": view,
+					"lineup":  lineupSummaryFor(sets),
+					"oob":     false,
+				}
+			}
 		}
 	}
 	renderFragment(w, r, "_saved.html", map[string]any{
@@ -1284,10 +1322,11 @@ func handleAdminStationDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pruneLogos(raw)
-	for _, stray := range []string{
-		filepath.Join(config.StateDir, "pools", stationID+".m3u"),
-		filepath.Join(config.StateDir, "queue", stationID+".txt"),
-	} {
+	for _, pair := range stationStatePairs {
+		if pair.folder == "history" {
+			continue
+		}
+		stray := stationStatePath(stationID, pair)
 		if err := os.Remove(stray); err != nil && !os.IsNotExist(err) {
 			log.Printf("web: could not remove stray file %s: %v", stray, err)
 		}
