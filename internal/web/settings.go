@@ -357,6 +357,7 @@ func handleSubsonicSettingsGetAPI(w http.ResponseWriter, r *http.Request) {
 
 func decodeSubsonicPayload(w http.ResponseWriter, r *http.Request) (subsonicPayload, bool) {
 	var p subsonicPayload
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		fastAPIError(w, http.StatusUnprocessableEntity, "invalid request body")
 		return p, false
@@ -450,6 +451,7 @@ func handleAdminSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
 		Username        string `json:"username"`
 		NewPassword     string `json:"new_password"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
 		fastAPIError(w, http.StatusUnprocessableEntity, "invalid request body")
 		return

@@ -8,6 +8,7 @@ import (
 	"log"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,18 +60,29 @@ func artDir() string {
 	return filepath.Join(config.StateDir, "art")
 }
 
+func validPublicHost(host string) bool {
+	if host == "" || strings.ContainsAny(host, " \t\r\n/\\") {
+		return false
+	}
+	u, err := url.Parse("//" + host)
+	return err == nil && u.Host == host && u.Hostname() != ""
+}
+
 // PublicBase is the address listeners use, never the proxy's http:// view of it.
 func PublicBase(r *http.Request) string {
 	if config.PublicURL != "" {
 		return strings.TrimRight(config.PublicURL, "/")
 	}
 	scheme := "http"
-	if r.TLS != nil {
+	if isHTTPS(r) {
 		scheme = "https"
 	}
 	host := r.Host
 	if host == "" {
 		host = r.URL.Host
+	}
+	if !validPublicHost(host) {
+		return ""
 	}
 	return scheme + "://" + strings.TrimRight(host, "/")
 }

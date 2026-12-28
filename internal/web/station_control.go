@@ -410,6 +410,7 @@ func handleSetDirective(w http.ResponseWriter, r *http.Request) {
 		Kind      string `json:"kind"`
 		Direction string `json:"direction"`
 	}
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		fastAPIError(w, http.StatusBadRequest, "invalid request body")
 		return
