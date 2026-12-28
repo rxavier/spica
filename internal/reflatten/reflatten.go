@@ -3,6 +3,7 @@ package reflatten
 
 import (
 	"compress/gzip"
+	"database/sql"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -25,6 +26,41 @@ type Result struct {
 	Embedded       int `json:"embedded"`
 }
 
+func readDump(path string) (map[string]any, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	data, err := io.ReadAll(gz)
+	gz.Close()
+	f.Close()
+	if err != nil {
+		return nil, err
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(data, &doc); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+func validateDump(path string) error {
+	doc, err := readDump(path)
+	if err != nil {
+		return err
+	}
+	if _, _, err := analyzer.Flatten(doc); err != nil {
+		return err
+	}
+	_, _, err = analyzer.FlattenVectors(doc)
+	return err
+}
+
 func Run(limit int, resetDims bool, log func(string)) (Result, error) {
 	if log == nil {
 		log = func(string) {}
@@ -34,10 +70,33 @@ func Run(limit int, resetDims bool, log func(string)) (Result, error) {
 		return Result{}, err
 	}
 	defer conn.Close()
-	if resetDims {
-		if _, err := conn.Exec("DELETE FROM feature_dims"); err != nil {
-			return Result{}, err
-		}
+	result, err := rebuildFeatures(conn, limit, resetDims, log)
+	if err != nil {
+		return result, err
+	}
+	rankerDir, err := models.FetchRanker(config.RankerDir, log)
+	if err != nil {
+		return result, err
+	}
+	ranker, err := models.LoadRanker(rankerDir)
+	if err != nil {
+		return result, err
+	}
+	model, err := models.RankerModelID(rankerDir)
+	if err != nil {
+		return result, err
+	}
+	embedded, err := analyzer.EmbedPending(conn, ranker, model, 0)
+	if err != nil {
+		return result, err
+	}
+	result.Embedded = embedded
+	return result, nil
+}
+
+func rebuildFeatures(conn *sql.DB, limit int, resetDims bool, log func(string)) (Result, error) {
+	if resetDims && limit > 0 {
+		return Result{}, fmt.Errorf("--reset-dims cannot be combined with a partial --limit run")
 	}
 	rows, err := conn.Query("SELECT track_id, audio_md5, year FROM track_features")
 	if err != nil {
@@ -64,13 +123,29 @@ func Run(limit int, resetDims bool, log func(string)) (Result, error) {
 		return Result{}, err
 	}
 	var dumps []string
-	_ = filepath.WalkDir(config.ExtractDir, func(path string, d os.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && strings.HasSuffix(path, ".json.gz") {
+	if err := filepath.WalkDir(config.ExtractDir, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if !d.IsDir() && strings.HasSuffix(path, ".json.gz") {
 			dumps = append(dumps, path)
 		}
 		return nil
-	})
+	}); err != nil {
+		return Result{}, fmt.Errorf("scan %s: %w", config.ExtractDir, err)
+	}
 	sort.Strings(dumps)
+	if len(dumps) == 0 {
+		return Result{}, fmt.Errorf("no extractor dumps found in %s", config.ExtractDir)
+	}
+	if resetDims {
+		if err := validateDump(dumps[0]); err != nil {
+			return Result{}, fmt.Errorf("validate %s before resetting dimensions: %w", dumps[0], err)
+		}
+		if _, err := conn.Exec("DELETE FROM feature_dims"); err != nil {
+			return Result{}, err
+		}
+	}
 	result := Result{}
 	for _, path := range dumps {
 		name := filepath.Base(path)
@@ -80,23 +155,8 @@ func Run(limit int, resetDims bool, log func(string)) (Result, error) {
 			result.UnmatchedDumps++
 			continue
 		}
-		f, err := os.Open(path)
+		doc, err := readDump(path)
 		if err != nil {
-			return result, err
-		}
-		gz, err := gzip.NewReader(f)
-		if err != nil {
-			f.Close()
-			return result, err
-		}
-		data, err := io.ReadAll(gz)
-		gz.Close()
-		f.Close()
-		if err != nil {
-			return result, err
-		}
-		var doc map[string]any
-		if err := json.Unmarshal(data, &doc); err != nil {
 			return result, err
 		}
 		names, low, err := analyzer.Flatten(doc)
@@ -113,7 +173,7 @@ func Run(limit int, resetDims bool, log func(string)) (Result, error) {
 		for _, t := range targets {
 			f := features.Feature{
 				TrackID: t.trackID, Lowlevel: low, Vectors: vec,
-				Year: t.year, MD5: md5,
+				Year: t.year, MD5: md5, ReplayGain: analyzer.ReplayGain(doc),
 			}
 			if err := features.Save(conn, f); err != nil {
 				return result, err
@@ -125,23 +185,6 @@ func Run(limit int, resetDims bool, log func(string)) (Result, error) {
 			break
 		}
 	}
-	rankerDir, err := models.FetchRanker(config.RankerDir, log)
-	if err != nil {
-		return result, err
-	}
-	ranker, err := models.LoadRanker(rankerDir)
-	if err != nil {
-		return result, err
-	}
-	model, err := models.RankerModelID(rankerDir)
-	if err != nil {
-		return result, err
-	}
-	embedded, err := analyzer.EmbedPending(conn, ranker, model, 0)
-	if err != nil {
-		return result, err
-	}
-	result.Embedded = embedded
 	return result, nil
 }
 

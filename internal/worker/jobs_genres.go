@@ -128,7 +128,10 @@ func fillArtist(ctx context.Context, conn *sql.DB, row store.ArtistCount, albums
 		return false, false, err
 	}
 	artist := row.Artist
-	mbid, _ := enrich.CachedMBID(conn, artist)
+	mbid, _, err := enrich.CachedMBID(conn, artist)
+	if err != nil {
+		return false, false, fmt.Errorf("cached artist id %s: %w", artist, err)
+	}
 	info, err := enrich.MBArtistGenresContext(ctx, artist, albums[artist], mbid)
 	if err != nil {
 		if log != nil {

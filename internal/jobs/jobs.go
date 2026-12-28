@@ -44,8 +44,12 @@ func Create(conn *sql.DB, kind string) (int64, error) {
 	return store.CreateJob(conn, kind, time.Now().Unix())
 }
 
-func Claim(conn *sql.DB) (*store.Job, error) {
-	return store.ClaimJob(conn, time.Now().Unix())
+func Claim(conn *sql.DB, owners ...string) (*store.Job, error) {
+	return store.ClaimJob(conn, time.Now().Unix(), owners...)
+}
+
+func Requeue(conn *sql.DB, jobID int64) error {
+	return store.RequeueJob(conn, jobID)
 }
 
 func Progress(conn *sql.DB, jobID int64, done, total int) error {

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/model"
@@ -318,7 +319,7 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 				AlbumArtistKey: names.NameKey(albumArtist),
 				ReplayGainGain: tagGain,
 				ReplayGainPeak: tagNumber(rg["trackPeak"]),
-				Suffix:         orString(song["suffix"]),
+				Suffix:         config.SafeSuffix(orString(song["suffix"])),
 			}
 			rows = append(rows, row)
 			native[trackID] = canon

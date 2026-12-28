@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/rxavier/spica/internal/config"
 )
 
 func extractTarGz(archive, dir string) error {
@@ -189,8 +191,9 @@ func PrepareAudio(path, suffix string) (string, error) {
 	if ext == "" {
 		ext = SniffSuffix(path)
 	}
+	ext = config.SafeSuffix(ext)
 	if ext != "" {
-		target := filepath.Join(filepath.Dir(path), "track."+strings.TrimLeft(ext, "."))
+		target := filepath.Join(filepath.Dir(path), "track."+ext)
 		if target != path {
 			if err := os.Rename(path, target); err != nil {
 				return "", err

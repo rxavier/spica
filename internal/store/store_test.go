@@ -961,16 +961,41 @@ func TestJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if claimed, err := ClaimJob(conn, 401); err != nil || claimed == nil || claimed.ID != id3 {
+	if claimed, err := ClaimJob(conn, 401, "worker-a"); err != nil || claimed == nil || claimed.ID != id3 {
 		t.Fatalf("claim id3 = %+v, %v", claimed, err)
 	}
-	requeued, err := RequeueRunningJobs(conn)
-	if err != nil || requeued != 1 {
-		t.Fatalf("requeue = %d, %v", requeued, err)
+	if err := TouchLease(conn, id3, "worker-a", 401); err != nil {
+		t.Fatal(err)
+	}
+	if requeued, err := RequeueStaleJobs(conn, 450, 60); err != nil || requeued != 0 {
+		t.Fatalf("fresh lease requeue = %d, %v", requeued, err)
+	}
+	if got, _ = GetJob(conn, id3); got.Status != "running" {
+		t.Fatalf("fresh lease job = %+v", got)
+	}
+	if requeued, err := RequeueStaleJobs(conn, 500, 60); err != nil || requeued != 1 {
+		t.Fatalf("stale lease requeue = %d, %v", requeued, err)
 	}
 	got, _ = GetJob(conn, id3)
 	if got.Status != "queued" || got.StartedAt != nil {
 		t.Fatalf("requeued job = %+v", got)
+	}
+	var leaseCount int
+	if err := conn.QueryRow("SELECT COUNT(*) FROM job_leases WHERE job_id = ?", id3).Scan(&leaseCount); err != nil || leaseCount != 0 {
+		t.Fatalf("requeued job kept lease: %d %v", leaseCount, err)
+	}
+	id4, err := InsertJob(conn, "refresh", 500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ClaimJob(conn, 501, "worker-b"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RequeueJob(conn, id4); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := GetJob(conn, id4); got.Status != "queued" || got.StartedAt != nil {
+		t.Fatalf("explicit requeue = %+v", got)
 	}
 
 	// Coverage counts join playable tracks with labels and popularity.
