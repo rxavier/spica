@@ -515,6 +515,7 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 
 func TestAdminGenresAndReload(t *testing.T) {
 	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "test-source-password")
 	conn := e.conn(t)
 	for _, row := range []struct {
 		id, title, artist, album string
@@ -2526,6 +2527,7 @@ func TestCorruptStationsConfigSurfacesErrorsWithoutOverwrite(t *testing.T) {
 
 func TestApplyStationScriptMessages(t *testing.T) {
 	e := setupWeb(t, twoStations)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "test-source-password")
 	path := filepath.Join(e.cfg, "stations.json")
 	valid, err := os.ReadFile(path)
 	if err != nil {

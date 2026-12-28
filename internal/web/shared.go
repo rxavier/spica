@@ -1014,8 +1014,7 @@ func applyStationScript() string {
 		log.Printf("web: reload stations for script failed: %v", err)
 		return "could not reload stations"
 	}
-	password := os.Getenv("ICECAST_SOURCE_PASSWORD")
-	if _, err := liqgen.Write(stations, password); err != nil {
+	if _, err := liqgen.Write(stations, ""); err != nil {
 		log.Printf("web: write liquidsoap script failed: %v", err)
 		return "could not write spica.liq"
 	}

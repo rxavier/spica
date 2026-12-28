@@ -15,7 +15,8 @@ curl -o .env https://raw.githubusercontent.com/rxavier/spica/main/deploy/.env.ex
 ## 2. Fill in `.env`
 
 This file holds the Icecast passwords and sits next to `compose.yaml`, so `chmod 600
-.env`. Two things must change, and everything else has a working default:
+.env`. Set the two Icecast passwords (or leave the `CHANGE ME` placeholders and Spica
+generates random ones on first run); everything else has a working default:
 
 ```sh
 # generate the two Icecast passwords
@@ -28,8 +29,10 @@ openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
 **Where the credentials go**:
 
 - `ICECAST_SOURCE_PASSWORD` — what the mixer publishes with. Written into `icecast.xml`
-  on first run, so set it before the first start.
-- `ICECAST_ADMIN_PASSWORD` — Icecast's own `/admin` pages.
+  on first run; placeholders are replaced with a generated password printed by the init
+  container.
+- `ICECAST_ADMIN_PASSWORD` — Icecast's own `/admin` pages; placeholders are likewise
+  replaced with a generated password stored in `config/icecast.xml`.
 - The Spica admin username/password and the Subsonic server connection — entered in
   the console on first visit, stored in `state/settings.json` (mode 600). The admin
   password is stored as a bcrypt hash. The server API key or password is stored there in

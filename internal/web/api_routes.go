@@ -6,7 +6,6 @@ import (
 	"math"
 	"math/rand"
 	"net/http"
-	"os"
 	"time"
 
 	"github.com/rxavier/spica/internal/air"
@@ -206,19 +205,14 @@ func handleRebuild(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleLiq(w http.ResponseWriter, r *http.Request) {
-	password := os.Getenv("ICECAST_SOURCE_PASSWORD")
-	if password == "" {
-		fastAPIError(w, http.StatusInternalServerError, "ICECAST_SOURCE_PASSWORD not set in the picker env")
-		return
-	}
 	stations, err := state.Stations()
 	if err != nil {
 		apiServerError(w, r, "could not load stations", err)
 		return
 	}
-	path, err := liqgen.Write(stations, password)
+	path, err := liqgen.Write(stations, "")
 	if err != nil {
-		apiServerError(w, r, "could not write the Liquidsoap script", err)
+		fastAPIError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
 	ids := make([]string, 0, len(stations))

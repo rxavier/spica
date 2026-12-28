@@ -178,12 +178,22 @@ func Render(stations []*config.Station, password string) string {
 }
 
 // Write renders and atomically replaces the Liquidsoap script, returning its path.
+// A missing or placeholder password is resolved from ICECAST_SOURCE_PASSWORD or
+// config/icecast.xml; an unresolvable password is an error, never an empty one.
 func Write(stations []*config.Station, password string) (string, error) {
+	if config.IsPlaceholderPassword(password) {
+		resolved, err := config.IcecastSourcePassword()
+		if err != nil {
+			return "", err
+		}
+		password = resolved
+	}
 	target := filepath.Join(config.ConfigDir, "spica.liq")
 	if value, ok := os.LookupEnv("SPICA_LIQ"); ok {
 		target = value
 	}
-	if err := atomic.Write(target, Render(stations, password), nil); err != nil {
+	mode := os.FileMode(0o600)
+	if err := atomic.Write(target, Render(stations, password), &mode); err != nil {
 		return target, err
 	}
 	return target, nil
@@ -191,10 +201,9 @@ func Write(stations []*config.Station, password string) (string, error) {
 
 // Main is the `liqgen` command entrypoint.
 func Main() int {
-	password := os.Getenv("ICECAST_SOURCE_PASSWORD")
-	if password == "" {
-		fmt.Fprintln(os.Stderr,
-			"ICECAST_SOURCE_PASSWORD is not set; refusing to write a script with no source password")
+	password, err := config.IcecastSourcePassword()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
 		return 2
 	}
 	stations, err := config.LoadStations("")
