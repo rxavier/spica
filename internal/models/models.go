@@ -205,6 +205,20 @@ func isRegularFile(path string) bool {
 	return err == nil && info.Mode().IsRegular()
 }
 
+func statRegularFile(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	if !info.Mode().IsRegular() {
+		return false, fmt.Errorf("%s is not a regular file", path)
+	}
+	return true, nil
+}
+
 func parseManifest(data []byte, path string) (Manifest, error) {
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 || trimmed[0] != '{' {
@@ -262,7 +276,11 @@ func EmbeddedPins() (Manifest, error) {
 
 func (m *Manager) readPins() (Manifest, error) {
 	if m.PinsPath != "" {
-		if !isRegularFile(m.PinsPath) {
+		ok, err := statRegularFile(m.PinsPath)
+		if err != nil {
+			return nil, modelErrorf("%s: %v", m.PinsPath, err)
+		}
+		if !ok {
 			return Manifest{}, nil
 		}
 		return readManifestFile(m.PinsPath)
@@ -276,13 +294,17 @@ func (m *Manager) ReadManifest(path string) (Manifest, error) {
 	if !explicit {
 		path = m.manifestFile()
 	}
-	if isRegularFile(path) {
+	ok, err := statRegularFile(path)
+	if err != nil {
+		return nil, modelErrorf("%s: %v", path, err)
+	}
+	if ok {
 		return readManifestFile(path)
 	}
 	if !explicit || filepath.Clean(path) == filepath.Clean(m.manifestFile()) {
 		return m.readPins()
 	}
-	return Manifest{}, nil
+	return nil, modelErrorf("%s: manifest not found", path)
 }
 
 // ReadManifest is ReadManifest for the default manager.
@@ -630,19 +652,47 @@ func (m *Manager) stance(kind, target string, files []string, sha *string,
 	if _, err := SchemaOfDirectory(kind, staging); err != nil {
 		return err
 	}
-	if _, err := os.Stat(target); err == nil {
-		if err := os.RemoveAll(target); err != nil {
+	backup := ""
+	if _, err := os.Lstat(target); err == nil {
+		backup = fmt.Sprintf("%s.old-%d", target, os.Getpid())
+		_ = os.RemoveAll(backup)
+		if err := os.Rename(target, backup); err != nil {
 			return err
 		}
+	} else if !os.IsNotExist(err) {
+		return err
 	}
 	if err := os.Rename(staging, target); err != nil {
+		if backup != "" {
+			_ = os.Rename(backup, target)
+		}
 		return err
+	}
+	if backup != "" {
+		_ = os.RemoveAll(backup)
 	}
 	if sha != nil && *sha != "" {
 		rememberVerified(filepath.Join(target, WeightsFile), *sha)
 	}
 	success = true
 	return nil
+}
+
+func (m *Manager) legacyArchive(kind string) (string, error) {
+	dir := filepath.Join(m.revisionsRoot(), kind)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return "", err
+	}
+	base := filepath.Join(dir, fmt.Sprintf("legacy-%d", m.now().Unix()))
+	archive := base
+	for n := 1; ; n++ {
+		if _, err := os.Lstat(archive); os.IsNotExist(err) {
+			return archive, nil
+		} else if err != nil {
+			return "", err
+		}
+		archive = fmt.Sprintf("%s-%d", base, n)
+	}
 }
 
 func linkPath(directory, target string) error {
@@ -724,6 +774,10 @@ func Sync(kind, directory string, opts SyncOptions) (string, error) {
 
 // Sync makes directory the pinned revision of kind. Returns the path.
 func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error) {
+	return m.sync(kind, directory, opts, true)
+}
+
+func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (string, error) {
 	if kind != KindRanker && kind != KindTagger {
 		return "", modelErrorf("unknown model kind '%s'; expected ['ranker', 'tagger']", kind)
 	}
@@ -766,7 +820,7 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 		return "", modelErrorf("%s revision %q is not a safe revision name", kind, revision)
 	}
 	var result string
-	err = m.withLock(log, func() error {
+	run := func() error {
 		if revision == "" {
 			base := fmt.Sprintf("https://huggingface.co/%s/resolve/main/", repo)
 			if _, err := fetchWithOpen(directory, base, opts.Files, timeout, log, m.opener()); err != nil {
@@ -785,13 +839,6 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 		ready, err := m.revisionReady(target, opts.Files, sha)
 		if err != nil {
 			return err
-		}
-		if !ready {
-			if _, statErr := os.Stat(target); statErr == nil {
-				if err := os.RemoveAll(target); err != nil {
-					return err
-				}
-			}
 		}
 		if !ready {
 			liveMatches := false
@@ -846,18 +893,28 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 		if _, err := RequireSchema(kind, cfg); err != nil {
 			return err
 		}
+		archived := ""
 		if info, err := os.Stat(directory); err == nil && info.IsDir() {
 			if linfo, lerr := os.Lstat(directory); lerr == nil &&
 				linfo.Mode()&os.ModeSymlink == 0 {
-				archive := filepath.Join(filepath.Dir(directory),
-					fmt.Sprintf("legacy-%d", m.now().Unix()))
+				archive, err := m.legacyArchive(kind)
+				if err != nil {
+					return err
+				}
 				if err := os.Rename(directory, archive); err != nil {
 					return err
 				}
-				if err := m.appendHistory(kind, nil, nil, nil, &archive); err != nil {
-					return err
-				}
+				archived = archive
 				emitLog(log, fmt.Sprintf("%s: moved the previous folder to %s", kind, archive))
+			}
+		}
+		restoreArchived := func() {
+			if archived == "" {
+				return
+			}
+			_ = os.Remove(directory)
+			if err := os.Rename(archived, directory); err != nil {
+				emitLog(log, fmt.Sprintf("%s: restore archived folder %s: %v", kind, archived, err))
 			}
 		}
 		same := false
@@ -871,6 +928,13 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 		}
 		if !same {
 			if err := linkPath(directory, target); err != nil {
+				restoreArchived()
+				return err
+			}
+		}
+		if archived != "" {
+			if err := m.appendHistory(kind, nil, nil, nil, &archived); err != nil {
+				restoreArchived()
 				return err
 			}
 		}
@@ -881,7 +945,12 @@ func (m *Manager) Sync(kind, directory string, opts SyncOptions) (string, error)
 		}
 		result = directory
 		return nil
-	})
+	}
+	if useLock {
+		err = m.withLock(log, run)
+	} else {
+		err = run()
+	}
 	return result, err
 }
 
@@ -994,63 +1063,80 @@ func (m *Manager) Rollback(kind string, log func(string)) (string, error) {
 			"%s is set; it wins over the manifest, so a rollback would be ignored. Unset it and pin in the manifest instead.",
 			envKey)
 	}
-	previous, err := m.previous(kind)
-	if err != nil {
-		return "", err
-	}
-	if previous == nil {
-		return "", modelErrorf("no earlier %s revision in %s", kind, m.historyFile())
-	}
-	manifest, err := m.ReadManifest("")
-	if err != nil {
-		return "", err
-	}
-	pin := manifest[kind]
-	if previous.Repo != nil && *previous.Repo != "" {
-		pin.Repo = *previous.Repo
-	}
-	if !validRevision(*previous.Revision) {
-		return "", modelErrorf("%s revision %q is not a safe revision name", kind, *previous.Revision)
-	}
-	pin.Revision = *previous.Revision
-	sha := ""
-	if previous.SHA256 != nil {
-		sha = *previous.SHA256
-	}
-	if sha == "" {
-		target := filepath.Join(m.revisionsRoot(), kind, pin.Revision)
-		weightsPath := filepath.Join(target, WeightsFile)
-		if !isRegularFile(weightsPath) {
-			return "", modelErrorf(
-				"the %s revision %s has no recorded sha256 and is not on disk; pin it manually",
-				kind, pin.Revision)
-		}
-		sha, err = sha256File(weightsPath)
-		if err != nil {
-			return "", err
-		}
-	}
-	pin.SHA256 = sha
-	manifest[kind] = pin
 	log = m.logFor(log)
-	emitLog(log, fmt.Sprintf("%s: pinning back to %s", kind, pin.Revision))
-	candidate := m.manifestFile() + ".rollback"
-	if err := writeManifestFile(manifest, candidate); err != nil {
+	var current string
+	err := m.withLock(log, func() error {
+		previous, err := m.previous(kind)
+		if err != nil {
+			return err
+		}
+		if previous == nil {
+			return modelErrorf("no earlier %s revision in %s", kind, m.historyFile())
+		}
+		manifest, err := m.ReadManifest("")
+		if err != nil {
+			return err
+		}
+		pin := manifest[kind]
+		if previous.Repo != nil && *previous.Repo != "" {
+			pin.Repo = *previous.Repo
+		}
+		if !validRevision(*previous.Revision) {
+			return modelErrorf("%s revision %q is not a safe revision name", kind, *previous.Revision)
+		}
+		pin.Revision = *previous.Revision
+		sha := ""
+		if previous.SHA256 != nil {
+			sha = *previous.SHA256
+		}
+		if sha == "" {
+			target := filepath.Join(m.revisionsRoot(), kind, pin.Revision)
+			weightsPath := filepath.Join(target, WeightsFile)
+			if !isRegularFile(weightsPath) {
+				return modelErrorf(
+					"the %s revision %s has no recorded sha256 and is not on disk; pin it manually",
+					kind, pin.Revision)
+			}
+			sha, err = sha256File(weightsPath)
+			if err != nil {
+				return err
+			}
+		}
+		pin.SHA256 = sha
+		manifest[kind] = pin
+		emitLog(log, fmt.Sprintf("%s: pinning back to %s", kind, pin.Revision))
+		if err := os.MkdirAll(filepath.Dir(m.manifestFile()), 0o755); err != nil {
+			return err
+		}
+		tmp, err := os.CreateTemp(filepath.Dir(m.manifestFile()), ".manifest-rollback-*")
+		if err != nil {
+			return err
+		}
+		candidate := tmp.Name()
+		_ = tmp.Close()
+		_ = os.Remove(candidate)
+		defer os.Remove(candidate)
+		if err := writeManifestFile(manifest, candidate); err != nil {
+			return err
+		}
+		if _, err := m.sync(kind, m.Current(kind), SyncOptions{
+			Repo:         pin.Repo,
+			Files:        FilesForKind(kind),
+			Log:          log,
+			ManifestPath: candidate,
+		}, false); err != nil {
+			return err
+		}
+		if err := m.writeManifest(manifest); err != nil {
+			return err
+		}
+		current = m.Current(kind)
+		return nil
+	})
+	if err != nil {
 		return "", err
 	}
-	defer os.Remove(candidate)
-	if _, err := m.Sync(kind, m.Current(kind), SyncOptions{
-		Repo:         pin.Repo,
-		Files:        FilesForKind(kind),
-		Log:          log,
-		ManifestPath: candidate,
-	}); err != nil {
-		return "", err
-	}
-	if err := m.writeManifest(manifest); err != nil {
-		return "", err
-	}
-	return m.Current(kind), nil
+	return current, nil
 }
 
 // StatusItem is one row of the models status report.

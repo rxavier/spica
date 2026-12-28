@@ -262,6 +262,68 @@ func TestFailedHashLeavesLiveUntouched(t *testing.T) {
 	}
 }
 
+func TestFailedReplacementKeepsOldRevisionDir(t *testing.T) {
+	m := newTestManager(t)
+	setPin(t, m, KindRanker, "v1", []byte("weights-v1"), "")
+	oldTarget := filepath.Join(m.revisionsRoot(), KindRanker, "v1")
+	if err := os.MkdirAll(oldTarget, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(oldTarget, WeightsFile), []byte("old-weights"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	live := filepath.Join(m.ModelsDir, "live")
+	if err := os.MkdirAll(filepath.Dir(live), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(oldTarget, live); err != nil {
+		t.Fatal(err)
+	}
+	server := &fakeServer{files: map[string][]byte{
+		"v1/config.json": supportedRankerConfig,
+	}}
+	m.Open = server.open
+	if _, err := m.Sync(KindRanker, live, SyncOptions{
+		Repo: "r/x", Files: []string{ConfigFile, WeightsFile}}); err == nil {
+		t.Fatal("Sync with missing weights succeeded")
+	}
+	data, err := os.ReadFile(filepath.Join(oldTarget, WeightsFile))
+	if err != nil || string(data) != "old-weights" {
+		t.Fatalf("old revision dir was removed or changed: %q %v", data, err)
+	}
+}
+
+func TestLegacyArchivesAreKindScoped(t *testing.T) {
+	m := newTestManager(t)
+	setPin(t, m, KindRanker, "v1", []byte("weights-v1"), "")
+	t.Setenv("SPICA_RANKER_REVISION", "v2")
+	now := time.Unix(1234, 0)
+	m.Now = func() time.Time { return now }
+	server := &fakeServer{files: map[string][]byte{
+		"v2/config.json":       supportedRankerConfig,
+		"v2/model.safetensors": []byte("weights-v2"),
+	}}
+	m.Open = server.open
+	live := m.Current(KindRanker)
+	if err := os.MkdirAll(live, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(live, ConfigFile), supportedRankerConfig, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(live, WeightsFile), []byte("legacy"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.Sync(KindRanker, live, SyncOptions{
+		Repo: "r/x", Files: []string{ConfigFile, WeightsFile}}); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	archive := filepath.Join(m.revisionsRoot(), KindRanker, "legacy-1234")
+	if _, err := os.Stat(archive); err != nil {
+		t.Fatalf("kind-scoped archive missing: %v", err)
+	}
+}
+
 func TestFailedDownloadLeavesLiveUntouched(t *testing.T) {
 	m := newTestManager(t)
 	live := filepath.Join(m.ModelsDir, "live")

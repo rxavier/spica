@@ -125,12 +125,9 @@ func EnsureTags(conn *sql.DB, version string, limit int, log func(string), score
 	if log == nil {
 		log = func(string) {}
 	}
-	rows, err := store.PendingTagRows(conn, version)
+	rows, err := store.PendingTagRows(conn, version, limit)
 	if err != nil {
 		return 0, err
-	}
-	if limit > 0 && len(rows) > limit {
-		rows = rows[:limit]
 	}
 	if len(rows) == 0 {
 		return 0, nil

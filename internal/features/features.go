@@ -654,7 +654,13 @@ func backupStore(conn *sql.DB, log func(string)) (bool, error) {
 		return true, nil
 	}
 	target := source + ".bak"
-	part := target + ".part"
+	tmp, err := os.CreateTemp(filepath.Dir(source), "."+filepath.Base(source)+".bak-*")
+	if err != nil {
+		log(fmt.Sprintf("analysis: could not prepare a backup path (%v); not pruning", err))
+		return false, nil
+	}
+	part := tmp.Name()
+	_ = tmp.Close()
 	_ = os.Remove(part)
 	escaped := strings.ReplaceAll(filepath.ToSlash(part), "'", "''")
 	if _, err := conn.Exec("VACUUM INTO '" + escaped + "'"); err != nil {
