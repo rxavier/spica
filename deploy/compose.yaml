@@ -33,6 +33,7 @@ services:
     restart: unless-stopped
     security_opt: ["no-new-privileges:true"]
     user: "100:65533"
+    group_add: ["${PGID:-1000}"]
     ports:
       - "${ICECAST_PORT:-8000}:8000"
     volumes:

@@ -75,8 +75,9 @@ func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Mode().Perm()&0o077 != 0 {
-		t.Fatalf("icecast.xml mode=%v", info.Mode().Perm())
+	perm := info.Mode().Perm()
+	if perm&0o007 != 0 || perm&0o040 == 0 {
+		t.Fatalf("icecast.xml mode=%v", perm)
 	}
 	text, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
 	s := string(text)
@@ -115,6 +116,13 @@ func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
 	script, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
 	if !strings.Contains(string(script), `password="sourcepw"`) {
 		t.Errorf("spica.liq did not pick up source password")
+	}
+	scriptInfo, err := os.Stat(filepath.Join(dir, "spica.liq"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scriptInfo.Mode().Perm()&0o077 != 0 {
+		t.Errorf("spica.liq mode=%v", scriptInfo.Mode().Perm())
 	}
 }
 
@@ -221,6 +229,43 @@ func TestIcecastEscapesSpecialCharsAndScriptMatches(t *testing.T) {
 	script, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
 	if !strings.Contains(string(script), "password="+liqgen.Quoted(source)) {
 		t.Errorf("spica.liq password does not match escaped icecast password:\n%s", script)
+	}
+}
+
+func TestPlaceholderIcecastPasswordsAreGenerated(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "CHANGE ME")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "changeme")
+	out := captureStdout(t, func() {
+		if _, err := Ensure(true); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if !strings.Contains(out, "generated an Icecast source password") {
+		t.Fatalf("placeholder source password was not replaced: %s", out)
+	}
+	_, source, admin := parseIcecastAuth(t, filepath.Join(dir, "icecast.xml"))
+	if source == "CHANGE ME" || admin == "changeme" || len(source) != 32 || len(admin) != 32 {
+		t.Fatalf("placeholder passwords left in place: source=%q admin=%q", source, admin)
+	}
+	script, _ := os.ReadFile(filepath.Join(dir, "spica.liq"))
+	if !strings.Contains(string(script), `password="`+source+`"`) {
+		t.Fatalf("spica.liq did not use the generated source password")
+	}
+}
+
+func TestMalformedExistingIcecastConfigFailsClosed(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "adminpw")
+	if err := os.WriteFile(filepath.Join(dir, "icecast.xml"), []byte("<icecast><broken"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Ensure(false); err == nil {
+		t.Fatal("Ensure wrote a script with an unreadable source password")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "spica.liq")); !os.IsNotExist(err) {
+		t.Fatalf("script written despite failed password resolution: %v", err)
 	}
 }
 

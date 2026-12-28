@@ -160,22 +160,6 @@ func xmlEscape(value string) string {
 	return b.String()
 }
 
-func readSourcePassword(path string) string {
-	text, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var doc struct {
-		Authentication struct {
-			SourcePassword string `xml:"source-password"`
-		} `xml:"authentication"`
-	}
-	if err := xml.Unmarshal(text, &doc); err != nil {
-		return ""
-	}
-	return doc.Authentication.SourcePassword
-}
-
 func publicHostname(publicURL string) string {
 	parsed, err := url.Parse(publicURL)
 	if err == nil && parsed != nil {
@@ -202,11 +186,11 @@ func Ensure(verbose bool) ([]string, error) {
 	icecast := filepath.Join(config.ConfigDir, "icecast.xml")
 	if _, err := os.Stat(icecast); os.IsNotExist(err) {
 		sourcePassword := envTrimmed("ICECAST_SOURCE_PASSWORD", "")
-		if sourcePassword == "" {
+		if config.IsPlaceholderPassword(sourcePassword) {
 			sourcePassword = tokenHex()
 		}
 		adminPassword := envTrimmed("ICECAST_ADMIN_PASSWORD", "")
-		if adminPassword == "" {
+		if config.IsPlaceholderPassword(adminPassword) {
 			adminPassword = tokenHex()
 		}
 		text := strings.NewReplacer(
@@ -216,12 +200,12 @@ func Ensure(verbose bool) ([]string, error) {
 			"{source_password}", xmlEscape(sourcePassword),
 			"{admin_password}", xmlEscape(adminPassword),
 		).Replace(IcecastXML)
-		mode := os.FileMode(0o600)
+		mode := os.FileMode(0o640)
 		if err := atomic.Write(icecast, text, &mode); err != nil {
 			return nil, err
 		}
 		made = append(made, "icecast.xml")
-		if verbose && envTrimmed("ICECAST_SOURCE_PASSWORD", "") == "" {
+		if verbose && config.IsPlaceholderPassword(envTrimmed("ICECAST_SOURCE_PASSWORD", "")) {
 			fmt.Printf(
 				"spica: generated an Icecast source password — set "+
 					"ICECAST_SOURCE_PASSWORD=%s in your .env and restart,\n"+
@@ -258,16 +242,16 @@ func Ensure(verbose bool) ([]string, error) {
 
 	script := filepath.Join(config.ConfigDir, "spica.liq")
 	if _, err := os.Stat(script); os.IsNotExist(err) {
-		password := envTrimmed("ICECAST_SOURCE_PASSWORD", "")
-		if password == "" {
-			// Read what the generated icecast.xml carries, so the two agree.
-			password = readSourcePassword(icecast)
+		password, err := config.IcecastSourcePassword()
+		if err != nil {
+			return nil, err
 		}
 		loaded, err := config.LoadStations(stations)
 		if err != nil {
 			return nil, err
 		}
-		if err := atomic.Write(script, liqgen.Render(loaded, password), nil); err != nil {
+		mode := os.FileMode(0o600)
+		if err := atomic.Write(script, liqgen.Render(loaded, password), &mode); err != nil {
 			return nil, err
 		}
 		made = append(made, "spica.liq")
