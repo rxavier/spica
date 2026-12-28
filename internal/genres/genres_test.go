@@ -1,6 +1,7 @@
 package genres
 
 import (
+	"bytes"
 	"database/sql"
 	"encoding/json"
 	"os"
@@ -331,6 +332,47 @@ func TestAddAliasReplacesAndPreservesOtherKeys(t *testing.T) {
 	got := OperatorAliases()
 	if got["post rock"] != "Electronic" || got["other"] != "Thing" {
 		t.Fatalf("aliases map = %v", got)
+	}
+}
+
+func TestAddAliasPreservesArrayFormatAndFoldsSources(t *testing.T) {
+	withStateDir(t)
+	path := AliasPath()
+	if err := os.WriteFile(path, []byte(`[{"from":"Nu Disco","to":"Electronic"},{"from":"Post Rock","to":"Art Rock"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ResetCache()
+	if err := AddAlias("Post Rock", "Shoegaze"); err != nil {
+		t.Fatal(err)
+	}
+	if got := OperatorAliases(); got["nu disco"] != "Electronic" || got["post rock"] != "Shoegaze" {
+		t.Fatalf("aliases = %v", got)
+	}
+	removed, err := RemoveAliasE("nu disco")
+	if err != nil || !removed {
+		t.Fatalf("remove = %v, %v", removed, err)
+	}
+	if got := OperatorAliases(); len(got) != 1 || got["post rock"] != "Shoegaze" {
+		t.Fatalf("aliases after remove = %v", got)
+	}
+}
+
+func TestAliasEditsFailClosedOnCorruptFile(t *testing.T) {
+	withStateDir(t)
+	path := AliasPath()
+	if err := os.WriteFile(path, []byte(`{broken`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(path)
+	if err := AddAlias("Post Rock", "Shoegaze"); err == nil {
+		t.Fatal("AddAlias overwrote a corrupt alias file")
+	}
+	if _, err := RemoveAliasE("post rock"); err == nil {
+		t.Fatal("RemoveAliasE rewrote a corrupt alias file")
+	}
+	after, _ := os.ReadFile(path)
+	if !bytes.Equal(before, after) {
+		t.Fatalf("corrupt alias file changed: %q", after)
 	}
 }
 

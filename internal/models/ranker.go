@@ -123,6 +123,12 @@ func NewRanker(config RankerConfig, weights Weights) (*Ranker, error) {
 	if len(config.LowlevelMean) != lowDim || len(config.LowlevelStd) != lowDim {
 		return nil, rankerErrorf("lowlevel_mean/std do not match low_dim")
 	}
+	if len(config.LowlevelColumns) != lowDim {
+		return nil, rankerErrorf("lowlevel_columns do not match low_dim")
+	}
+	if model.Layers != 0 && model.Layers != rankerLayers {
+		return nil, rankerErrorf("expected layers=%d, got %d", rankerLayers, model.Layers)
+	}
 	return &Ranker{
 		Config:   config,
 		Weights:  weights,

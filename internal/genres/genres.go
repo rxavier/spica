@@ -17,11 +17,13 @@ package genres
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 
@@ -173,33 +175,38 @@ func aliasesLocked(path string) (map[string]string, uint64) {
 	return aliases, aliasCache.gen
 }
 
+func parseAliasDocument(data []byte, path string) (map[string]any, []any, error) {
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, nil, fmt.Errorf("parse %s: %w", path, err)
+	}
+	switch v := raw.(type) {
+	case map[string]any:
+		rules := []any{}
+		if aliases, ok := v["aliases"]; ok {
+			arr, ok := aliases.([]any)
+			if !ok {
+				return nil, nil, fmt.Errorf("parse %s: aliases must be an array", path)
+			}
+			rules = append(rules, arr...)
+		}
+		return v, rules, nil
+	case []any:
+		rules := append([]any(nil), v...)
+		return map[string]any{"aliases": rules}, rules, nil
+	default:
+		return nil, nil, fmt.Errorf("parse %s: expected an object or array of aliases", path)
+	}
+}
+
 func parseAliasFile(path string) map[string]string {
 	out := map[string]string{}
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return out
 	}
-	var raw any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return out
-	}
-	var rules []any
-	switch v := raw.(type) {
-	case map[string]any:
-		// Python: raw.get("aliases", raw). A mapping without "aliases" iterates
-		// its keys (strings), which are not rule objects, so there are none.
-		if aliases, ok := v["aliases"]; ok {
-			if arr, ok := aliases.([]any); ok {
-				rules = arr
-			} else if arr, ok := aliases.([]string); ok {
-				for _, s := range arr {
-					rules = append(rules, s)
-				}
-			}
-		}
-	case []any:
-		rules = v
-	default:
+	_, rules, err := parseAliasDocument(data, path)
+	if err != nil {
 		return out
 	}
 	for _, item := range rules {
@@ -574,20 +581,54 @@ func writeAliasFile(path string, raw map[string]any) error {
 	return atomic.Write(path, b.String(), nil)
 }
 
-func readAliasRaw(path string) (map[string]any, bool) {
+var aliasWriteMu sync.Mutex
+
+func withAliasWriteLock(path string, fn func() error) error {
+	aliasWriteMu.Lock()
+	defer aliasWriteMu.Unlock()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	lock, err := os.OpenFile(filepath.Join(dir, ".genre-aliases.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return fn()
+}
+
+func readAliasFile(path string) (map[string]any, []any, bool, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, false
+		if os.IsNotExist(err) {
+			return map[string]any{"aliases": []any{}}, nil, false, nil
+		}
+		return nil, nil, false, fmt.Errorf("read %s: %w", path, err)
 	}
-	var raw any
-	if err := json.Unmarshal(data, &raw); err != nil {
-		return nil, false
+	raw, rules, err := parseAliasDocument(data, path)
+	if err != nil {
+		return nil, nil, true, err
 	}
-	obj, ok := raw.(map[string]any)
-	if !ok {
-		return nil, false
+	return raw, rules, true, nil
+}
+
+func upsertAliasRule(rules []any, source, target string) []any {
+	key := Fold(source)
+	out := make([]any, 0, len(rules)+1)
+	for _, item := range rules {
+		if entry, ok := item.(map[string]any); ok {
+			if from, ok := entry["from"].(string); ok && Fold(from) == key {
+				continue
+			}
+		}
+		out = append(out, item)
 	}
-	return obj, true
+	return append(out, map[string]any{"from": key, "to": target})
 }
 
 // AddAlias remembers one operator rule (folded source -> target), so a rebuild
@@ -595,59 +636,56 @@ func readAliasRaw(path string) (map[string]any, bool) {
 // replaced. The target is stored verbatim; Merge applies Pretty first.
 func AddAlias(source, target string) error {
 	path := AliasPath()
-	raw, ok := readAliasRaw(path)
-	if !ok {
-		raw = map[string]any{"aliases": []any{}}
-	}
-	key := Fold(source)
-	current, _ := raw["aliases"].([]any)
-	aliases := make([]any, 0, len(current)+1)
-	for _, item := range current {
-		if entry, ok := item.(map[string]any); ok {
-			if from, ok := entry["from"].(string); ok && from == key {
-				continue
-			}
+	return withAliasWriteLock(path, func() error {
+		raw, rules, _, err := readAliasFile(path)
+		if err != nil {
+			return err
 		}
-		aliases = append(aliases, item)
-	}
-	aliases = append(aliases, map[string]any{"from": key, "to": target})
-	raw["aliases"] = aliases
-	if err := writeAliasFile(path, raw); err != nil {
-		return err
-	}
-	ResetCache()
-	return nil
+		raw["aliases"] = upsertAliasRule(rules, source, target)
+		if err := writeAliasFile(path, raw); err != nil {
+			return err
+		}
+		ResetCache()
+		return nil
+	})
 }
 
 // RemoveAliasE forgets the operator rule for source. It returns changed=false
 // with a nil error when no matching rule exists, and a non-nil error when the
-// alias file could not be written.
+// alias file could not be read or written.
 func RemoveAliasE(source string) (bool, error) {
 	path := AliasPath()
-	raw, ok := readAliasRaw(path)
-	if !ok {
-		return false, nil
-	}
-	key := Fold(source)
-	current, _ := raw["aliases"].([]any)
-	aliases := make([]any, 0, len(current))
-	for _, item := range current {
-		if entry, ok := item.(map[string]any); ok {
-			if from, ok := entry["from"].(string); ok && from == key {
-				continue
-			}
+	removed := false
+	err := withAliasWriteLock(path, func() error {
+		raw, rules, exists, err := readAliasFile(path)
+		if err != nil {
+			return err
 		}
-		aliases = append(aliases, item)
-	}
-	if len(aliases) == len(current) {
-		return false, nil
-	}
-	raw["aliases"] = aliases
-	if err := writeAliasFile(path, raw); err != nil {
-		return false, err
-	}
-	ResetCache()
-	return true, nil
+		if !exists {
+			return nil
+		}
+		key := Fold(source)
+		kept := make([]any, 0, len(rules))
+		for _, item := range rules {
+			if entry, ok := item.(map[string]any); ok {
+				if from, ok := entry["from"].(string); ok && Fold(from) == key {
+					continue
+				}
+			}
+			kept = append(kept, item)
+		}
+		if len(kept) == len(rules) {
+			return nil
+		}
+		raw["aliases"] = kept
+		if err := writeAliasFile(path, raw); err != nil {
+			return err
+		}
+		removed = true
+		ResetCache()
+		return nil
+	})
+	return removed, err
 }
 
 // MergeE folds any number of labels (raw tags or canonical names) into one
@@ -665,28 +703,54 @@ func MergeE(db *sql.DB, labels []string, into string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	path := AliasPath()
 	covered := 0
-	for _, label := range labels {
-		label = strings.TrimSpace(label)
-		if label == "" {
-			continue
+	err = withAliasWriteLock(path, func() error {
+		raw, rules, _, err := readAliasFile(path)
+		if err != nil {
+			return err
 		}
-		canon := Canonical(label, false)
-		if Fold(canon) == Fold(target) {
-			continue // already there: nothing to move, nothing worth remembering
-		}
-		if err := AddAlias(label, target); err != nil {
-			return covered, err
-		}
-		keys := map[string]bool{
-			Fold(canon):                  true,
-			Fold(Canonical(label, true)): true,
-		}
-		for _, row := range counts {
-			if keys[Fold(row.Label)] {
-				covered++
+		changed := false
+		seen := map[string]bool{}
+		for _, label := range labels {
+			label = strings.TrimSpace(label)
+			if label == "" {
+				continue
+			}
+			canon := Canonical(label, false)
+			if Fold(canon) == Fold(target) {
+				continue // already there: nothing to move, nothing worth remembering
+			}
+			key := Fold(label)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			rules = upsertAliasRule(rules, label, target)
+			changed = true
+			keys := map[string]bool{
+				Fold(canon):                  true,
+				Fold(target):                 true,
+				Fold(Canonical(label, true)): true,
+			}
+			for _, row := range counts {
+				if keys[Fold(row.Label)] {
+					covered++
+				}
 			}
 		}
+		if !changed {
+			return nil
+		}
+		raw["aliases"] = rules
+		if err := writeAliasFile(path, raw); err != nil {
+			return err
+		}
+		ResetCache()
+		return nil
+	})
+	if err != nil {
+		return 0, err
 	}
 	return covered, nil
 }

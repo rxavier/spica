@@ -48,6 +48,8 @@ func dsn(path string, readonly bool, timeout float64) string {
 		q.Set("mode", "ro")
 	} else {
 		q.Set("mode", "rwc")
+		q.Set("_txlock", "immediate")
+		q.Add("_pragma", "journal_mode(WAL)")
 	}
 	q.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", int(timeout*1000)))
 	return "file:" + abs + "?" + q.Encode()
@@ -59,15 +61,14 @@ func OpenDB(path string, readonly bool, timeout float64) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	if readonly {
-		conn.SetMaxOpenConns(4)
-	} else {
-		// SQLite is single-writer; keep the pool small and short-lived.
-		conn.SetMaxOpenConns(4)
-	}
+	// SQLite is single-writer; keep the pool small and short-lived.
+	conn.SetMaxOpenConns(4)
 	if err := conn.Ping(); err != nil {
 		conn.Close()
 		return nil, err
+	}
+	if !readonly && path != ":memory:" {
+		_ = os.Chmod(path, 0o600)
 	}
 	return conn, nil
 }

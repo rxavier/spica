@@ -2,7 +2,6 @@
 package atomic
 
 import (
-	"io"
 	"os"
 	"path/filepath"
 )
@@ -26,11 +25,15 @@ func writeFile(path string, data []byte, mode *os.FileMode) error {
 		_ = tmp.Close()
 		_ = os.Remove(tmpName)
 	}
-	perm := os.FileMode(0o644)
+	perm := os.FileMode(0o600)
 	if mode != nil {
 		perm = *mode
 	}
-	if _, err := io.WriteString(tmp, string(data)); err != nil {
+	if _, err := tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		cleanup()
 		return err
 	}
@@ -45,6 +48,10 @@ func writeFile(path string, data []byte, mode *os.FileMode) error {
 	if err := os.Rename(tmpName, path); err != nil {
 		_ = os.Remove(tmpName)
 		return err
+	}
+	if dirHandle, err := os.Open(dir); err == nil {
+		_ = dirHandle.Sync()
+		_ = dirHandle.Close()
 	}
 	return nil
 }

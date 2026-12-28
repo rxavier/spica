@@ -113,6 +113,9 @@ func NewTagger(config TaggerConfig, weights Weights) (*Tagger, error) {
 		len(config.FeatureStd) != len(featureColumns) {
 		return nil, fmt.Errorf("feature_mean/std do not match feature_columns")
 	}
+	if len(config.TargetMean) != len(targets) || len(config.TargetStd) != len(targets) {
+		return nil, fmt.Errorf("target_mean/std do not match targets")
+	}
 	clip := float32(10.0)
 	if config.Clip != nil {
 		clip = float32(*config.Clip)
@@ -335,12 +338,7 @@ func (t *Tagger) Score(features *Matrix) (*Matrix, error) {
 	nScalar := len(t.FeatureColumns)
 	nVec := len(t.VectorColumns)
 	expected := nScalar + nVec
-	if nVec == 0 {
-		if features.Cols < nScalar {
-			return nil, fmt.Errorf("features must have at least %d columns, got %d",
-				nScalar, features.Cols)
-		}
-	} else if features.Cols != expected {
+	if features.Cols != expected {
 		return nil, fmt.Errorf("features must have %d columns, got %d", expected, features.Cols)
 	}
 

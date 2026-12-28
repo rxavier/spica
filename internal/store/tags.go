@@ -143,12 +143,18 @@ func TagsByTrack(conn *sql.DB, version string) (map[string][tags.TargetCount]flo
 	return out, nil
 }
 
-// PendingTagRows returns feature rows that have no tags for the version.
-func PendingTagRows(conn *sql.DB, version string) ([]PendingTagRow, error) {
-	return queryRows(conn,
-		"SELECT f.track_id, f.lowlevel, f.vectors FROM track_features f"+
-			" LEFT JOIN track_tags t ON t.track_id = f.track_id AND t.version = ?"+
-			" WHERE t.track_id IS NULL AND length(f.vectors) > 0",
+// PendingTagRows returns feature rows that have no tags for the version. A
+// positive limit is applied in SQL so callers do not load the whole backlog.
+func PendingTagRows(conn *sql.DB, version string, limit ...int) ([]PendingTagRow, error) {
+	query := "SELECT f.track_id, f.lowlevel, f.vectors FROM track_features f" +
+		" LEFT JOIN track_tags t ON t.track_id = f.track_id AND t.version = ?" +
+		" WHERE t.track_id IS NULL AND length(f.vectors) > 0 ORDER BY f.track_id"
+	args := []any{version}
+	if len(limit) > 0 && limit[0] > 0 {
+		query += " LIMIT ?"
+		args = append(args, limit[0])
+	}
+	return queryRows(conn, query,
 		func(rows *sql.Rows) (PendingTagRow, error) {
 			var id sql.NullString
 			var row PendingTagRow
@@ -157,7 +163,7 @@ func PendingTagRows(conn *sql.DB, version string) ([]PendingTagRow, error) {
 			}
 			row.TrackID = textValue(id)
 			return row, nil
-		}, version)
+		}, args...)
 }
 
 // PendingTagCount counts feature rows with no tags for the version.
