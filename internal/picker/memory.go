@@ -3,6 +3,7 @@ package picker
 import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jsonval"
+	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
 )
@@ -17,7 +18,14 @@ type Recent struct {
 
 func IsPick(entry map[string]any) bool {
 	source, _ := entry["source"].(string)
-	return source == "" || source == "dj"
+	return source == "" || source == ledger.SourcePicker
+}
+
+// IsRotation reports a fallback-rotation airing, which has its own guard
+// history separate from picker picks.
+func IsRotation(entry map[string]any) bool {
+	source, _ := entry["source"].(string)
+	return source == ledger.SourceRotation
 }
 
 // IsSkipped reports an admin-skipped play. It stays in the ledger for guards
@@ -113,8 +121,20 @@ type GuardSources interface {
 	ShapeOf(station *config.Station) (Shape, error)
 }
 
-// GuardsFor builds the exclusion set from an already-read Recent.
+// GuardsFor builds the picker's exclusion set from an already-read Recent.
+// Fallback-rotation airings are transport and do not enter the pick windows.
 func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
+	return guardsFor(src, station, trackPicks, artistPicks, albums, recent, IsPick)
+}
+
+// RotationGuardsFor builds the rotation's exclusion set from an already-read
+// Recent. Picker picks do not enter the rotation windows; the current track and
+// queued tracks are still blocked regardless of source.
+func RotationGuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
+	return guardsFor(src, station, trackPicks, artistPicks, albums, recent, IsRotation)
+}
+
+func guardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent, trackedEntry func(map[string]any) bool) (Guards, error) {
 	shape, err := src.ShapeOf(station)
 	if err != nil {
 		return Guards{}, err
@@ -134,12 +154,12 @@ func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPick
 	}
 	allPicks := make([]map[string]any, 0)
 	for _, e := range plays {
-		if IsPick(e) {
+		if trackedEntry(e) {
 			allPicks = append(allPicks, e)
 		}
 	}
 	picksBefore := allPicks
-	if current != nil && IsPick(current) && len(allPicks) > 0 {
+	if current != nil && trackedEntry(current) && len(allPicks) > 0 {
 		picksBefore = allPicks[:len(allPicks)-1]
 	}
 	blockedIDs := map[string]bool{}

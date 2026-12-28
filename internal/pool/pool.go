@@ -200,6 +200,38 @@ func readPool(st *config.Station) ([]string, error) {
 	return out, nil
 }
 
+// RotationIDs returns the fallback rotation's track ids in pool order.
+func RotationIDs(st *config.Station) ([]string, error) {
+	lines, err := readPool(st)
+	if err != nil {
+		return nil, err
+	}
+	ids := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if id := subsonic.SongID(line); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
+}
+
+// SelectRotation picks the next rotation track from pool order under the
+// rotation guard ladder.
+func SelectRotation(st *config.Station, lib *picker.Library) (*model.Track, error) {
+	ids, err := RotationIDs(st)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := lib.TracksInOrder(ids)
+	if err != nil {
+		return nil, err
+	}
+	return lib.SelectRotation(st, rows)
+}
+
 func indexOf(lines []string, trackID string) int {
 	for i, line := range lines {
 		if subsonic.SongID(line) == trackID {

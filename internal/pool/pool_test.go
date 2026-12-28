@@ -184,8 +184,8 @@ func TestRecentContextReturnsArtistsOldestFirst(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	history := `{"t":"2026-01-01T00:00:00Z","id":"t1","title":"One","artist":"Alpha","source":"dj"}` + "\n" +
-		`{"t":"2026-01-01T00:03:00Z","id":"t2","title":"Two","artist":"Beta","source":"dj"}` + "\n"
+	history := `{"t":"2026-01-01T00:00:00Z","id":"t1","title":"One","artist":"Alpha","source":"picker"}` + "\n" +
+		`{"t":"2026-01-01T00:03:00Z","id":"t2","title":"Two","artist":"Beta","source":"picker"}` + "\n"
 	if err := os.WriteFile(st.HistoryFile(), []byte(history), 0o644); err != nil {
 		t.Fatal(err)
 	}

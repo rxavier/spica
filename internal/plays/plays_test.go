@@ -94,7 +94,7 @@ func TestRotationPlayKeepsTrackID(t *testing.T) {
 	}
 }
 
-func TestDJPickKeepsItsLine(t *testing.T) {
+func TestPickerPickKeepsItsLine(t *testing.T) {
 	st := setupStation(t)
 	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
 		t.Fatal(err)
@@ -108,7 +108,7 @@ func TestDJPickKeepsItsLine(t *testing.T) {
 	Record(st, "Roosevelt - Getaway")
 	got := lines(t, st)
 	entry := got[len(got)-1]
-	if entry["source"] != "dj" || entry["why"] != "Same line" {
+	if entry["source"] != "picker" || entry["why"] != "Same line" {
 		t.Fatalf("entry=%v", entry)
 	}
 }
@@ -151,7 +151,7 @@ func TestRecordTrackExplicitAndAutoSource(t *testing.T) {
 	explicit := "fallback_rotation"
 	RecordTrack(st, "t1", "Song", "Artist", &explicit, "")
 	got := lines(t, st)
-	if got[0]["source"] != "dj" || got[0]["why"] != "Ranker" {
+	if got[0]["source"] != "picker" || got[0]["why"] != "Ranker" {
 		t.Fatalf("auto source entry=%v", got[0])
 	}
 	if got[1]["source"] != "fallback_rotation" || got[1]["why"] != "" {

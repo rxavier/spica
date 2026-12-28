@@ -1,0 +1,128 @@
+package picker
+
+import (
+	"testing"
+
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/model"
+)
+
+func TestGuardHistoriesAreSeparate(t *testing.T) {
+	src := fakeGuardSource{
+		artists: map[string]string{"p3": "Artist A", "p4": "Artist C", "r1": "Artist A", "r2": "Artist B"},
+		albums:  map[string]string{"p3": "album-a", "r1": "album-a", "r2": "album-b"},
+		shape:   Shape{TrackWindow: 48, ArtistWindow: 12},
+	}
+	st := &config.Station{ID: "s", Name: "S"}
+
+	// A picker pick by Artist A, then a rotation airing by Artist B as current.
+	recent := Recent{Plays: []map[string]any{
+		{"id": "p3", "source": "picker"},
+		{"id": "r2", "source": "fallback_rotation"},
+	}}
+	pickerGuards, err := GuardsFor(src, st, nil, nil, true, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pickerGuards.Allows(&model.Track{ID: "p3", Artist: "Artist A", AlbumArtist: "Artist A"}) {
+		t.Fatal("picker guard stopped tracking a recent pick")
+	}
+	if pickerGuards.Allows(&model.Track{ID: "x", Artist: "Artist B", AlbumArtist: "Artist B"}) {
+		t.Fatal("picker guard failed to block the current rotation artist")
+	}
+	rotationGuards, err := RotationGuardsFor(src, st, nil, nil, true, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !rotationGuards.Allows(&model.Track{ID: "p3", Artist: "Artist A", AlbumArtist: "Artist A", AlbumID: "album-a"}) {
+		t.Fatal("rotation guard counted a picker pick in its history")
+	}
+	if rotationGuards.Allows(&model.Track{ID: "x", Artist: "Artist B", AlbumArtist: "Artist B"}) {
+		t.Fatal("rotation guard failed to block the current track")
+	}
+
+	// A rotation airing by Artist A, then a picker pick by Artist C as current.
+	recent = Recent{Plays: []map[string]any{
+		{"id": "r1", "source": "fallback_rotation"},
+		{"id": "p4", "source": "picker"},
+	}}
+	pickerGuards, err = GuardsFor(src, st, nil, nil, true, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !pickerGuards.Allows(&model.Track{ID: "p3", Artist: "Artist A", AlbumArtist: "Artist A"}) {
+		t.Fatal("picker guard counted an old rotation airing")
+	}
+	rotationGuards, err = RotationGuardsFor(src, st, nil, nil, true, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rotationGuards.Allows(&model.Track{ID: "x", Artist: "Artist A", AlbumArtist: "Artist A", AlbumID: "album-a"}) {
+		t.Fatal("rotation guard lost its own history")
+	}
+	if rotationGuards.Allows(&model.Track{ID: "y", Artist: "Artist C", AlbumArtist: "Artist C"}) {
+		t.Fatal("rotation guard forgot the current picker track")
+	}
+	if !rotationGuards.Allows(&model.Track{ID: "z", Artist: "Artist D", AlbumArtist: "Artist D"}) {
+		t.Fatal("rotation guard over-blocked an unrelated artist")
+	}
+}
+
+func TestRotationTrackUsesPoolOrderAndRelaxesLikePicker(t *testing.T) {
+	src := fakeGuardSource{
+		artists: map[string]string{"t0": "Z", "t1": "A", "t2": "A", "t3": "B"},
+		albums:  map[string]string{"t0": "alb-z", "t1": "alb-a", "t2": "alb-a2", "t3": "alb-b"},
+		shape:   Shape{TrackWindow: 48, ArtistWindow: 12},
+	}
+	st := &config.Station{ID: "s", Name: "S"}
+	shape := Shape{TrackWindow: 48, ArtistWindow: 12}
+	recent := Recent{Plays: []map[string]any{
+		{"id": "t1", "source": "fallback_rotation"},
+		{"id": "t0", "source": "fallback_rotation"},
+	}}
+	ordered := []*model.Track{
+		{ID: "t2", Artist: "A", AlbumArtist: "A", AlbumID: "alb-a2"},
+		{ID: "t3", Artist: "B", AlbumArtist: "B", AlbumID: "alb-b"},
+	}
+	got, err := RotationTrack(src, st, shape, ordered, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.ID != "t3" {
+		t.Fatalf("rotation picked %+v, want first allowed pool track t3", got)
+	}
+
+	// Album adjacency blocks the current album before the artist window relaxes.
+	recent = Recent{Plays: []map[string]any{
+		{"id": "t0", "source": "fallback_rotation"},
+	}}
+	ordered = []*model.Track{
+		{ID: "t1", Artist: "C", AlbumArtist: "C", AlbumID: "alb-z"},
+		{ID: "t3", Artist: "D", AlbumArtist: "D", AlbumID: "alb-b"},
+	}
+	got, err = RotationTrack(src, st, shape, ordered, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.ID != "t3" {
+		t.Fatalf("album adjacency picked %+v, want t3", got)
+	}
+
+	// When nothing passes, the ladder relaxes the artist window but keeps the
+	// current track blocked.
+	recent = Recent{
+		Plays:  []map[string]any{{"id": "t1", "source": "fallback_rotation"}, {"id": "t0", "source": "fallback_rotation"}},
+		Queued: []string{"t0"},
+	}
+	ordered = []*model.Track{
+		{ID: "t0", Artist: "Z", AlbumArtist: "Z", AlbumID: "alb-z"},
+		{ID: "t2", Artist: "A", AlbumArtist: "A", AlbumID: "alb-a2"},
+	}
+	got, err = RotationTrack(src, st, shape, ordered, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got == nil || got.ID != "t2" {
+		t.Fatalf("relaxed rotation picked %+v, want t2", got)
+	}
+}

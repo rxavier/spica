@@ -831,6 +831,9 @@ table.detail td.genres { font-size: .78rem; line-height: 1.4; max-width: 28rem; 
 .scroll-box::-webkit-scrollbar-track { background: var(--ivory-2); }
 .scroll-box::-webkit-scrollbar-thumb { background: rgba(75, 21, 10, .28); border-radius: 6px; border: 2px solid var(--ivory-2); }
 .scroll-box thead th { position: sticky; top: 0; background: var(--ivory-2); z-index: 1; }
+.queue-rotation-toggle { margin-bottom: .55rem; }
+#panel-queue .rotation-row { display: none; }
+#panel-queue.show-rotations .rotation-row { display: block; }
 .explorer { border: 1px solid var(--line); border-radius: 10px; background: var(--ivory-2); padding: .9rem 1rem; margin-top: .8rem; }
 .explore { margin-top: .8rem; }
 .js-filter { margin-bottom: .5rem; }

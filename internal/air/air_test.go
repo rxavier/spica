@@ -134,6 +134,36 @@ func TestForcedPickDisplacesAndRewinds(t *testing.T) {
 	}
 }
 
+func TestAirRotationQueuesWithoutPickLedger(t *testing.T) {
+	st := setupStation(t)
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	track := &model.Track{
+		ID: "t1", URI: "http://subsonic/t1", Title: "Title", Artist: "Artist",
+		Album: "Album", AlbumID: "al1", Duration: 200,
+	}
+	aired := AirRotation(st, track, func(string) {})
+	if !aired.OK {
+		t.Fatalf("air rotation failed: %s", aired.Why)
+	}
+	body, err := os.ReadFile(st.QueueFile())
+	if err != nil || !strings.Contains(string(body), "http://subsonic/t1") {
+		t.Fatalf("queue=%q err=%v", body, err)
+	}
+	if picks := readPicks(t, st); len(picks) != 0 {
+		t.Fatalf("rotation wrote a pick ledger entry: %v", picks)
+	}
+	last := LastGet(st.ID)
+	if last["why"] != "Rotation" {
+		t.Fatalf("last=%v", last)
+	}
+	second := AirRotation(st, track, func(string) {})
+	if second.OK {
+		t.Fatal("second rotation push should be refused")
+	}
+}
+
 func TestBackgroundPickPushesAndLogs(t *testing.T) {
 	st := setupStation(t)
 	aired := AirPick(st, makePick("t1"), false, func(string) {})

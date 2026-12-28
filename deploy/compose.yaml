@@ -5,7 +5,7 @@ name: spica
 #   init    - writes config/icecast.xml, stations.json and spica.liq if missing, then exits
 #   icecast - the stream server, one mount per station
 #   mixer   - Liquidsoap, one output per station
-#   picker  - the web UI, the API, and the DJ
+#   picker  - the web UI, the API, and the picker
 #   worker  - background jobs (genres, MusicBrainz, popularity)
 #
 # Copy .env.example to .env, fill in the two Icecast passwords marked CHANGE ME,

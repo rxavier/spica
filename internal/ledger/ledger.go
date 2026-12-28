@@ -21,6 +21,13 @@ import (
 // StampFormat is the one spelling of a ledger timestamp: UTC, second precision.
 const StampFormat = "2006-01-02T15:04:05Z"
 
+// History source values. Picker picks and fallback rotations keep separate
+// guard histories and are counted independently.
+const (
+	SourcePicker   = "picker"
+	SourceRotation = "fallback_rotation"
+)
+
 // UTCStamp formats a Unix timestamp (or the current time when omitted) as a ledger
 // timestamp. Fractional seconds are discarded toward negative infinity, matching
 // Python's time.gmtime.

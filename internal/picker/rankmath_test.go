@@ -100,8 +100,8 @@ func TestGuardsCurrentAndQueued(t *testing.T) {
 	st := &config.Station{ID: "s", Name: "S"}
 	recent := Recent{
 		Plays: []map[string]any{
-			{"id": "t1", "source": "dj"},
-			{"id": "t39", "source": "dj"},
+			{"id": "t1", "source": "picker"},
+			{"id": "t39", "source": "picker"},
 		},
 		Queued: []string{"t40"},
 	}
@@ -136,7 +136,13 @@ type fakeGuardSource struct {
 }
 
 func (f fakeGuardSource) ArtistsByIDs(ids []string) (map[string]string, error) {
-	return f.artists, nil
+	out := map[string]string{}
+	for _, id := range ids {
+		if name, ok := f.artists[id]; ok {
+			out[id] = name
+		}
+	}
+	return out, nil
 }
 func (f fakeGuardSource) AlbumOf(id string) (string, error) { return f.albums[id], nil }
 func (f fakeGuardSource) ShapeOf(*config.Station) (Shape, error) {

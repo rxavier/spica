@@ -21,7 +21,7 @@ Three things shape Spica.
    keeps programming by default. Idle, the picker sits at roughly 20 MB and a fraction
    of one core with two stations ([performance](docs/performance.md)); an analysis
    process adds about 8 MB for the model weights plus the extractor's short-lived process.
-3. **Real radio and DJ transitions.** Each track is chosen from the acoustic features
+3. **Real radio transitions.** Each track is chosen from the acoustic features
    of what came before it by a small ranker trained from the ground up on real radio
    stations' play sequences.
 

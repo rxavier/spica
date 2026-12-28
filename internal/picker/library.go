@@ -559,6 +559,32 @@ func (l *Library) TracksByIDs(ids []string) (map[string]*model.Track, error) {
 	return out, nil
 }
 
+// TracksInOrder returns full tracks in the requested id order, skipping ids no
+// longer in the index. Rotation selection uses it to preserve the pool order.
+func (l *Library) TracksInOrder(ids []string) ([]*model.Track, error) {
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	rows, err := store.TracksByIDs(l.Conn, ids)
+	if err != nil {
+		return nil, err
+	}
+	byID := make(map[string]model.Track, len(rows))
+	for i := range rows {
+		byID[rows[i].ID] = rows[i]
+	}
+	out := make([]*model.Track, 0, len(ids))
+	for _, id := range ids {
+		row, ok := byID[id]
+		if !ok {
+			continue
+		}
+		copied := row
+		out = append(out, l.Full(&copied))
+	}
+	return out, nil
+}
+
 func (l *Library) ArtistsByIDs(ids []string) (map[string]string, error) {
 	rows, err := store.TracksByIDs(l.Conn, ids)
 	if err != nil {
@@ -626,7 +652,23 @@ func (l *Library) ReadRecent(station *config.Station, history []map[string]any, 
 	return Recent{Plays: plays, Queued: ahead}
 }
 
+// ReadRecentRotation reads a Recent slice with enough fallback-rotation airings
+// for the rotation guard windows, while keeping the actual newest play as the
+// current track. Picker picks are not counted in the rotation windows.
+func (l *Library) ReadRecentRotation(station *config.Station, need int) Recent {
+	plays := l.readPlaysFor(station, need, IsRotation)
+	ahead := mixer.QueuedIDs(station)
+	if ahead == nil {
+		ahead = []string{}
+	}
+	return Recent{Plays: plays, Queued: ahead}
+}
+
 func (l *Library) readPlays(station *config.Station, need int) []map[string]any {
+	return l.readPlaysFor(station, need, IsPick)
+}
+
+func (l *Library) readPlaysFor(station *config.Station, need int, match func(map[string]any) bool) []map[string]any {
 	want := need
 	if want < 1 {
 		want = 1
@@ -635,17 +677,23 @@ func (l *Library) readPlays(station *config.Station, need int) []map[string]any 
 	if grab < 64 {
 		grab = 64
 	}
+	if grab > queue.PlaysKept {
+		grab = queue.PlaysKept
+	}
 	for {
 		plays := queue.Recent(station, grab)
-		picks := 0
+		matched := 0
 		for _, e := range plays {
-			if IsPick(e) {
-				picks++
+			if match(e) {
+				matched++
 			}
 		}
-		if picks >= want || len(plays) < grab {
+		if matched >= want || len(plays) < grab || grab >= queue.PlaysKept {
 			return plays
 		}
 		grab *= 2
+		if grab > queue.PlaysKept {
+			grab = queue.PlaysKept
+		}
 	}
 }

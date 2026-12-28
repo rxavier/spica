@@ -45,8 +45,8 @@ const (
 var albumIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,64}$`)
 
 var sourceLabels = map[string]string{
-	"dj":                "Pick",
-	"fallback_rotation": "Rotation",
+	ledger.SourcePicker:   "Pick",
+	ledger.SourceRotation: "Rotation",
 }
 
 func sourceLabel(source string) string {
@@ -548,9 +548,9 @@ func buildNowPlaying(st *config.Station, mountState icecast.MountState, live boo
 			titleForPick = raw
 		}
 		if pick := ledger.PickFor(st, trackID, titleForPick); len(pick) > 0 {
-			entry = map[string]any{"source": "dj", "why": pick["reason"]}
+			entry = map[string]any{"source": ledger.SourcePicker, "why": pick["reason"]}
 		} else {
-			entry = map[string]any{"source": "fallback_rotation", "why": ""}
+			entry = map[string]any{"source": ledger.SourceRotation, "why": ""}
 		}
 	}
 

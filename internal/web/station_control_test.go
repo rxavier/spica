@@ -67,7 +67,7 @@ func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	conn := e.conn(t)
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
 	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
 	})
 	cookie := e.login(t)
 
@@ -173,7 +173,7 @@ func TestDirectiveReplacesAlreadyQueuedNextTrack(t *testing.T) {
 	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
 
 	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "dj", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "picker", "why": "Ranker"},
 	})
 	stations, err := state.Stations()
 	if err != nil {
@@ -256,7 +256,7 @@ func TestDirectiveReplacesMixerPendingTrack(t *testing.T) {
 	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
 	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
 	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "dj", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "picker", "why": "Ranker"},
 	})
 	cookie := e.login(t)
 	rec := e.do(http.MethodPost, "/admin/api/directive/example",
@@ -295,7 +295,7 @@ func TestDirectiveFailsWhenWaitingQueueUnreadable(t *testing.T) {
 	conn := e.conn(t)
 	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
 	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "dj", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "picker", "why": "Ranker"},
 	})
 	cookie := e.login(t)
 	rec := e.do(http.MethodPost, "/admin/api/directive/example",
@@ -317,8 +317,8 @@ func TestSyntheticSkipNowReplacesPickAndReanchorsDirective(t *testing.T) {
 	seedTrack(t, conn, "t3", "Three", "C", "Record", 2022, 200)
 	stamp := time.Now().UTC().Format(ledger.StampFormat)
 	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "dj", "why": "Ranker"},
-		{"t": stamp, "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": "Ranker"},
+		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
+		{"t": stamp, "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
 	})
 	stations, err := state.Stations()
 	if err != nil {
@@ -377,8 +377,8 @@ func TestLiveSkipFailureLeavesHistoryUntouched(t *testing.T) {
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
 	seedTrack(t, conn, "t2", "Two", "B", "Record", 2021, 200)
 	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": "2026-11-24T18:00:00Z", "id": "t0", "title": "Zero", "artist": "Z", "source": "dj", "why": "Ranker"},
-		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": "Ranker"},
+		{"t": "2026-11-24T18:00:00Z", "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
 	})
 	cookie := e.login(t)
 	rec := e.do(http.MethodPost, "/admin/api/skip/example", "", "", cookie)

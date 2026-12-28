@@ -57,6 +57,9 @@
 
     <section class="tabpanel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"
              data-tab-panel="queue"{{if ne $tab "queue"}} hidden{{end}}>
+      <label class="checkline queue-rotation-toggle">
+        <input type="checkbox" id="show-rotations"> Show rotations
+      </label>
       <div id="queue-view">{{template "_station_queue.html" .}}</div>
     </section>
 
@@ -77,16 +80,24 @@
   // nothing to publish. Put it straight back and say why.
   const box = document.getElementById("streams");
   const note = document.getElementById("streams-note");
-  if (!box) return;
-  box.addEventListener("change", function (ev) {
-    const boxes = [...box.querySelectorAll("input[type=checkbox]")];
-    if (boxes.some((b) => b.checked)) {
-      if (note) note.hidden = true;
-      return;
-    }
-    ev.target.checked = true;
-    if (note) note.hidden = false;
-  });
+  if (box) {
+    box.addEventListener("change", function (ev) {
+      const boxes = [...box.querySelectorAll("input[type=checkbox]")];
+      if (boxes.some((b) => b.checked)) {
+        if (note) note.hidden = true;
+        return;
+      }
+      ev.target.checked = true;
+      if (note) note.hidden = false;
+    });
+  }
+  const rotationToggle = document.getElementById("show-rotations");
+  const queuePanel = document.getElementById("panel-queue");
+  if (rotationToggle && queuePanel) {
+    rotationToggle.addEventListener("change", function () {
+      queuePanel.classList.toggle("show-rotations", rotationToggle.checked);
+    });
+  }
 })();
 </script>
 
