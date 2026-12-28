@@ -1573,6 +1573,64 @@ func TestAdminGenresMergeSwapsFragment(t *testing.T) {
 	}
 }
 
+func TestGenreMutationReportsPoolRebuildFailure(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "Title", "Band", "Record", 2000, 200)
+	if _, err := conn.Exec(`INSERT INTO track_genres (track_id, label, source) VALUES ('t1','Indie','tag')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(e.state, "pools"), []byte("blocked"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	req := httptest.NewRequest(http.MethodPost, "/admin/genres/merge",
+		strings.NewReader(url.Values{"labels": {"Indie"}, "into": {"Rock"}}.Encode()))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	req.AddCookie(cookie)
+	rec := httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "genre change was saved") {
+		t.Fatalf("pool failure response => %d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "genre-aliases.json")); err != nil {
+		t.Fatalf("genre change did not persist: %v", err)
+	}
+}
+
+func TestStationRenameRefusesExistingDestinationState(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	_ = e.conn(t)
+	for _, id := range []string{"example", "renamed"} {
+		path := filepath.Join(e.state, "now", id+".txt")
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(id+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/stations/example",
+		url.Values{"name": {"Example"}, "new_id": {"renamed"}, "tab": {"general"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("rename into existing state => %d %s", rec.Code, rec.Body.String())
+	}
+	stations := readStationsFile(t, e.cfg)
+	ids := []string{}
+	for _, st := range stations {
+		ids = append(ids, pyStr(st["id"]))
+	}
+	if strings.Join(ids, ",") != "example,library" {
+		t.Fatalf("failed rename changed stations: %v", ids)
+	}
+	if data, _ := os.ReadFile(filepath.Join(e.state, "now", "renamed.txt")); string(data) != "renamed\n" {
+		t.Fatalf("destination state overwritten: %q", data)
+	}
+}
+
 func TestAdminGenresBlankInputsAreRejected(t *testing.T) {
 	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example"}]}`)
 	conn := e.conn(t)

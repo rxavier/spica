@@ -40,6 +40,9 @@ func renderJobs(w http.ResponseWriter, r *http.Request, errMsg string) {
 	}
 	if err != nil {
 		log.Printf("web: load jobs failed: %v", err)
+		if errMsg == "" {
+			errMsg = "Could not load jobs; check the server logs."
+		}
 	}
 	data := map[string]any{"jobs": recent}
 	if errMsg != "" {
@@ -75,7 +78,7 @@ func handleAdminJobsCreate(w http.ResponseWriter, r *http.Request) {
 	renderJobs(w, r, "")
 }
 
-func jobsContext() (map[string]any, error) {
+func jobsContext(ctx context.Context) (map[string]any, error) {
 	conn, err := state.Conn()
 	if err != nil {
 		return nil, err
@@ -90,7 +93,7 @@ func jobsContext() (map[string]any, error) {
 	if !configured {
 		libraryError = "Subsonic server is not connected yet. Configure it in Settings."
 	} else {
-		status, scanErr := subsonic.ScanStatus(context.Background())
+		status, scanErr := subsonic.ScanStatus(ctx)
 		if scanErr != nil {
 			libraryTracks = nil
 			log.Printf("web: Subsonic scan status failed: %v", scanErr)
@@ -103,7 +106,7 @@ func jobsContext() (map[string]any, error) {
 	}
 	recent, err := jobs.Recent(conn, 10)
 	if err != nil {
-		log.Printf("web: load jobs failed: %v", err)
+		return nil, fmt.Errorf("load jobs: %w", err)
 	}
 	indexTracks, err := store.LibrarySize(conn, true)
 	if err != nil {
@@ -131,7 +134,7 @@ func jobsContext() (map[string]any, error) {
 }
 
 func handleAdminJobsPage(w http.ResponseWriter, r *http.Request) {
-	ctx, err := jobsContext()
+	ctx, err := jobsContext(r.Context())
 	if err != nil {
 		serverError(w, r, "could not load jobs overview", err)
 		return

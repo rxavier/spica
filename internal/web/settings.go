@@ -120,6 +120,14 @@ func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map
 	if err != nil {
 		return nil, err
 	}
+	conn, err := state.Conn()
+	if err != nil {
+		return nil, fmt.Errorf("load index: %w", err)
+	}
+	libraryTracks, err := store.LibrarySize(conn, true)
+	if err != nil {
+		return nil, fmt.Errorf("library size: %w", err)
+	}
 	data := map[string]any{
 		"subsonic":       view,
 		"admin_username": username,
@@ -127,12 +135,7 @@ func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map
 		"tested":         override != nil && errorMsg == "" && notice != "",
 		"error":          errorMsg,
 		"notice":         notice,
-		"library_tracks": 0,
-	}
-	if conn, err := state.Conn(); err == nil {
-		if n, err := store.LibrarySize(conn, true); err == nil {
-			data["library_tracks"] = n
-		}
+		"library_tracks": libraryTracks,
 	}
 	return data, nil
 }
@@ -283,13 +286,20 @@ func reconnectSubsonic(ctx context.Context, cfg settings.Subsonic) (library.Inde
 	logf := func(msg string) { log.Printf("subsonic: %s", msg) }
 	indexed, counts, pruned, err := runRebuild(ctx, conn, logf)
 	if err != nil {
+		firstErr := err
 		if restoreErr := settings.Update(func(f *settings.File) error {
 			f.Subsonic = previous
 			return nil
 		}); restoreErr != nil {
 			log.Printf("web: restore previous Subsonic settings: %v", restoreErr)
 		}
-		return indexed, counts, pruned, fmt.Errorf("re-indexing failed; the connection was not saved: %w", err)
+		if _, _, _, restoreErr := runRebuild(ctx, conn, logf); restoreErr != nil {
+			log.Printf("web: re-index with restored connection failed: %v", restoreErr)
+			return indexed, counts, pruned, fmt.Errorf(
+				"re-indexing failed; the connection was not saved, and the library index may reflect the trial connection (restore rebuild failed: %v): %w",
+				restoreErr, firstErr)
+		}
+		return indexed, counts, pruned, fmt.Errorf("re-indexing failed; the connection was not saved: %w", firstErr)
 	}
 	stations, err := state.Stations()
 	if err != nil {

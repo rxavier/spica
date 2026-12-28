@@ -7,6 +7,7 @@ import (
 	"log"
 	"math/rand"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -69,6 +70,64 @@ func validateDirectiveReference(st *config.Station, kind, ref string) error {
 		}
 	}
 	return nil
+}
+
+func localQueueSnapshot(st *config.Station) (uri, label string) {
+	data, err := os.ReadFile(st.QueueFile())
+	if err != nil {
+		return "", ""
+	}
+	uri = strings.TrimSpace(string(data))
+	if uri == "" {
+		return "", ""
+	}
+	if labelData, err := os.ReadFile(st.QueueLabelFile()); err == nil {
+		label = strings.TrimSpace(string(labelData))
+	}
+	return uri, label
+}
+
+func labelForQueuedURI(st *config.Station, uri string) string {
+	id := subsonic.SongID(uri)
+	if id == "" {
+		return ""
+	}
+	conn, err := state.Conn()
+	if err != nil {
+		return id
+	}
+	row, err := store.TrackByID(conn, id)
+	if err != nil || row == nil {
+		return id
+	}
+	if row.Artist != "" && row.Title != "" {
+		return row.Artist + " - " + row.Title
+	}
+	if row.Title != "" {
+		return row.Title
+	}
+	return id
+}
+
+// restoreWaiting puts back a waiting track when a pick could not be queued after
+// the mixer's waiting queue was cleared. At most one track fits the local slot.
+func restoreWaiting(st *config.Station, localURI, localLabel string, pending []string) {
+	if localURI != "" {
+		if _, err := queue.Replace(st, localURI, localLabel); err != nil {
+			log.Printf("[%s] restore waiting track: %v", st.ID, err)
+		}
+		return
+	}
+	if len(pending) == 0 {
+		return
+	}
+	if len(pending) > 1 {
+		log.Printf("[%s] only restoring the first of %d cleared waiting requests", st.ID, len(pending))
+	}
+	uri := pending[0]
+	if _, err := queue.Replace(st, uri, labelForQueuedURI(st, uri)); err != nil {
+		log.Printf("[%s] restore pending mixer request: %v", st.ID, err)
+	}
 }
 
 func restoreDirective(st *config.Station, previous *directive.State) {
@@ -164,6 +223,8 @@ func controlDirective(st *config.Station, kind, direction string) (*directive.St
 	if err != nil {
 		return nil, err
 	}
+	localURI, localLabel := localQueueSnapshot(st)
+	waitingBefore := append([]string(nil), pending...)
 	if !mixer.ClearWaiting(st) {
 		restoreDirective(st, previous)
 		return nil, errors.New("could not clear the waiting mixer queue")
@@ -173,6 +234,7 @@ func controlDirective(st *config.Station, kind, direction string) (*directive.St
 	}, true, logf)
 	if !aired.OK {
 		restoreDirective(st, previous)
+		restoreWaiting(st, localURI, localLabel, waitingBefore)
 		return nil, errors.New(aired.Why)
 	}
 	return &savedState, nil
@@ -246,23 +308,27 @@ func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
 	if pick == nil {
 		return nil, false, &controlError{"nothing playable"}
 	}
+	localURI, localLabel := localQueueSnapshot(st)
+	waitingBefore := mixer.PendingURIs(st)
 	if !mixer.ClearWaiting(st) {
 		return nil, false, errors.New("could not clear the waiting mixer queue")
 	}
 	aired := air.AirPick(st, air.Pick{Track: pick.Track, Reason: pick.Reason, Detail: pick.Detail()}, true, logf)
 	if !aired.OK {
+		restoreWaiting(st, localURI, localLabel, waitingBefore)
 		return nil, false, errors.New(aired.Why)
 	}
 	if skipped != "" {
 		if err := queue.MarkSkipped(st, skipped); err != nil {
-			return pick, false, err
+			log.Printf("[%s] skip: mark %s skipped: %v", st.ID, skipped, err)
 		}
 	}
 	committed := dir
 	if committed != nil && skipped != "" {
-		committed, err = directive.ReanchorOnSkip(st, skipped, previous, dir.Generation)
-		if err != nil {
-			return pick, false, err
+		if reanchored, rerr := directive.ReanchorOnSkip(st, skipped, previous, dir.Generation); rerr != nil {
+			log.Printf("[%s] skip: reanchor directive: %v", st.ID, rerr)
+		} else {
+			committed = reanchored
 		}
 	}
 	advanceDir := committed

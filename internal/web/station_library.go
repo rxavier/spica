@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"log"
 	"math"
 	"net/http"
 	"net/url"
@@ -388,19 +387,22 @@ func truncate(s string, n int) string {
 }
 
 // currentTagMap returns the current tag rows through the shared picker library
-// cache, converted to fixed rows for the table view. Nil means no current tags.
-func currentTagMap() map[string][tagpkg.TargetCount]float32 {
+// cache, converted to fixed rows for the table view. Nil means no current tags;
+// read failures are returned instead of looking like an untagged library.
+func currentTagMap() (map[string][tagpkg.TargetCount]float32, error) {
 	lib, err := state.Library()
-	if err != nil || lib == nil {
-		return nil
+	if err != nil {
+		return nil, err
+	}
+	if lib == nil {
+		return nil, nil
 	}
 	rows, err := lib.Tags()
 	if err != nil {
-		log.Printf("station library: tags: %v", err)
-		return nil
+		return nil, err
 	}
 	if len(rows) == 0 {
-		return nil
+		return nil, nil
 	}
 	data := make(map[string][tagpkg.TargetCount]float32, len(rows))
 	for trackID, vals := range rows {
@@ -409,9 +411,9 @@ func currentTagMap() map[string][tagpkg.TargetCount]float32 {
 		data[trackID] = row
 	}
 	if len(data) == 0 {
-		return nil
+		return nil, nil
 	}
-	return data
+	return data, nil
 }
 
 func formatRangeValue(value float64, format string) string {
@@ -534,7 +536,10 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	if err != nil {
 		return nil, fmt.Errorf("labels by track: %w", err)
 	}
-	tagsByTrack := currentTagMap()
+	tagsByTrack, err := currentTagMap()
+	if err != nil {
+		return nil, fmt.Errorf("current tags: %w", err)
+	}
 	tagData := make(map[string][]float32, len(tagsByTrack))
 	for id, vals := range tagsByTrack {
 		slice := make([]float32, len(vals))

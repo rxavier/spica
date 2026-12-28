@@ -1,5 +1,5 @@
 {{define "_genre_tracks.html"}}
-<div class="explorer">
+<div class="explorer" id="explorer">
   {{if not .labels}}
     <p class="sub">Pick one or more genres above.</p>
   {{else}}
@@ -17,10 +17,10 @@
         </select>
         <button class="primary" type="button"
                 hx-post="/admin/genres/assign" hx-include="closest form"
-                hx-target="#explorer" hx-swap="innerHTML">Assign to selected</button>
+                hx-target="#explorer" hx-swap="outerHTML">Assign to selected</button>
         <button class="link" type="button"
                 hx-post="/admin/genres/unassign" hx-include="closest form"
-                hx-target="#explorer" hx-swap="innerHTML">Remove from selected</button>
+                hx-target="#explorer" hx-swap="outerHTML">Remove from selected</button>
         <button class="link" type="button" id="pick-all-tracks">Select all shown</button>
       </div>
 

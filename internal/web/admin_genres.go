@@ -80,17 +80,18 @@ func handleAdminGenres(w http.ResponseWriter, r *http.Request) {
 	renderPage(w, r, http.StatusOK, "admin_genres.html", ctx)
 }
 
-func rebuildPoolsAfterGenreChange(w http.ResponseWriter, r *http.Request, conn *sql.DB) bool {
+// rebuildPoolsAfterGenreChange rebuilds rotations after a committed genre
+// mutation. A rebuild failure is returned as a warning message because the
+// genre change itself already persisted.
+func rebuildPoolsAfterGenreChange(conn *sql.DB) string {
 	stations, err := state.Stations()
 	if err != nil {
-		serverError(w, r, "could not load stations", err)
-		return false
+		return "The genre change was saved, but loading stations to rebuild rotations failed: " + err.Error()
 	}
 	if _, err := pool.WritePools(conn, stations, func(string) {}); err != nil {
-		serverError(w, r, "could not rebuild pools", err)
-		return false
+		return "The genre change was saved, but rebuilding rotations failed: " + err.Error()
 	}
-	return true
+	return ""
 }
 
 func nonEmptyLabels(values []string) []string {
@@ -126,8 +127,11 @@ func handleAdminGenresMerge(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not update genres", err)
 		return
 	}
-	if covered > 0 && !rebuildPoolsAfterGenreChange(w, r, conn) {
-		return
+	if covered > 0 {
+		if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
+			renderGenresUpdate(w, r, conn, warn)
+			return
+		}
 	}
 	msg := ""
 	if covered == 0 {
@@ -167,7 +171,8 @@ func handleAdminGenresAdd(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not update genres", err)
 		return
 	}
-	if !rebuildPoolsAfterGenreChange(w, r, conn) {
+	if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
+		renderGenresUpdate(w, r, conn, warn)
 		return
 	}
 	renderGenresUpdate(w, r, conn,
@@ -192,8 +197,11 @@ func handleAdminGenresDelete(w http.ResponseWriter, r *http.Request) {
 		serverError(w, r, "could not update genres", err)
 		return
 	}
-	if removed && !rebuildPoolsAfterGenreChange(w, r, conn) {
-		return
+	if removed {
+		if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
+			renderGenresUpdate(w, r, conn, warn)
+			return
+		}
 	}
 	note := ""
 	if !removed {
@@ -265,15 +273,12 @@ func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
 	labels := postValues(r, "labels")
 	name := genres.Pretty(strings.TrimSpace(label))
 	if len(tracks) > 0 && name != "" {
-		pairs := make([]store.LabelPair, 0, len(tracks))
-		for _, trackID := range tracks {
-			pairs = append(pairs, store.LabelPair{TrackID: trackID, Label: name})
-		}
-		if err := store.InsertLabels(conn, pairs, "manual"); err != nil {
+		if err := store.AssignTrackLabel(conn, tracks, name, "manual"); err != nil {
 			serverError(w, r, "could not assign label", err)
 			return
 		}
-		if !rebuildPoolsAfterGenreChange(w, r, conn) {
+		if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
+			renderGenresUpdate(w, r, conn, warn)
 			return
 		}
 	}
@@ -293,20 +298,12 @@ func handleAdminGenresUnassign(w http.ResponseWriter, r *http.Request) {
 	labels := postValues(r, "labels")
 	name := genres.Pretty(strings.TrimSpace(label))
 	if len(tracks) > 0 && name != "" {
-		pairs := make([]store.LabelPair, 0, len(tracks))
-		for _, trackID := range tracks {
-			pairs = append(pairs, store.LabelPair{TrackID: trackID, Label: name})
-		}
-		if err := store.WithTx(conn, func(tx *sql.Tx) error {
-			if err := store.VetoLabelsTx(tx, pairs); err != nil {
-				return err
-			}
-			return store.DeleteLabelsForTracksTx(tx, tracks, name)
-		}); err != nil {
+		if err := store.UnassignTrackLabel(conn, tracks, name); err != nil {
 			serverError(w, r, "could not remove label", err)
 			return
 		}
-		if !rebuildPoolsAfterGenreChange(w, r, conn) {
+		if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
+			renderGenresUpdate(w, r, conn, warn)
 			return
 		}
 	}
