@@ -50,7 +50,7 @@ func machine() (string, error) {
 		if m == "" {
 			m = "this platform"
 		}
-		return "", &ExtractorError{fmt.Sprintf("AcousticBrainz publishes no extractor for %s; analysis needs x86_64 or i686", m)}
+		return "", &ExtractorError{fmt.Sprintf("AcousticBrainz publishes no prebuilt extractor for %s; use the worker image (arm64 support is experimental) or set SPICA_EXTRACTOR", m)}
 	}
 	return m, nil
 }

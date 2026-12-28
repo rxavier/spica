@@ -1,9 +1,10 @@
 # The bundled Essentia extractor
 
 The worker image builds `streaming_extractor_music` from the Essentia commit
-AcousticBrainz used for its `2.1_beta2` release (`e3940c0`), with one patch:
-`decode-once.patch`. The recipe, pinned source hashes, patch and licence notice
-live in [`deploy/extractor/`](../deploy/extractor/); see
+AcousticBrainz used for its `2.1_beta2` release (`e3940c0`), with two patches:
+`decode-once.patch` and the portable-compiler-flags `platform-flags.patch`. The
+recipe, pinned source hashes, patches and licence notice live in
+[`deploy/extractor/`](../deploy/extractor/); see
 [`deploy/extractor/README.md`](../deploy/extractor/README.md) for the build and
 update procedure.
 
@@ -28,9 +29,11 @@ the tuning pass's spectral peaks. Reusing those peaks was prototyped and dropped
 the tuning pass costs only 0.07 s, so the code change was not worth while.
 
 The worker build compiles the patched source with
-`-O3 -msse4.2 -ffp-contract=off` and links the same libav 0.8.16, FFTW 3.3.2,
-TagLib 1.9.1, libsamplerate 0.1.8, libyaml 0.1.5 and zlib versions pinned by
-`deploy/extractor/build.sh`, producing a static x86_64 binary.
+`-O3 -msse4.2 -ffp-contract=off` on x86_64 (and `-O3 -ffp-contract=off` on
+aarch64) and links the same libav 0.8.16, FFTW 3.3.2, TagLib 1.9.1,
+libsamplerate 0.1.8 and libyaml 0.1.5 versions pinned by
+`deploy/extractor/build.sh`, producing a static binary for x86_64 or
+experimental aarch64.
 
 ## Measured speed
 
@@ -83,10 +86,21 @@ anything.
 
 ## Platforms and fallback
 
-The bundled build is x86_64 only. On other architectures the build stage is skipped;
-AcousticBrainz never published an arm64 extractor, so analysis stays off there and the
-station picks randomly with the guards. A source checkout without the worker image can
-still fetch the published x86_64/i686 binary at runtime.
+The worker image bundles static builds for **x86_64 and aarch64**. x86_64 is the
+primary platform. **aarch64 (arm64) support is experimental**: AcousticBrainz never
+published an arm64 extractor, so the arm64 worker builds the pinned Essentia source
+itself. FFTW 3.3.2 is built scalar (it has no usable aarch64 NEON path) and libav
+0.8.16 uses its generic C decoder because it predates AArch64 assembly. An initial
+`compare-extractor` check against the x86_64 build passed on sampled FLAC audio
+(443 scalars and 133 vectors, zero past the gate), but arm64 should be checked with
+that tool on representative tracks and benchmarked on real hardware before being
+trusted as production-equivalent.
+
+A source checkout without the worker image can still fetch the published
+x86_64/i686 binary at runtime. That published archive does not exist for arm64;
+arm64 source checkouts need the worker image or `SPICA_EXTRACTOR`. Other
+architectures skip the extractor build and leave analysis off, so stations pick
+randomly with the guards.
 
 ## Rebuilding from saved features
 
