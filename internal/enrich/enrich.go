@@ -635,10 +635,10 @@ func RememberMBIDAt(conn *sql.DB, name, mbid, source string, fetchedAt int64) er
 	return store.RememberMBID(conn, name, mbid, source, fetchedAt)
 }
 
-// NavidromeArtistMBIDContext returns the artist's MusicBrainz id straight out
+// SubsonicArtistMBIDContext returns the artist's MusicBrainz id straight out
 // of the Subsonic server, or "" if it has none. Most libraries already carry
 // this on getArtist.
-func NavidromeArtistMBIDContext(ctx context.Context, artistID string) (string, error) {
+func SubsonicArtistMBIDContext(ctx context.Context, artistID string) (string, error) {
 	if artistID == "" {
 		return "", nil
 	}

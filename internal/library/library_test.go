@@ -1,4 +1,4 @@
-package navidrome
+package library
 
 import (
 	"context"
@@ -19,9 +19,9 @@ import (
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
-func setNavidrome(t *testing.T, baseURL string) {
+func setSubsonic(t *testing.T, baseURL string) {
 	t.Helper()
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: baseURL, Auth: settings.AuthPassword, Username: "u", Password: "p",
 	}); err != nil {
 		t.Fatal(err)
@@ -40,7 +40,7 @@ func setupSubsonicConfig(t *testing.T, baseURL string) {
 	config.StateDir = t.TempDir()
 	settings.ResetCache()
 	if baseURL != "" {
-		setNavidrome(t, baseURL)
+		setSubsonic(t, baseURL)
 	}
 	subsonic.ResetSalt()
 	genres.ResetCache()
@@ -165,8 +165,8 @@ func TestApplyGenrePrecedenceAndVetoes(t *testing.T) {
 	}
 	defer conn.Close()
 	insertTracks(t, conn,
-		model.Track{ID: "t1", URI: "http://navidrome/1", Title: "One", Artist: "Band A", Album: "A", AlbumID: "al1"},
-		model.Track{ID: "t2", URI: "http://navidrome/2", Title: "Two", Artist: "Band B", Album: "B", AlbumID: "al2"},
+		model.Track{ID: "t1", URI: "http://subsonic/1", Title: "One", Artist: "Band A", Album: "A", AlbumID: "al1"},
+		model.Track{ID: "t2", URI: "http://subsonic/2", Title: "Two", Artist: "Band B", Album: "B", AlbumID: "al2"},
 	)
 	if err := store.RememberMBGenres(conn, "band a", "", `[{"name":"prog","votes":3},{"name":"art rock","votes":1}]`, 1); err != nil {
 		t.Fatal(err)
@@ -433,7 +433,7 @@ func TestRebuildIndexEndToEnd(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL)
+	setSubsonic(t, srv.URL)
 
 	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
@@ -582,7 +582,7 @@ func TestRebuildIndexPartialFailureKeepsOrphansThenCleanPassPrunes(t *testing.T)
 		}
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL)
+	setSubsonic(t, srv.URL)
 
 	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
@@ -590,7 +590,7 @@ func TestRebuildIndexPartialFailureKeepsOrphansThenCleanPassPrunes(t *testing.T)
 	}
 	defer conn.Close()
 	if err := store.ReplaceTracks(conn, []model.Track{
-		{ID: "old", URI: "http://navidrome/old.flac", Title: "Old", Artist: "Band"},
+		{ID: "old", URI: "http://subsonic/old.flac", Title: "Old", Artist: "Band"},
 	}); err != nil {
 		t.Fatal(err)
 	}

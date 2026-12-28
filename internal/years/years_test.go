@@ -36,7 +36,7 @@ func newYearsDB(t *testing.T, tracks []model.Track) (*sql.DB, string) {
 func fixtureTracks() []model.Track {
 	mk := func(id, title, artist, albumArtist, album string, fetched int64) model.Track {
 		return model.Track{
-			ID: id, URI: "http://navidrome/" + id + ".flac", Title: title,
+			ID: id, URI: "http://subsonic/" + id + ".flac", Title: title,
 			Artist: artist, AlbumArtist: albumArtist, Album: album,
 			FetchedAt: fetched,
 		}

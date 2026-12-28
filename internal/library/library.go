@@ -1,4 +1,4 @@
-// Package navidrome is the library index, built from a Subsonic/OpenSubsonic
+// Package library is the library index, built from a Subsonic/OpenSubsonic
 // server's API.
 //
 // The music server is treated as a service, not as a filesystem: the index is
@@ -8,7 +8,7 @@
 //
 // The index itself is disposable: a rebuild drops it and re-pages the library, so
 // a schema or API change breaks a rebuild, not the data.
-package navidrome
+package library
 
 import (
 	"database/sql"

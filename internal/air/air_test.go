@@ -31,7 +31,7 @@ func setupStation(t *testing.T) *config.Station {
 func makePick(id string) Pick {
 	return Pick{
 		Track: &model.Track{
-			ID: id, URI: "http://navidrome/" + id, Title: "Title", Artist: "Artist",
+			ID: id, URI: "http://subsonic/" + id, Title: "Title", Artist: "Artist",
 			Album: "Album", AlbumID: "al1", TrackNo: 1, Year: 2000, Genre: "Rock", Duration: 200,
 		},
 		Reason: "the ranker",
@@ -64,7 +64,7 @@ func readPicks(t *testing.T, st *config.Station) []map[string]any {
 
 func TestBackgroundPickWaitsForFreeSlot(t *testing.T) {
 	st := setupStation(t)
-	if _, err := queue.Push(st, "http://navidrome/existing", "Existing"); err != nil {
+	if _, err := queue.Push(st, "http://subsonic/existing", "Existing"); err != nil {
 		t.Fatal(err)
 	}
 	aired := AirPick(st, makePick("t1"), false, func(string) {})
@@ -87,8 +87,8 @@ func TestForcedPickDisplacesAndRewinds(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	oldURI := "http://navidrome/rest/stream?id=displaced-id"
-	otherURI := "http://navidrome/rest/stream?id=other"
+	oldURI := "http://subsonic/rest/stream?id=displaced-id"
+	otherURI := "http://subsonic/rest/stream?id=other"
 	pool := oldURI + "\n" + otherURI + "\n"
 	if err := os.WriteFile(st.PoolFile(), []byte(pool), 0o644); err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestBackgroundPickPushesAndLogs(t *testing.T) {
 		t.Fatalf("why=%q", aired.Why)
 	}
 	body, err := os.ReadFile(st.QueueFile())
-	wantQueue := "annotate:liq_disable_autocue=\"1\":http://navidrome/t1\n"
+	wantQueue := "annotate:liq_disable_autocue=\"1\":http://subsonic/t1\n"
 	if err != nil || string(body) != wantQueue {
 		t.Fatalf("queue=%q err=%v", body, err)
 	}

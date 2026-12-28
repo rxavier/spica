@@ -32,10 +32,9 @@ type Admin struct {
 	SessionEpoch int64  `json:"session_epoch,omitempty"`
 }
 
-// Navidrome holds the Subsonic/OpenSubsonic server connection settings. The
-// type and JSON key keep the old name for settings-file compatibility. Secrets
+// Subsonic holds the Subsonic/OpenSubsonic server connection settings. Secrets
 // are write-only in the UI and API, never returned.
-type Navidrome struct {
+type Subsonic struct {
 	URL      string `json:"url,omitempty"`
 	Auth     string `json:"auth,omitempty"`
 	APIKey   string `json:"api_key,omitempty"`
@@ -45,8 +44,8 @@ type Navidrome struct {
 
 // File is the whole settings document.
 type File struct {
-	Admin     Admin     `json:"admin"`
-	Navidrome Navidrome `json:"navidrome"`
+	Admin    Admin    `json:"admin"`
+	Subsonic Subsonic `json:"subsonic"`
 }
 
 // Path is state/settings.json for the current state directory.
@@ -197,8 +196,8 @@ func Update(fn func(*File) error) error {
 	return nil
 }
 
-// NormalizeNavidrome trims the fields and normalizes the auth method.
-func NormalizeNavidrome(n Navidrome) Navidrome {
+// NormalizeSubsonic trims the fields and normalizes the auth method.
+func NormalizeSubsonic(n Subsonic) Subsonic {
 	n.URL = strings.TrimRight(strings.TrimSpace(n.URL), "/")
 	n.Auth = strings.ToLower(strings.TrimSpace(n.Auth))
 	n.APIKey = strings.TrimSpace(n.APIKey)
@@ -206,8 +205,8 @@ func NormalizeNavidrome(n Navidrome) Navidrome {
 	return n
 }
 
-// ValidateNavidrome checks the connection settings are complete and usable.
-func ValidateNavidrome(n Navidrome) error {
+// ValidateSubsonic checks the connection settings are complete and usable.
+func ValidateSubsonic(n Subsonic) error {
 	if n.URL == "" {
 		return errors.New("Subsonic server URL is required")
 	}
@@ -237,27 +236,27 @@ func ValidateNavidrome(n Navidrome) error {
 }
 
 // Configured reports whether the Subsonic server connection is complete.
-func Configured(n Navidrome) bool {
-	return ValidateNavidrome(NormalizeNavidrome(n)) == nil
+func Configured(n Subsonic) bool {
+	return ValidateSubsonic(NormalizeSubsonic(n)) == nil
 }
 
-// NavidromeSettings returns the current Subsonic server connection settings.
-func NavidromeSettings() (Navidrome, error) {
+// SubsonicSettings returns the current Subsonic server connection settings.
+func SubsonicSettings() (Subsonic, error) {
 	f, err := Load()
 	if err != nil {
-		return Navidrome{}, err
+		return Subsonic{}, err
 	}
-	return f.Navidrome, nil
+	return f.Subsonic, nil
 }
 
-// SetNavidrome validates and saves the Subsonic server connection settings.
-func SetNavidrome(n Navidrome) error {
-	n = NormalizeNavidrome(n)
-	if err := ValidateNavidrome(n); err != nil {
+// SetSubsonic validates and saves the Subsonic server connection settings.
+func SetSubsonic(n Subsonic) error {
+	n = NormalizeSubsonic(n)
+	if err := ValidateSubsonic(n); err != nil {
 		return err
 	}
 	return Update(func(f *File) error {
-		f.Navidrome = n
+		f.Subsonic = n
 		return nil
 	})
 }

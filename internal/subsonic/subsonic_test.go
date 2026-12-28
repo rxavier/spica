@@ -21,9 +21,9 @@ import (
 	"github.com/rxavier/spica/internal/settings"
 )
 
-func setNavidrome(t *testing.T, baseURL, user, pass string) {
+func setSubsonic(t *testing.T, baseURL, user, pass string) {
 	t.Helper()
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: baseURL, Auth: settings.AuthPassword, Username: user, Password: pass,
 	}); err != nil {
 		t.Fatal(err)
@@ -43,7 +43,7 @@ func setupConfig(t *testing.T, baseURL string) {
 	config.StateDir = t.TempDir()
 	settings.ResetCache()
 	if baseURL != "" {
-		setNavidrome(t, baseURL, "u", "p")
+		setSubsonic(t, baseURL, "u", "p")
 	}
 	ResetSalt()
 }
@@ -98,8 +98,8 @@ func TestEmptySaltFileReplaced(t *testing.T) {
 
 func TestAuthTokenIsSaltedMD5(t *testing.T) {
 	setupConfig(t, "http://example")
-	setNavidrome(t, "http://example", "u", "secret")
-	cfg, err := settings.NavidromeSettings()
+	setSubsonic(t, "http://example", "u", "secret")
+	cfg, err := settings.SubsonicSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,7 +120,7 @@ func TestAuthTokenIsSaltedMD5(t *testing.T) {
 }
 
 func TestSongID(t *testing.T) {
-	setupConfig(t, "http://navidrome:4533")
+	setupConfig(t, "http://subsonic:4533")
 	url, err := StreamURL("song-1")
 	if err != nil {
 		t.Fatal(err)
@@ -128,20 +128,20 @@ func TestSongID(t *testing.T) {
 	if got := SongID(url); got != "song-1" {
 		t.Fatalf("SongID(stream_url) = %q", got)
 	}
-	if got := SongID("http://navidrome/rest/stream?id=abc&foo=bar"); got != "abc" {
+	if got := SongID("http://subsonic/rest/stream?id=abc&foo=bar"); got != "abc" {
 		t.Fatalf("plain = %q", got)
 	}
-	annotated := `annotate:liq_amplify="-2.0 dB":http://navidrome/rest/stream?id=abc`
+	annotated := `annotate:liq_amplify="-2.0 dB":http://subsonic/rest/stream?id=abc`
 	if got := SongID(annotated); got != "abc" {
 		t.Fatalf("annotated = %q", got)
 	}
-	if got := SongID("http://navidrome/rest/stream?foo=bar"); got != "" {
+	if got := SongID("http://subsonic/rest/stream?foo=bar"); got != "" {
 		t.Fatalf("missing id = %q", got)
 	}
 	if got := SongID(""); got != "" {
 		t.Fatalf("empty = %q", got)
 	}
-	if got := SongID("http://navidrome/rest/stream?id=a%20b"); got != "a b" {
+	if got := SongID("http://subsonic/rest/stream?id=a%20b"); got != "a b" {
 		t.Fatalf("encoded = %q", got)
 	}
 	if got := SongID("annotate:title=\"x\":not-a-url"); got != "" {
@@ -150,7 +150,7 @@ func TestSongID(t *testing.T) {
 }
 
 func TestStreamURLParams(t *testing.T) {
-	setupConfig(t, "http://navidrome:4533/")
+	setupConfig(t, "http://subsonic:4533/")
 	raw, err := StreamURL("id with space")
 	if err != nil {
 		t.Fatal(err)
@@ -212,7 +212,7 @@ func TestTransientStatusRetried(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 	sleep = func(time.Duration) {}
 
 	status, err := ScanStatus(context.Background())
@@ -235,7 +235,7 @@ func TestClientErrorNotRetried(t *testing.T) {
 		w.WriteHeader(http.StatusUnauthorized)
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 	sleep = func(time.Duration) {}
 
 	_, err := Call(context.Background(), "getScanStatus", nil)
@@ -258,7 +258,7 @@ func TestErrorDocumentRaises(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	_, err := Call(context.Background(), "getScanStatus", nil)
 	if err == nil || !strings.Contains(err.Error(), "40") || !strings.Contains(err.Error(), "bad creds") {
@@ -272,7 +272,7 @@ func TestCoverArtErrorDocumentIsUnavailable(t *testing.T) {
 		_, _ = w.Write([]byte(`{"subsonic-response": {"status": "failed", "error": {"code": 10}}}`))
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	_, err := CoverArt(context.Background(), "an-album", 300)
 	if !errors.Is(err, ErrCoverUnavailable) {
@@ -286,7 +286,7 @@ func TestCoverArt404IsEmpty(t *testing.T) {
 		w.WriteHeader(http.StatusNotFound)
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	data, err := CoverArt(context.Background(), "missing", 300)
 	if err != nil {
@@ -310,7 +310,7 @@ func TestCallParsesLooseTypesAndRetainsPayload(t *testing.T) {
 		_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","scanStatus":{"scanning":"false","count":"12"}}}`))
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	status, err := ScanStatus(context.Background())
 	if err != nil {
@@ -345,7 +345,7 @@ func TestIterAlbumsPaging(t *testing.T) {
 		})
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	var seen []string
 	err := IterAlbums(context.Background(), 2, func(album map[string]any) error {
@@ -376,7 +376,7 @@ func TestAlbumSongsAndGetArtist(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	songs, err := AlbumSongs(context.Background(), "al1")
 	if err != nil {
@@ -402,7 +402,7 @@ func TestDownloadAndTranscoded(t *testing.T) {
 		_, _ = w.Write([]byte("audio-bytes"))
 	}))
 	defer srv.Close()
-	setNavidrome(t, srv.URL, "u", "p")
+	setSubsonic(t, srv.URL, "u", "p")
 
 	target := filepath.Join(t.TempDir(), "track.mp3")
 	got, err := Download(context.Background(), "song-1", target)
@@ -462,7 +462,7 @@ func TestAPIKeyAuthAndStreamURL(t *testing.T) {
 		_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","scanStatus":{}}}`))
 	}))
 	defer srv.Close()
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: srv.URL, Auth: settings.AuthAPIKey, APIKey: "nds_testkey",
 	}); err != nil {
 		t.Fatal(err)
@@ -516,7 +516,7 @@ func TestTestConnectionAPIKey(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	info, err := TestConnection(context.Background(), settings.Navidrome{
+	info, err := TestConnection(context.Background(), settings.Subsonic{
 		URL: srv.URL, Auth: settings.AuthAPIKey, APIKey: "nds_good",
 	})
 	if err != nil {
@@ -525,7 +525,7 @@ func TestTestConnectionAPIKey(t *testing.T) {
 	if info.Type != "navidrome" || info.ServerVersion != "0.65.0" || !info.APIKeyAuth || !info.OpenSubsonic {
 		t.Fatalf("info = %#v", info)
 	}
-	_, err = TestConnection(context.Background(), settings.Navidrome{
+	_, err = TestConnection(context.Background(), settings.Subsonic{
 		URL: srv.URL, Auth: settings.AuthAPIKey, APIKey: "nds_bad",
 	})
 	if err == nil || !strings.Contains(err.Error(), "44") {
@@ -546,7 +546,7 @@ func TestTestConnectionRejectsOldServerForAPIKey(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	_, err := TestConnection(context.Background(), settings.Navidrome{
+	_, err := TestConnection(context.Background(), settings.Subsonic{
 		URL: srv.URL, Auth: settings.AuthAPIKey, APIKey: "nds_good",
 	})
 	if err == nil || !strings.Contains(err.Error(), "0.65") {
@@ -557,7 +557,7 @@ func TestTestConnectionRejectsOldServerForAPIKey(t *testing.T) {
 func TestTransportErrorsDoNotLeakCredentials(t *testing.T) {
 	setupConfig(t, "")
 	sleep = func(time.Duration) {}
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: "http://127.0.0.1:1", Auth: settings.AuthAPIKey, APIKey: "nds_secret_key",
 	}); err != nil {
 		t.Fatal(err)
@@ -570,12 +570,12 @@ func TestTransportErrorsDoNotLeakCredentials(t *testing.T) {
 		t.Fatalf("API key leaked in error: %s", msg)
 	}
 
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: "http://127.0.0.1:1", Auth: settings.AuthPassword, Username: "u", Password: "pw-secret",
 	}); err != nil {
 		t.Fatal(err)
 	}
-	cfg, _ := settings.NavidromeSettings()
+	cfg, _ := settings.SubsonicSettings()
 	auth, err := authForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)

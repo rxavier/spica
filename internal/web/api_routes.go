@@ -16,8 +16,8 @@ import (
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/liqgen"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/state"
@@ -249,14 +249,14 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	resolved := 0
 	failed := 0
 	for _, row := range outstanding {
-		mbid, err := enrich.NavidromeArtistMBIDContext(r.Context(), row.ArtistID)
+		mbid, err := enrich.SubsonicArtistMBIDContext(r.Context(), row.ArtistID)
 		if err != nil {
 			log.Printf("web: lookup Subsonic artist MBID for %q failed: %v", row.Artist, err)
 			failed++
 			continue
 		}
 		if mbid != "" {
-			if err := enrich.RememberMBID(conn, row.Artist, mbid, "navidrome"); err != nil {
+			if err := enrich.RememberMBID(conn, row.Artist, mbid, "subsonic"); err != nil {
 				log.Printf("web: remember MBID for %q failed: %v", row.Artist, err)
 				failed++
 				continue
@@ -302,7 +302,7 @@ func handleGenresAPI(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	report, err := navidrome.GenreReport(conn)
+	report, err := library.GenreReport(conn)
 	if err != nil {
 		apiServerError(w, r, "could not load genre report", err)
 		return

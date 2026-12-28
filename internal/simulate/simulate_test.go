@@ -6,8 +6,8 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/tags"
@@ -37,7 +37,7 @@ func TestRunReportsStyleMetricsWithSeededHistory(t *testing.T) {
 		picker.RankerModelID, picker.TaggerModelID, picker.LoadRanker = oldRankerModel, oldTaggerModel, oldLoadRanker
 	})
 
-	conn, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

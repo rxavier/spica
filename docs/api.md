@@ -40,15 +40,15 @@ The JSON operator API lives at `/admin/api/`:
 | GET | `/admin/api/genres`, `/admin/api/aliases` | the vocabulary and the operator's aliases |
 | GET | `/admin/api/coverage` | genres, years, popularity, features and embeddings |
 | GET/POST | `/admin/api/jobs` | the job list, or queue a kind |
-| GET/PUT | `/admin/api/settings/navidrome` | Subsonic server connection (secrets are write-only) |
-| POST | `/admin/api/settings/navidrome/test` | test a candidate connection without saving |
+| GET/PUT | `/admin/api/settings/subsonic` | Subsonic server connection (secrets are write-only) |
+| POST | `/admin/api/settings/subsonic/test` | test a candidate connection without saving |
 | GET/PUT | `/admin/api/settings/admin` | the admin username / change credentials |
 
 `PUT /admin/api/settings/admin` takes JSON with `current_password`, `username` and
 `new_password` (an empty `new_password` keeps the current password) and returns a fresh
 session cookie.
 
-`PUT /admin/api/settings/navidrome` takes JSON with `url`, `auth` (`api_key` or
+`PUT /admin/api/settings/subsonic` takes JSON with `url`, `auth` (`api_key` or
 `password`) and the matching `api_key` or `username`/`password`. The URL is any
 Subsonic/OpenSubsonic server; API-key auth requires a server advertising the OpenSubsonic
 `apiKeyAuthentication` extension (Navidrome 0.65+). Omitted fields keep the

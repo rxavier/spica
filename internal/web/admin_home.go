@@ -12,7 +12,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/jobs"
-	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -20,7 +20,7 @@ import (
 )
 
 func handleAdminHome(w http.ResponseWriter, r *http.Request) {
-	configured, err := navidromeConfigured()
+	configured, err := subsonicConfigured()
 	if err != nil {
 		serverError(w, r, "could not load settings", err)
 		return
@@ -83,7 +83,7 @@ func jobsContext() (map[string]any, error) {
 	scan := ""
 	var libraryTracks any
 	libraryError := ""
-	configured, err := navidromeConfigured()
+	configured, err := subsonicConfigured()
 	if err != nil {
 		return nil, err
 	}
@@ -139,7 +139,7 @@ func handleAdminJobsPage(w http.ResponseWriter, r *http.Request) {
 	renderPage(w, r, http.StatusOK, "admin_jobs.html", ctx)
 }
 
-func rebuildMessage(indexed navidrome.IndexResult, counts map[string]int, pruned int) string {
+func rebuildMessage(indexed library.IndexResult, counts map[string]int, pruned int) string {
 	message := fmt.Sprintf("Index: %d tracks.", indexed.Tracks)
 	if len(counts) > 0 {
 		parts := []string{}
@@ -180,8 +180,8 @@ func rebuildMessage(indexed navidrome.IndexResult, counts map[string]int, pruned
 // runRebuild is the shared rebuild pipeline for the admin form and the JSON
 // operator API: re-index, invalidate cached tracks, and when the index changed
 // cleanly, prune analysis rows and rebuild every station rotation.
-func runRebuild(ctx context.Context, conn *sql.DB, logf func(string)) (navidrome.IndexResult, map[string]int, int, error) {
-	indexed, err := navidrome.RebuildIndex(ctx, conn, logf, true)
+func runRebuild(ctx context.Context, conn *sql.DB, logf func(string)) (library.IndexResult, map[string]int, int, error) {
+	indexed, err := library.RebuildIndex(ctx, conn, logf, true)
 	if err != nil {
 		return indexed, nil, 0, err
 	}

@@ -223,18 +223,18 @@ func waitForSalt(path string) (string, error) {
 	return "", lastErr
 }
 
-func resolveConfig(cfg settings.Navidrome) (settings.Navidrome, string, error) {
-	cfg = settings.NormalizeNavidrome(cfg)
+func resolveConfig(cfg settings.Subsonic) (settings.Subsonic, string, error) {
+	cfg = settings.NormalizeSubsonic(cfg)
 	if strings.TrimSpace(cfg.URL) == "" {
 		return cfg, "", ErrNotConfigured
 	}
-	if err := settings.ValidateNavidrome(cfg); err != nil {
+	if err := settings.ValidateSubsonic(cfg); err != nil {
 		return cfg, "", err
 	}
 	return cfg, strings.TrimRight(strings.TrimSpace(cfg.URL), "/"), nil
 }
 
-func authForResolved(cfg settings.Navidrome) (map[string]string, error) {
+func authForResolved(cfg settings.Subsonic) (map[string]string, error) {
 	switch cfg.Auth {
 	case settings.AuthAPIKey:
 		return map[string]string{
@@ -260,7 +260,7 @@ func authForResolved(cfg settings.Navidrome) (map[string]string, error) {
 	}
 }
 
-func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
+func authForConfig(cfg settings.Subsonic) (map[string]string, error) {
 	cfg, _, err := resolveConfig(cfg)
 	if err != nil {
 		return nil, err
@@ -269,7 +269,7 @@ func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
 }
 
 func loadConnection() (string, map[string]string, error) {
-	cfg, err := settings.NavidromeSettings()
+	cfg, err := settings.SubsonicSettings()
 	if err != nil {
 		return "", nil, err
 	}
@@ -814,7 +814,7 @@ type ServerInfo struct {
 // TestConnection validates a candidate connection without saving it. It checks
 // the OpenSubsonic API-key extension when relevant and pings with the
 // candidate credentials, giving a readable error for the common failures.
-func TestConnection(ctx context.Context, cfg settings.Navidrome) (ServerInfo, error) {
+func TestConnection(ctx context.Context, cfg settings.Subsonic) (ServerInfo, error) {
 	cfg, base, err := resolveConfig(cfg)
 	if err != nil {
 		return ServerInfo{}, err

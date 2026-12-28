@@ -1,4 +1,4 @@
-package navidrome
+package library
 
 import (
 	"database/sql"

@@ -7,8 +7,8 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -54,7 +54,7 @@ func TestEnterAndTickOffAirClock(t *testing.T) {
 		[]byte(`{"stations":[{"id":"s","name":"S"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := navidrome.Connect(filepath.Join(dir, "index.db"))
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}

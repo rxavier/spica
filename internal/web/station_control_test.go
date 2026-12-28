@@ -180,7 +180,7 @@ func TestDirectiveReplacesAlreadyQueuedNextTrack(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := stations[0]
-	if ok, err := queue.Push(st, "http://navidrome/rest/stream?id=tqueued", "Goats in Trees — Foster the People"); err != nil || !ok {
+	if ok, err := queue.Push(st, "http://subsonic/rest/stream?id=tqueued", "Goats in Trees — Foster the People"); err != nil || !ok {
 		t.Fatalf("queue waiting track: ok=%v err=%v", ok, err)
 	}
 
@@ -222,7 +222,7 @@ func TestDirectiveReplacesMixerPendingTrack(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	addr, sent := startTelnetWithLog(t, map[string]string{
 		"q_example.queue":     "42",
-		"request.metadata 42": `initial_uri="http://navidrome/rest/stream?id=tpending"`,
+		"request.metadata 42": `initial_uri="http://subsonic/rest/stream?id=tpending"`,
 		"q_example.remove 42": "Done",
 	})
 	config.LiqTelnet = addr

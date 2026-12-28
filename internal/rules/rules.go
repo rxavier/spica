@@ -18,10 +18,10 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/names"
-	"github.com/rxavier/spica/internal/navidrome"
 	"github.com/rxavier/spica/internal/popularity"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/tags"
@@ -468,7 +468,7 @@ func prefixReason(prefix, value string) string {
 // nil they are loaded from db; popularity and current tags are best effort.
 func LoadData(db *sql.DB, labels map[string][]string) (Data, error) {
 	if labels == nil {
-		loaded, err := navidrome.LabelsByTrack(db)
+		loaded, err := library.LabelsByTrack(db)
 		if err != nil {
 			return Data{}, err
 		}

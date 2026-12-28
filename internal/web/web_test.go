@@ -83,7 +83,7 @@ func setupWeb(t *testing.T, stations string) *env {
 	if _, err := settings.SetAdmin("admin", testAdminHash); err != nil {
 		t.Fatal(err)
 	}
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: "http://127.0.0.1:1", Auth: settings.AuthPassword, Username: "u", Password: "p",
 	}); err != nil {
 		t.Fatal(err)
@@ -120,9 +120,9 @@ func setupWeb(t *testing.T, stations string) *env {
 	}
 }
 
-func setNavidromeURL(t *testing.T, rawURL string) {
+func setSubsonicURL(t *testing.T, rawURL string) {
 	t.Helper()
-	if err := settings.SetNavidrome(settings.Navidrome{
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: rawURL, Auth: settings.AuthPassword, Username: "u", Password: "p",
 	}); err != nil {
 		t.Fatal(err)
@@ -174,7 +174,7 @@ func seedTrack(t *testing.T, conn *sql.DB, id, title, artist, album string, year
 		 (id, uri, title, artist, album, album_id, track_no, year, genre, duration,
 		  album_artist, album_artist_key)
 		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		id, "http://navidrome/"+id+".flac", title, artist, album, "alb-"+id, 1,
+		id, "http://subsonic/"+id+".flac", title, artist, album, "alb-"+id, 1,
 		year, "rock", duration, artist, strings.ToLower(artist),
 	)
 	if err != nil {
@@ -248,7 +248,7 @@ func startTelnet(t *testing.T, replies map[string]string) string {
 	return addr
 }
 
-func fakeNavidrome(t *testing.T) *httptest.Server {
+func fakeSubsonic(t *testing.T) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := strings.TrimPrefix(r.URL.Path, "/rest/")
@@ -456,8 +456,8 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 
 func TestAdminLibraryAndQueue(t *testing.T) {
 	e := setupWeb(t, twoStations)
-	srv := fakeNavidrome(t)
-	setNavidromeURL(t, srv.URL)
+	srv := fakeSubsonic(t)
+	setSubsonicURL(t, srv.URL)
 	conn := e.conn(t)
 	seedTrack(t, conn, "t1", "Title", "Artist", "Record", 2003, 200)
 	picks := filepath.Join(e.state, "history", "example.picks.jsonl")
@@ -631,8 +631,8 @@ func TestAdminGenresAndReload(t *testing.T) {
 	}
 
 	// Admin rebuild against a fake Subsonic server.
-	srv := fakeNavidrome(t)
-	setNavidromeURL(t, srv.URL)
+	srv := fakeSubsonic(t)
+	setSubsonicURL(t, srv.URL)
 	rec = e.do(http.MethodPost, "/admin/rebuild", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Index: 0 tracks") {
 		t.Fatalf("admin rebuild => %d %s", rec.Code, rec.Body.String())
@@ -1958,7 +1958,7 @@ func TestEnrichReportsProviderLookupErrors(t *testing.T) {
 	oldMBGet := enrich.MBGet
 	oldSleep := enrich.Sleep
 	enrich.SubsonicGetArtist = func(context.Context, string) (map[string]any, error) {
-		return nil, errors.New("navidrome unavailable")
+		return nil, errors.New("subsonic unavailable")
 	}
 	enrich.MBGet = func(string) (any, error) {
 		return nil, errors.New("musicbrainz unavailable")
@@ -2019,7 +2019,7 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 		w.WriteHeader(404)
 	}))
 	t.Cleanup(srv.Close)
-	setNavidromeURL(t, srv.URL)
+	setSubsonicURL(t, srv.URL)
 	if err := os.WriteFile(filepath.Join(e.state, ".subsonic-salt"), []byte("abcd1234\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2587,7 +2587,7 @@ func asFloatOrZero(v any) float64 {
 	return f
 }
 
-func navidromeWithLibrary(t *testing.T, goodKey string) *httptest.Server {
+func subsonicWithLibrary(t *testing.T, goodKey string) *httptest.Server {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := strings.TrimPrefix(r.URL.Path, "/rest/")
@@ -2621,7 +2621,7 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	if err := settings.Update(func(f *settings.File) error {
 		f.Admin = settings.Admin{}
-		f.Navidrome = settings.Navidrome{}
+		f.Subsonic = settings.Subsonic{}
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -2673,8 +2673,8 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 		t.Fatalf("/admin before connection => %d %q", rec.Code, rec.Header().Get("Location"))
 	}
 
-	srv := navidromeWithLibrary(t, "nds_new")
-	rec = e.do(http.MethodPost, "/admin/settings/navidrome",
+	srv := subsonicWithLibrary(t, "nds_new")
+	rec = e.do(http.MethodPost, "/admin/settings/subsonic",
 		url.Values{
 			"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_new"}, "action": {"save"},
 		}.Encode(), "application/x-www-form-urlencoded", cookie)
@@ -2694,7 +2694,7 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 	if strings.Contains(page, "nds_new") {
 		t.Fatal("settings page leaked the API key")
 	}
-	nav, err := settings.NavidromeSettings()
+	nav, err := settings.SubsonicSettings()
 	if err != nil || nav.URL != srv.URL || nav.Auth != settings.AuthAPIKey || nav.APIKey != "nds_new" {
 		t.Fatalf("saved server = %#v err=%v", nav, err)
 	}
@@ -2730,46 +2730,46 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 func TestSettingsAPIAndAccountChange(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	cookie := e.login(t)
-	srv := navidromeWithLibrary(t, "nds_api")
+	srv := subsonicWithLibrary(t, "nds_api")
 
-	rec := e.do(http.MethodGet, "/admin/api/settings/navidrome", "", "", cookie)
+	rec := e.do(http.MethodGet, "/admin/api/settings/subsonic", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"configured":true`) ||
 		strings.Contains(rec.Body.String(), `"Password":"p"`) ||
 		strings.Contains(rec.Body.String(), `"p"`) {
 		t.Fatalf("GET settings => %d %s", rec.Code, rec.Body.String())
 	}
-	rec = e.do(http.MethodPost, "/admin/api/settings/navidrome/test", `{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_api"}`,
+	rec = e.do(http.MethodPost, "/admin/api/settings/subsonic/test", `{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_api"}`,
 		"application/json", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"server_version":"0.65.0"`) {
 		t.Fatalf("test API => %d %s", rec.Code, rec.Body.String())
 	}
-	if nav, _ := settings.NavidromeSettings(); nav.Auth != settings.AuthPassword {
+	if nav, _ := settings.SubsonicSettings(); nav.Auth != settings.AuthPassword {
 		t.Fatalf("test changed saved settings: %#v", nav)
 	}
-	rec = e.do(http.MethodPut, "/admin/api/settings/navidrome",
+	rec = e.do(http.MethodPut, "/admin/api/settings/subsonic",
 		`{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_api"}`, "application/json", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"tracks":1`) {
 		t.Fatalf("PUT settings => %d %s", rec.Code, rec.Body.String())
 	}
-	if nav, _ := settings.NavidromeSettings(); nav.Auth != settings.AuthAPIKey || nav.Username != "" || nav.Password != "" {
+	if nav, _ := settings.SubsonicSettings(); nav.Auth != settings.AuthAPIKey || nav.Username != "" || nav.Password != "" {
 		t.Fatalf("password credentials survived API-key switch: %#v", nav)
 	}
-	rec = e.do(http.MethodGet, "/admin/api/settings/navidrome", "", "", cookie)
+	rec = e.do(http.MethodGet, "/admin/api/settings/subsonic", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"api_key_set":true`) ||
 		strings.Contains(rec.Body.String(), "nds_api") {
 		t.Fatalf("GET saved settings => %d %s", rec.Code, rec.Body.String())
 	}
-	rec = e.do(http.MethodPut, "/admin/api/settings/navidrome",
+	rec = e.do(http.MethodPut, "/admin/api/settings/subsonic",
 		`{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_bad"}`, "application/json", cookie)
 	if rec.Code != 422 {
 		t.Fatalf("bad key PUT => %d %s", rec.Code, rec.Body.String())
 	}
-	if nav, _ := settings.NavidromeSettings(); nav.APIKey != "nds_api" {
+	if nav, _ := settings.SubsonicSettings(); nav.APIKey != "nds_api" {
 		t.Fatalf("bad key changed saved key: %#v", nav)
 	}
 
 	// Test UI does not save and reports the server version.
-	rec = e.do(http.MethodPost, "/admin/settings/navidrome",
+	rec = e.do(http.MethodPost, "/admin/settings/subsonic",
 		url.Values{"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_api"}, "action": {"test"}}.Encode(),
 		"application/x-www-form-urlencoded", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Connected to Navidrome 0.65.0") {
@@ -2812,15 +2812,15 @@ func TestSettingsAPIAndAccountChange(t *testing.T) {
 func TestSettingsSwapPasswordToAPIKeyFromForm(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	cookie := e.login(t)
-	srv := navidromeWithLibrary(t, "nds_swap")
-	if err := settings.SetNavidrome(settings.Navidrome{
+	srv := subsonicWithLibrary(t, "nds_swap")
+	if err := settings.SetSubsonic(settings.Subsonic{
 		URL: srv.URL, Auth: settings.AuthPassword, Username: "olduser", Password: "old-pw-secret",
 	}); err != nil {
 		t.Fatal(err)
 	}
 	// The browser still submits the hidden password-mode fields when the
 	// operator switches the select to API key.
-	rec := e.do(http.MethodPost, "/admin/settings/navidrome",
+	rec := e.do(http.MethodPost, "/admin/settings/subsonic",
 		url.Values{
 			"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_swap"},
 			"username": {"olduser"}, "password": {"old-pw-secret"}, "action": {"save"},
@@ -2828,7 +2828,7 @@ func TestSettingsSwapPasswordToAPIKeyFromForm(t *testing.T) {
 	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings?connected=1" {
 		t.Fatalf("swap form save => %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
-	nav, err := settings.NavidromeSettings()
+	nav, err := settings.SubsonicSettings()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -2870,7 +2870,7 @@ func TestCorruptSettingsDoNotLookLikeFreshInstall(t *testing.T) {
 func TestFailedRebuildRestoresPreviousConnection(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	cookie := e.login(t)
-	previous, _ := settings.NavidromeSettings()
+	previous, _ := settings.SubsonicSettings()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method := strings.TrimPrefix(r.URL.Path, "/rest/")
 		w.Header().Set("Content-Type", "application/json")
@@ -2886,13 +2886,13 @@ func TestFailedRebuildRestoresPreviousConnection(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	rec := e.do(http.MethodPost, "/admin/settings/navidrome",
+	rec := e.do(http.MethodPost, "/admin/settings/subsonic",
 		url.Values{"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_fail"}, "action": {"save"}}.Encode(),
 		"application/x-www-form-urlencoded", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "connection was not saved") {
 		t.Fatalf("failed rebuild response => %d %s", rec.Code, rec.Body.String())
 	}
-	after, err := settings.NavidromeSettings()
+	after, err := settings.SubsonicSettings()
 	if err != nil {
 		t.Fatal(err)
 	}

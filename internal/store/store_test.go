@@ -1000,7 +1000,7 @@ func TestEnrichment(t *testing.T) {
 	if mbid, err := CachedMBID(conn, "Artist"); err != nil || mbid != nil {
 		t.Fatalf("missing mbid = %v, %v", mbid, err)
 	}
-	if err := RememberMBID(conn, "Artist", "mbid-1", "navidrome", 100); err != nil {
+	if err := RememberMBID(conn, "Artist", "mbid-1", "subsonic", 100); err != nil {
 		t.Fatal(err)
 	}
 	mbid, err := CachedMBID(conn, "Artist")
