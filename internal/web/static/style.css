@@ -563,6 +563,7 @@ label {
 .track { font: 600 1.35rem/1.12 var(--display); color: var(--ink); letter-spacing: .01em; margin: .3rem 0 .5rem; }
 .track.empty { font-size: 1.15rem; font-weight: 500; color: var(--soft); }
 .hint { font: .84rem/1.5 var(--sans); color: var(--soft); }
+.hint.bad { color: var(--red); }
 .muted { color: var(--soft); }
 .sub { font-size: .88rem; color: var(--soft); }
 

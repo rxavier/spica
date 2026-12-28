@@ -32,11 +32,21 @@ import (
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/rules"
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/synthetic"
+	"golang.org/x/crypto/bcrypt"
 )
+
+var testAdminHash = func() string {
+	hash, err := bcrypt.GenerateFromPassword([]byte("let-me-in"), bcrypt.MinCost)
+	if err != nil {
+		panic(err)
+	}
+	return string(hash)
+}()
 
 type env struct {
 	cfg   string
@@ -49,8 +59,8 @@ func setupWeb(t *testing.T, stations string) *env {
 	dir := t.TempDir()
 	oldState, oldConfig := config.StateDir, config.ConfigDir
 	oldSecret, oldPublic := config.SessionSecretFile, config.PublicURL
-	oldAdmin, oldLiq := config.AdminPassword, config.LiqTelnet
-	oldIce, oldNavid := config.IcecastURL, config.NavidromeURL
+	oldLiq := config.LiqTelnet
+	oldIce := config.IcecastURL
 	oldAnalysis, oldIndexable := config.Analysis, config.Indexable
 	oldWarn := rules.Warnf
 	rules.Warnf = func(string, ...any) {}
@@ -65,12 +75,19 @@ func setupWeb(t *testing.T, stations string) *env {
 	}
 	config.SessionSecretFile = filepath.Join(config.StateDir, ".session-secret")
 	config.PublicURL = "https://radio.example"
-	config.AdminPassword = "let-me-in"
 	config.LiqTelnet = "bad"
 	config.IcecastURL = "http://127.0.0.1:1"
-	config.NavidromeURL = "http://127.0.0.1:1"
 	config.Analysis = true
 	config.Indexable = false
+	settings.ResetCache()
+	if _, err := settings.SetAdmin("admin", testAdminHash); err != nil {
+		t.Fatal(err)
+	}
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: "http://127.0.0.1:1", Auth: settings.AuthPassword, Username: "u", Password: "p",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if stations != "" {
 		if err := os.WriteFile(filepath.Join(config.ConfigDir, "stations.json"), []byte(stations), 0o644); err != nil {
 			t.Fatal(err)
@@ -90,15 +107,25 @@ func setupWeb(t *testing.T, stations string) *env {
 		air.LastClear()
 		config.StateDir, config.ConfigDir = oldState, oldConfig
 		config.SessionSecretFile, config.PublicURL = oldSecret, oldPublic
-		config.AdminPassword, config.LiqTelnet = oldAdmin, oldLiq
-		config.IcecastURL, config.NavidromeURL = oldIce, oldNavid
+		config.LiqTelnet = oldLiq
+		config.IcecastURL = oldIce
 		config.Analysis, config.Indexable = oldAnalysis, oldIndexable
+		settings.ResetCache()
 		rules.Warnf = oldWarn
 	})
 	return &env{
 		cfg:   config.ConfigDir,
 		state: config.StateDir,
 		h:     Handler(),
+	}
+}
+
+func setNavidromeURL(t *testing.T, rawURL string) {
+	t.Helper()
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: rawURL, Auth: settings.AuthPassword, Username: "u", Password: "p",
+	}); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -117,7 +144,7 @@ func (e *env) do(method, target, body, ct string, cookies ...*http.Cookie) *http
 
 func (e *env) login(t *testing.T) *http.Cookie {
 	t.Helper()
-	form := url.Values{"password": {"let-me-in"}}.Encode()
+	form := url.Values{"username": {"admin"}, "password": {"let-me-in"}}.Encode()
 	rec := e.do(http.MethodPost, "/admin/login", form, "application/x-www-form-urlencoded")
 	if rec.Code != http.StatusSeeOther {
 		t.Fatalf("login status=%d body=%s", rec.Code, rec.Body.String())
@@ -313,7 +340,7 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	if rec.Code != 401 {
 		t.Fatalf("unauth write => %d", rec.Code)
 	}
-	rec = e.do(http.MethodPost, "/admin/login", url.Values{"password": {"nope"}}.Encode(),
+	rec = e.do(http.MethodPost, "/admin/login", url.Values{"username": {"admin"}, "password": {"nope"}}.Encode(),
 		"application/x-www-form-urlencoded")
 	if rec.Code != 401 || strings.Contains(rec.Header().Get("Set-Cookie"), "radio_admin") {
 		t.Fatalf("wrong password => %d cookie=%q", rec.Code, rec.Header().Get("Set-Cookie"))
@@ -426,7 +453,7 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 func TestAdminLibraryAndQueue(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	srv := fakeNavidrome(t)
-	config.NavidromeURL = srv.URL
+	setNavidromeURL(t, srv.URL)
 	conn := e.conn(t)
 	seedTrack(t, conn, "t1", "Title", "Artist", "Record", 2003, 200)
 	picks := filepath.Join(e.state, "history", "example.picks.jsonl")
@@ -601,7 +628,7 @@ func TestAdminGenresAndReload(t *testing.T) {
 
 	// Admin rebuild against a fake Navidrome.
 	srv := fakeNavidrome(t)
-	config.NavidromeURL = srv.URL
+	setNavidromeURL(t, srv.URL)
 	rec = e.do(http.MethodPost, "/admin/rebuild", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Index: 0 tracks") {
 		t.Fatalf("admin rebuild => %d %s", rec.Code, rec.Body.String())
@@ -1988,7 +2015,7 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 		w.WriteHeader(404)
 	}))
 	t.Cleanup(srv.Close)
-	config.NavidromeURL = srv.URL
+	setNavidromeURL(t, srv.URL)
 	if err := os.WriteFile(filepath.Join(e.state, ".subsonic-salt"), []byte("abcd1234\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -2554,4 +2581,223 @@ func TestStatusCompatShareStationSnapshot(t *testing.T) {
 func asFloatOrZero(v any) float64 {
 	f, _ := asFloat(v)
 	return f
+}
+
+func navidromeWithLibrary(t *testing.T, goodKey string) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/rest/")
+		w.Header().Set("Content-Type", "application/json")
+		if method != "getOpenSubsonicExtensions" {
+			if key := r.URL.Query().Get("apiKey"); key != "" && key != goodKey {
+				_, _ = w.Write([]byte(`{"subsonic-response":{"status":"failed","error":{"code":44,"message":"invalid key"}}}`))
+				return
+			}
+		}
+		switch method {
+		case "getOpenSubsonicExtensions":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"apiKeyAuthentication","versions":[1]}]}}`))
+		case "ping":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","type":"navidrome","version":"1.16.1","serverVersion":"0.65.0","openSubsonic":true}}`))
+		case "getScanStatus":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","scanStatus":{"lastScan":"2026-12-16T10:00:00Z","count":1}}}`))
+		case "getAlbumList2":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","albumList2":{"album":[{"id":"al1","name":"Record","artist":"Artist","albumArtist":"Artist","albumArtists":[{"id":"ar1","name":"Artist"}],"coverArt":"al1_1"}]}}}`))
+		case "getAlbum":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","album":{"id":"al1","name":"Record","artist":"Artist","albumArtists":[{"id":"ar1","name":"Artist"}],"song":[{"id":"t1","title":"One","artist":"Artist","album":"Record","albumId":"al1","artistId":"ar1","albumArtists":[{"id":"ar1","name":"Artist"}],"track":1,"year":2020,"duration":200,"suffix":"flac","genre":"Rock"}]}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok"}}`))
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestFirstRunSetupAndOnboarding(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	if err := settings.Update(func(f *settings.File) error {
+		f.Admin = settings.Admin{}
+		f.Navidrome = settings.Navidrome{}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := e.do(http.MethodGet, "/admin", "", "")
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/login" {
+		t.Fatalf("unauth /admin => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+	rec = e.do(http.MethodGet, "/admin/login", "", "")
+	page := rec.Body.String()
+	if rec.Code != 200 || !strings.Contains(page, "Create admin account") ||
+		!strings.Contains(page, `action="/admin/setup"`) ||
+		!strings.Contains(page, `name="username"`) {
+		t.Fatalf("setup form => %d %s", rec.Code, page)
+	}
+	rec = e.do(http.MethodPost, "/admin/setup",
+		url.Values{"username": {"rafael"}, "password": {"secret"}, "password_confirm": {"other"}}.Encode(),
+		"application/x-www-form-urlencoded")
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "do not match") {
+		t.Fatalf("mismatched setup => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/admin/setup",
+		url.Values{"username": {"rafael"}, "password": {"secret"}, "password_confirm": {"secret"}}.Encode(),
+		"application/x-www-form-urlencoded")
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings?setup=1" {
+		t.Fatalf("setup => %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	cookie := &http.Cookie{Name: "radio_admin", Value: ""}
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "radio_admin" {
+			cookie.Value = c.Value
+			if c.MaxAge != 30*24*3600 || !c.HttpOnly {
+				t.Fatalf("session cookie MaxAge=%d HttpOnly=%v", c.MaxAge, c.HttpOnly)
+			}
+		}
+	}
+	if cookie.Value == "" {
+		t.Fatal("setup issued no cookie")
+	}
+	rec = e.do(http.MethodGet, "/admin/settings?setup=1", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Navidrome connection") ||
+		!strings.Contains(rec.Body.String(), "Not connected yet") ||
+		!strings.Contains(rec.Body.String(), "Admin account created") {
+		t.Fatalf("settings after setup => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodGet, "/admin", "", "", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings" {
+		t.Fatalf("/admin before connection => %d %q", rec.Code, rec.Header().Get("Location"))
+	}
+
+	srv := navidromeWithLibrary(t, "nds_new")
+	rec = e.do(http.MethodPost, "/admin/settings/navidrome",
+		url.Values{
+			"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_new"}, "action": {"save"},
+		}.Encode(), "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings?connected=1" {
+		t.Fatalf("save connection => %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	rec = e.do(http.MethodGet, "/admin/settings?connected=1", "", "", cookie)
+	page = rec.Body.String()
+	for _, want := range []string{
+		"Navidrome connected", "analyzing your library in the background",
+		"better station definitions and picker behavior", `href="/admin/jobs"`, `href="/admin/stations"`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("connected page missing %q: %s", want, page)
+		}
+	}
+	if strings.Contains(page, "nds_new") {
+		t.Fatal("settings page leaked the API key")
+	}
+	nav, err := settings.NavidromeSettings()
+	if err != nil || nav.URL != srv.URL || nav.Auth != settings.AuthAPIKey || nav.APIKey != "nds_new" {
+		t.Fatalf("saved navidrome = %#v err=%v", nav, err)
+	}
+	conn := e.conn(t)
+	var uri string
+	if err := conn.QueryRow("SELECT uri FROM tracks WHERE id='t1'").Scan(&uri); err != nil {
+		t.Fatal(err)
+	}
+	u, err := url.Parse(uri)
+	if err != nil || u.Query().Get("apiKey") != "nds_new" || u.Query().Has("u") {
+		t.Fatalf("track uri = %q err=%v", uri, err)
+	}
+	kinds := map[string]bool{}
+	rows, err := conn.Query("SELECT kind FROM jobs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var kind string
+		if err := rows.Scan(&kind); err != nil {
+			t.Fatal(err)
+		}
+		kinds[kind] = true
+	}
+	rows.Close()
+	for _, kind := range []string{"years", "musicbrainz", "popularity", "analysis"} {
+		if !kinds[kind] {
+			t.Fatalf("initial %s job not queued: %v", kind, kinds)
+		}
+	}
+}
+
+func TestSettingsAPIAndAccountChange(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	srv := navidromeWithLibrary(t, "nds_api")
+
+	rec := e.do(http.MethodGet, "/admin/api/settings/navidrome", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"configured":true`) ||
+		strings.Contains(rec.Body.String(), `"Password":"p"`) ||
+		strings.Contains(rec.Body.String(), `"p"`) {
+		t.Fatalf("GET settings => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/admin/api/settings/navidrome/test", `{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_api"}`,
+		"application/json", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"server_version":"0.65.0"`) {
+		t.Fatalf("test API => %d %s", rec.Code, rec.Body.String())
+	}
+	if nav, _ := settings.NavidromeSettings(); nav.Auth != settings.AuthPassword {
+		t.Fatalf("test changed saved settings: %#v", nav)
+	}
+	rec = e.do(http.MethodPut, "/admin/api/settings/navidrome",
+		`{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_api"}`, "application/json", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"tracks":1`) {
+		t.Fatalf("PUT settings => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodGet, "/admin/api/settings/navidrome", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"api_key_set":true`) ||
+		strings.Contains(rec.Body.String(), "nds_api") {
+		t.Fatalf("GET saved settings => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPut, "/admin/api/settings/navidrome",
+		`{"url":"`+srv.URL+`","auth":"api_key","api_key":"nds_bad"}`, "application/json", cookie)
+	if rec.Code != 422 {
+		t.Fatalf("bad key PUT => %d %s", rec.Code, rec.Body.String())
+	}
+	if nav, _ := settings.NavidromeSettings(); nav.APIKey != "nds_api" {
+		t.Fatalf("bad key changed saved key: %#v", nav)
+	}
+
+	// Test UI does not save and reports the server version.
+	rec = e.do(http.MethodPost, "/admin/settings/navidrome",
+		url.Values{"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_api"}, "action": {"test"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Connected to Navidrome 0.65.0") {
+		t.Fatalf("UI test => %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Admin credential change through the API invalidates the old login and
+	// issues a fresh cookie.
+	rec = e.do(http.MethodPut, "/admin/api/settings/admin",
+		`{"current_password":"let-me-in","username":"rafael","new_password":"newpass"}`,
+		"application/json", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"username":"rafael"`) {
+		t.Fatalf("change admin => %d %s", rec.Code, rec.Body.String())
+	}
+	var newCookie *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == "radio_admin" {
+			newCookie = &http.Cookie{Name: c.Name, Value: c.Value}
+		}
+	}
+	if newCookie == nil {
+		t.Fatal("admin change issued no cookie")
+	}
+	rec = e.do(http.MethodGet, "/admin/settings", "", "", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("old session survived password change: %d", rec.Code)
+	}
+	rec = e.do(http.MethodGet, "/admin/settings", "", "", newCookie)
+	if rec.Code != 200 {
+		t.Fatalf("new session rejected: %d", rec.Code)
+	}
+	rec = e.do(http.MethodPost, "/admin/login",
+		url.Values{"username": {"rafael"}, "password": {"newpass"}}.Encode(),
+		"application/x-www-form-urlencoded")
+	if rec.Code != 303 {
+		t.Fatalf("login with new password => %d %s", rec.Code, rec.Body.String())
+	}
 }

@@ -47,7 +47,7 @@ func loadPage(name string) *template.Template {
 ```
 
 Pages: `station.html`, `login.html`, `admin_stations.html`, `admin_genres.html`,
-`admin_jobs.html`, `admin_station.html`.
+`admin_jobs.html`, `admin_station.html`, `admin_settings.html`.
 
 Usage:
 

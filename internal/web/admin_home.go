@@ -20,6 +20,10 @@ import (
 )
 
 func handleAdminHome(w http.ResponseWriter, r *http.Request) {
+	if !navidromeConfigured() {
+		redirectTo(w, "/admin/settings", http.StatusSeeOther)
+		return
+	}
 	redirectTo(w, "/admin/stations", http.StatusSeeOther)
 }
 
@@ -74,15 +78,19 @@ func jobsContext() (map[string]any, error) {
 	scan := ""
 	var libraryTracks any
 	libraryError := ""
-	status, scanErr := subsonic.ScanStatus(context.Background())
-	if scanErr != nil {
-		libraryTracks = nil
-		log.Printf("web: Navidrome scan status failed: %v", scanErr)
-		libraryError = "Navidrome did not answer."
+	if !navidromeConfigured() {
+		libraryError = "Navidrome is not connected yet. Configure it in Settings."
 	} else {
-		lastScan := truncRunes(pyStr(status["lastScan"]), 16)
-		scan = strings.ReplaceAll(lastScan, "T", " ")
-		libraryTracks = status["count"]
+		status, scanErr := subsonic.ScanStatus(context.Background())
+		if scanErr != nil {
+			libraryTracks = nil
+			log.Printf("web: Navidrome scan status failed: %v", scanErr)
+			libraryError = "Navidrome did not answer."
+		} else {
+			lastScan := truncRunes(pyStr(status["lastScan"]), 16)
+			scan = strings.ReplaceAll(lastScan, "T", " ")
+			libraryTracks = status["count"]
+		}
 	}
 	recent, err := jobs.Recent(conn, 10)
 	if err != nil {

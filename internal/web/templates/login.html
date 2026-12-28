@@ -1,15 +1,31 @@
-{{define "title"}}Sign in{{end}}
+{{define "title"}}{{if .setup}}Create admin{{else}}Sign in{{end}}{{end}}
 {{define "main_class"}}studio loginpage{{end}}
 {{define "body"}}
 <div class="login">
   <div class="paper">
+    {{if .setup}}
+    <h1>Create admin account</h1>
+    <p class="sub">You need to create an admin account on first use.</p>
+    <form method="post" action="/admin/setup" class="loginform">
+      <label for="username">username</label>
+      <input type="text" id="username" name="username" value="{{.username}}" autocomplete="username" autofocus required>
+      <label for="password">password</label>
+      <input type="password" id="password" name="password" autocomplete="new-password" required>
+      <label for="password_confirm">confirm password</label>
+      <input type="password" id="password_confirm" name="password_confirm" autocomplete="new-password" required>
+      <button class="primary" type="submit">Create account</button>
+    </form>
+    {{else}}
     <h1>Sign in</h1>
     <p class="sub">This side of Spica writes: stations, genres, the picker's settings.</p>
     <form method="post" action="/admin/login" class="loginform">
+      <label for="username">username</label>
+      <input type="text" id="username" name="username" value="{{.username}}" autocomplete="username" autofocus required>
       <label for="password">password</label>
-      <input type="password" id="password" name="password" autofocus required>
+      <input type="password" id="password" name="password" autocomplete="current-password" required>
       <button class="primary" type="submit">Enter</button>
     </form>
+    {{end}}
     {{if .error}}<p class="loginerror">{{.error}}</p>{{end}}
   </div>
 </div>

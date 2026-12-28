@@ -23,7 +23,10 @@ listening page and its fragments.
 
 Everything under `/admin/` requires the admin session cookie from `/admin/login`.
 Unauthenticated API calls get a JSON `401`; console pages redirect to the login form
-(GET) or return `401` (writes). The JSON operator API lives at `/admin/api/`:
+(GET) or return `401` (writes). On a fresh install there is no admin account yet:
+`POST /admin/setup` with `username`, `password` and `password_confirm` creates the first
+one (once; after that it returns `409`). Sessions last 30 days and renew while in use.
+The JSON operator API lives at `/admin/api/`:
 
 | method | path | what |
 |---|---|---|
@@ -37,6 +40,19 @@ Unauthenticated API calls get a JSON `401`; console pages redirect to the login 
 | GET | `/admin/api/genres`, `/admin/api/aliases` | the vocabulary and the operator's aliases |
 | GET | `/admin/api/coverage` | genres, years, popularity, features and embeddings |
 | GET/POST | `/admin/api/jobs` | the job list, or queue a kind |
+| GET/PUT | `/admin/api/settings/navidrome` | Navidrome connection (secrets are write-only) |
+| POST | `/admin/api/settings/navidrome/test` | test a candidate connection without saving |
+| GET/PUT | `/admin/api/settings/admin` | the admin username / change credentials |
+
+`PUT /admin/api/settings/navidrome` takes JSON with `url`, `auth` (`api_key` or
+`password`) and the matching `api_key` or `username`/`password`. Omitted fields keep the
+current value; changing the auth method requires its credential. Saving tests the
+connection, updates `state/settings.json`, re-indexes the library synchronously so every
+stored stream URL uses the new connection, and returns the rebuild summary. Secrets are
+never returned by `GET`. The same settings are editable at `/admin/settings` in the
+console; the admin account can also be cleared from the CLI with
+`docker compose run --rm picker spica admin reset`, which brings back the first-run
+setup form and invalidates existing sessions.
 
 `POST /admin/api/directive/{station}` takes JSON: `{"kind":"energy","direction":"up"}`,
 `{"kind":"energy","direction":"down"}`, `{"kind":"style"}` or `{"kind":"clear"}`.
@@ -49,7 +65,7 @@ Job kinds for `POST /admin/api/jobs` include `refresh`, `musicbrainz`, `years`,
 
 ```sh
 curl -c cookies.txt -X POST http://localhost:8030/admin/login \
-    -d 'password=your-admin-password'
+    -d 'username=your-admin-username&password=your-admin-password'
 curl -b cookies.txt -X POST http://localhost:8030/admin/api/jobs \
     -H 'Content-Type: application/json' \
     -d '{"kind": "analysis"}'

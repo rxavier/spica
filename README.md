@@ -68,14 +68,17 @@ mkdir spica && cd spica
 curl -O https://raw.githubusercontent.com/rxavier/spica/main/deploy/compose.yaml
 curl -o .env https://raw.githubusercontent.com/rxavier/spica/main/deploy/.env.example
 chmod 600 .env
-$EDITOR .env        # the three passwords, your Navidrome address, log timezone
+$EDITOR .env        # the two Icecast passwords, log timezone
 docker compose up -d
 ```
 
-Open `http://localhost:8030`; the console is at `/admin`, with the password you put in
-`SPICA_ADMIN_PASSWORD`. The first run writes `config/icecast.xml`,
-`config/stations.json` and `config/spica.liq`, and starts one station called
-**Everything** (`main`, so its stream is `/listen/main`) that plays the whole library.
+Open `http://localhost:8030`; the console is at `/admin`, where the first visit prompts
+you to create your admin username and password. Then connect Navidrome (its URL and an
+API key or username/password) on the settings page: the library is indexed synchronously
+and the analysis jobs start. Those credentials live in `state/settings.json`, not the
+environment. The first run writes `config/icecast.xml`, `config/stations.json` and
+`config/spica.liq`, and starts one station called **Everything** (`main`, so its stream
+is `/listen/main`) that plays the whole library.
 
 Give `http://localhost:8030/listen/main` to VLC, Sonos, Music Assistant or any player
 that accepts an internet radio URL. Setup details, every environment variable, reverse
@@ -115,6 +118,9 @@ each published stream. `/admin` is the console:
   with the job button behind each number.
 - **Genres** — merge/rename labels and maintain canonical alias rules; station genre
   selection follows the canonical rollup.
+- **Settings** — the Navidrome connection (URL plus an API key or username/password,
+  with a connection test and synchronous library re-index on save) and the admin
+  account. Credentials live in `state/settings.json`, not the environment.
 
 Everything the page does is also reachable over HTTP; the routes are listed in
 [HTTP API](docs/api.md).

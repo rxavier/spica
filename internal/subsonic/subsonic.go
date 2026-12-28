@@ -5,10 +5,12 @@
 // Liquidsoap a rest/stream?id=... URL. Nothing here needs Navidrome's database,
 // its storage layout, or a mount of the music tree.
 //
-// Credentials are the operator's: NAVIDROME_URL, NAVIDROME_USER, NAVIDROME_PASS.
-// Requests use Subsonic token auth (a salted md5) so the password is never in a
-// URL, which matters because the URLs it produces end up in pool files and the
-// queue file that Liquidsoap reads.
+// The connection (URL and credentials) is configured in the console and kept in
+// state/settings.json. Two auth modes are supported: an OpenSubsonic API key
+// (apiKey=nds_..., Navidrome 0.65+) and the classic username with a salted-md5
+// token. The password or key never appears in a request URL for the token auth
+// path, but API-key stream URLs carry the key because Liquidsoap fetches them
+// directly; keys are revocable per player.
 package subsonic
 
 import (
@@ -36,6 +38,7 @@ import (
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jsonval"
+	"github.com/rxavier/spica/internal/settings"
 )
 
 const (
@@ -44,7 +47,8 @@ const (
 	AlbumPage  = 500
 )
 
-var authKeys = []string{"u", "t", "s", "v", "c", "f"}
+// ErrNotConfigured means the operator has not saved a Navidrome connection yet.
+var ErrNotConfigured = errors.New("Navidrome connection is not configured")
 
 // retryable statuses mean "later".
 var retryable = map[int]bool{429: true, 500: true, 502: true, 503: true, 504: true}
@@ -61,6 +65,27 @@ type HTTPError struct {
 
 func (e *HTTPError) Error() string {
 	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
+// APIError is a Subsonic error document (HTTP 200, status "failed").
+type APIError struct {
+	Code    string
+	Message string
+}
+
+func (e *APIError) Error() string {
+	if e.Message == "" {
+		return fmt.Sprintf("Navidrome error %s", e.Code)
+	}
+	return fmt.Sprintf("Navidrome error %s: %s", e.Code, e.Message)
+}
+
+// AuthKeys returns the query keys used by one auth map, in wire order.
+func authKeysFor(auth map[string]string) []string {
+	if _, ok := auth["apiKey"]; ok {
+		return []string{"apiKey", "v", "c", "f"}
+	}
+	return []string{"u", "t", "s", "v", "c", "f"}
 }
 
 // Seams for tests (kept private; tests live in this package).
@@ -197,25 +222,81 @@ func waitForSalt(path string) (string, error) {
 	return "", lastErr
 }
 
+func resolvedBase(cfg settings.Navidrome) (string, error) {
+	if !settings.Configured(cfg) {
+		if strings.TrimSpace(cfg.URL) == "" {
+			return "", ErrNotConfigured
+		}
+		return "", settings.ValidateNavidrome(settings.NormalizeNavidrome(cfg))
+	}
+	return strings.TrimRight(strings.TrimSpace(cfg.URL), "/"), nil
+}
+
+func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
+	cfg = settings.NormalizeNavidrome(cfg)
+	if err := settings.ValidateNavidrome(cfg); err != nil {
+		if cfg.URL == "" {
+			return nil, ErrNotConfigured
+		}
+		return nil, err
+	}
+	switch cfg.Auth {
+	case settings.AuthAPIKey:
+		return map[string]string{
+			"apiKey": cfg.APIKey,
+			"v":      APIVersion,
+			"c":      Client,
+			"f":      "json",
+		}, nil
+	default:
+		salt, err := Salt()
+		if err != nil {
+			return nil, err
+		}
+		sum := md5.Sum([]byte(cfg.Password + salt))
+		return map[string]string{
+			"u": cfg.Username,
+			"t": hex.EncodeToString(sum[:]),
+			"s": salt,
+			"v": APIVersion,
+			"c": Client,
+			"f": "json",
+		}, nil
+	}
+}
+
+func loadConnection() (settings.Navidrome, string, map[string]string, error) {
+	cfg, err := settings.NavidromeSettings()
+	if err != nil {
+		return cfg, "", nil, err
+	}
+	base, err := resolvedBase(cfg)
+	if err != nil {
+		return cfg, "", nil, err
+	}
+	auth, err := authForConfig(cfg)
+	if err != nil {
+		return cfg, "", nil, err
+	}
+	return cfg, base, auth, nil
+}
+
 // Auth returns the Subsonic auth query parameters.
 func Auth() (map[string]string, error) {
-	salt, err := Salt()
+	_, _, auth, err := loadConnection()
 	if err != nil {
 		return nil, err
 	}
-	sum := md5.Sum([]byte(config.NavidromePass + salt))
-	return map[string]string{
-		"u": config.NavidromeUser,
-		"t": hex.EncodeToString(sum[:]),
-		"s": salt,
-		"v": APIVersion,
-		"c": Client,
-		"f": "json",
-	}, nil
+	return auth, nil
 }
 
-func BaseURL() string {
-	return strings.TrimRight(config.NavidromeURL, "/")
+// BaseURL returns the configured server base URL.
+func BaseURL() (string, error) {
+	cfg, err := settings.NavidromeSettings()
+	if err != nil {
+		return "", err
+	}
+	return resolvedBase(cfg)
 }
 
 // encodeOrdered mirrors Python's urllib.parse.urlencode over an ordered mapping
@@ -356,18 +437,9 @@ func truthy(v any) bool {
 
 // ---------------------------------------------------------------- API calls
 
-// Call performs one API call, returning the `subsonic-response` body. It
-// returns an error on failure (including a Subsonic error document).
-func Call(ctx context.Context, method string, params map[string]string) (map[string]any, error) {
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	auth, err := Auth()
-	if err != nil {
-		return nil, err
-	}
-	pairs := make([][2]string, 0, len(authKeys)+len(params))
-	for _, key := range authKeys {
+func authPairs(auth map[string]string, keys []string, params map[string]string) [][2]string {
+	pairs := make([][2]string, 0, len(keys)+len(params))
+	for _, key := range keys {
 		val, ok := params[key]
 		if !ok {
 			val = auth[key]
@@ -377,7 +449,7 @@ func Call(ctx context.Context, method string, params map[string]string) (map[str
 	extra := make([]string, 0, len(params))
 	for key := range params {
 		known := false
-		for _, k := range authKeys {
+		for _, k := range keys {
 			if k == key {
 				known = true
 				break
@@ -391,7 +463,16 @@ func Call(ctx context.Context, method string, params map[string]string) (map[str
 	for _, key := range extra {
 		pairs = append(pairs, [2]string{key, params[key]})
 	}
-	rawURL := fmt.Sprintf("%s/rest/%s?%s", BaseURL(), method, encodeOrdered(pairs))
+	return pairs
+}
+
+func callWith(ctx context.Context, base string, auth map[string]string, method string, params map[string]string) (map[string]any, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	keys := authKeysFor(auth)
+	pairs := authPairs(auth, keys, params)
+	rawURL := fmt.Sprintf("%s/rest/%s?%s", base, method, encodeOrdered(pairs))
 	resp, err := open(ctx, rawURL, 30*time.Second, 3)
 	if err != nil {
 		var httpErr *HTTPError
@@ -411,10 +492,22 @@ func Call(ctx context.Context, method string, params map[string]string) (map[str
 	payload := asObject(body["subsonic-response"])
 	if jsonval.PyString(payload["status"]) != "ok" {
 		errObj := asObject(payload["error"])
-		return nil, fmt.Errorf("%s: %s %s", method,
-			jsonval.PyString(errObj["code"]), jsonval.PyString(errObj["message"]))
+		return nil, fmt.Errorf("%s: %w", method, &APIError{
+			Code:    jsonval.PyString(errObj["code"]),
+			Message: jsonval.PyString(errObj["message"]),
+		})
 	}
 	return payload, nil
+}
+
+// Call performs one API call, returning the `subsonic-response` body. It
+// returns an error on failure (including a Subsonic error document).
+func Call(ctx context.Context, method string, params map[string]string) (map[string]any, error) {
+	_, base, auth, err := loadConnection()
+	if err != nil {
+		return nil, err
+	}
+	return callWith(ctx, base, auth, method, params)
 }
 
 // IterAlbums yields every album, paged. Album first, because Subsonic has no
@@ -510,19 +603,20 @@ func SongGenres(song map[string]any) []string {
 	return out
 }
 
-// StreamURL is a URL Liquidsoap can play directly. Token auth, so no password
-// in the URL.
+// StreamURL is a URL Liquidsoap can play directly. In password mode it uses
+// token auth, so no password appears; in API-key mode the key is the auth.
 func StreamURL(songID string) (string, error) {
-	auth, err := Auth()
+	_, base, auth, err := loadConnection()
 	if err != nil {
 		return "", err
 	}
-	pairs := make([][2]string, 0, len(authKeys)+1)
-	for _, key := range authKeys {
+	keys := authKeysFor(auth)
+	pairs := make([][2]string, 0, len(keys)+1)
+	for _, key := range keys {
 		pairs = append(pairs, [2]string{key, auth[key]})
 	}
 	pairs = append(pairs, [2]string{"id", songID})
-	return fmt.Sprintf("%s/rest/stream?%s", BaseURL(), encodeOrdered(pairs)), nil
+	return fmt.Sprintf("%s/rest/stream?%s", base, encodeOrdered(pairs)), nil
 }
 
 var schemeRe = regexp.MustCompile(`https?://`)
@@ -597,16 +691,17 @@ func CoverArt(ctx context.Context, coverID string, size int) ([]byte, error) {
 	if coverID == "" {
 		return []byte{}, nil
 	}
-	auth, err := Auth()
+	_, base, auth, err := loadConnection()
 	if err != nil {
 		return nil, err
 	}
-	pairs := make([][2]string, 0, len(authKeys)+2)
-	for _, key := range authKeys {
+	keys := authKeysFor(auth)
+	pairs := make([][2]string, 0, len(keys)+2)
+	for _, key := range keys {
 		pairs = append(pairs, [2]string{key, auth[key]})
 	}
 	pairs = append(pairs, [2]string{"id", coverID}, [2]string{"size", strconv.Itoa(size)})
-	rawURL := fmt.Sprintf("%s/rest/getCoverArt?%s", BaseURL(), encodeOrdered(pairs))
+	rawURL := fmt.Sprintf("%s/rest/getCoverArt?%s", base, encodeOrdered(pairs))
 	resp, err := open(ctx, rawURL, 15*time.Second, 2)
 	if err != nil {
 		var httpErr *HTTPError
@@ -679,12 +774,13 @@ func DownloadTranscoded(ctx context.Context, songID, target string, bitrate int,
 	if bitrate <= 0 {
 		bitrate = 96
 	}
-	auth, err := Auth()
+	_, base, auth, err := loadConnection()
 	if err != nil {
 		return "", err
 	}
-	pairs := make([][2]string, 0, len(authKeys)+3)
-	for _, key := range authKeys {
+	keys := authKeysFor(auth)
+	pairs := make([][2]string, 0, len(keys)+3)
+	for _, key := range keys {
 		pairs = append(pairs, [2]string{key, auth[key]})
 	}
 	pairs = append(pairs,
@@ -692,6 +788,92 @@ func DownloadTranscoded(ctx context.Context, songID, target string, bitrate int,
 		[2]string{"format", format},
 		[2]string{"maxBitRate", strconv.Itoa(bitrate)},
 	)
-	rawURL := fmt.Sprintf("%s/rest/stream?%s", BaseURL(), encodeOrdered(pairs))
+	rawURL := fmt.Sprintf("%s/rest/stream?%s", base, encodeOrdered(pairs))
 	return copyStream(ctx, rawURL, target, 120*time.Second, 2)
+}
+
+// ServerInfo is what a connection test learned about the server.
+type ServerInfo struct {
+	Type          string `json:"type,omitempty"`
+	Version       string `json:"version,omitempty"`
+	ServerVersion string `json:"server_version,omitempty"`
+	OpenSubsonic  bool   `json:"open_subsonic"`
+	APIKeyAuth    bool   `json:"api_key_auth"`
+}
+
+// TestConnection validates a candidate connection without saving it. It checks
+// the OpenSubsonic API-key extension when relevant and pings with the
+// candidate credentials, giving a readable error for the common failures.
+func TestConnection(ctx context.Context, cfg settings.Navidrome) (ServerInfo, error) {
+	cfg = settings.NormalizeNavidrome(cfg)
+	base, err := resolvedBase(cfg)
+	if err != nil {
+		return ServerInfo{}, err
+	}
+	auth, err := authForConfig(cfg)
+	if err != nil {
+		return ServerInfo{}, err
+	}
+	var info ServerInfo
+	supported, reachable := probeAPIKeyExtension(ctx, base)
+	info.APIKeyAuth = supported
+	payload, err := callWith(ctx, base, auth, "ping", nil)
+	if err != nil {
+		var apiErr *APIError
+		if errors.As(err, &apiErr) {
+			switch apiErr.Code {
+			case "44":
+				return info, errors.New("invalid or revoked Navidrome API key (error 44)")
+			case "40":
+				return info, errors.New("wrong Navidrome username or password, or too many failed logins (error 40)")
+			}
+		}
+		if cfg.Auth == settings.AuthAPIKey && reachable && !supported {
+			return info, errors.New("this server does not advertise OpenSubsonic API key login (Navidrome 0.65+ is required)")
+		}
+		return info, err
+	}
+	info.Type = jsonval.PyString(payload["type"])
+	info.Version = jsonval.PyString(payload["version"])
+	info.ServerVersion = jsonval.PyString(payload["serverVersion"])
+	info.OpenSubsonic = jsonval.Truthy(payload["openSubsonic"])
+	if cfg.Auth == settings.AuthAPIKey && reachable && !supported {
+		return info, errors.New("this server does not advertise OpenSubsonic API key login (Navidrome 0.65+ is required)")
+	}
+	return info, nil
+}
+
+func probeAPIKeyExtension(ctx context.Context, base string) (supported, reachable bool) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	q := encodeOrdered([][2]string{
+		{"v", APIVersion},
+		{"c", Client},
+		{"f", "json"},
+	})
+	rawURL := fmt.Sprintf("%s/rest/getOpenSubsonicExtensions?%s", base, q)
+	resp, err := open(ctx, rawURL, 10*time.Second, 1)
+	if err != nil {
+		return false, false
+	}
+	data, err := readAllAndClose(resp)
+	if err != nil {
+		return false, false
+	}
+	body, err := parseObject(data)
+	if err != nil {
+		return false, false
+	}
+	payload := asObject(body["subsonic-response"])
+	if jsonval.PyString(payload["status"]) != "ok" {
+		return false, false
+	}
+	for _, raw := range asSlice(payload["openSubsonicExtensions"]) {
+		ext := asObject(raw)
+		if jsonval.PyString(ext["name"]) == "apiKeyAuthentication" {
+			return true, true
+		}
+	}
+	return false, true
 }

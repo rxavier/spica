@@ -41,6 +41,7 @@
         <a href="/admin/stations"{{if hasPrefix $here "/admin/stations"}} class="on" aria-current="page"{{end}}>stations</a>
         <a href="/admin/jobs"{{if hasPrefix $here "/admin/jobs"}} class="on" aria-current="page"{{end}}>jobs</a>
         <a href="/admin/genres"{{if hasPrefix $here "/admin/genres"}} class="on" aria-current="page"{{end}}>genres</a>
+        <a href="/admin/settings"{{if hasPrefix $here "/admin/settings"}} class="on" aria-current="page"{{end}}>settings</a>
         {{/* Signing out is a normal POST: a boosted swap would leave the console's
              nav around the login form. */}}
         <form method="post" action="/admin/logout" hx-boost="false"><button class="link" type="submit">Sign out</button></form>

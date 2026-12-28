@@ -14,33 +14,34 @@ curl -o .env https://raw.githubusercontent.com/rxavier/spica/main/deploy/.env.ex
 
 ## 2. Fill in `.env`
 
-This file is where your credentials live, and it sits next to `compose.yaml`, so
-`chmod 600 .env`. Three things must change, and everything else has a working default:
+This file holds the Icecast passwords and sits next to `compose.yaml`, so `chmod 600
+.env`. Two things must change, and everything else has a working default:
 
 ```sh
-# generate the three passwords
+# generate the two Icecast passwords
 openssl rand -hex 16   # ICECAST_SOURCE_PASSWORD
 openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
-openssl rand -hex 16   # SPICA_ADMIN_PASSWORD
 ```
 
-Then set `NAVIDROME_URL`, `NAVIDROME_USER` and `NAVIDROME_PASS`. `TZ` only affects
-container log timestamps; the console shows each browser's own clock.
+`TZ` only affects container log timestamps; the console shows each browser's own clock.
 
-**Where the credentials go**, all in that one `.env`, mode 600:
+**Where the credentials go**:
 
 - `ICECAST_SOURCE_PASSWORD` — what the mixer publishes with. Written into `icecast.xml`
   on first run, so set it before the first start.
 - `ICECAST_ADMIN_PASSWORD` — Icecast's own `/admin` pages.
-- `SPICA_ADMIN_PASSWORD` — the console. Empty disables admin writes.
-- `NAVIDROME_URL`, `NAVIDROME_USER`, `NAVIDROME_PASS` — a Navidrome account for the
-  radio. The Subsonic token is minted from a salt kept in `state/` and never expires, so
-  treat a leaked stream URL like a leaked password. Give the radio its own user.
+- The Spica admin username/password and the Navidrome connection — entered in the
+  console on first visit, stored in `state/settings.json` (mode 600). The admin password
+  is stored as a bcrypt hash. The Navidrome API key or password is stored there in
+  plaintext (the radio must use it); prefer a Navidrome API key — revocable per player,
+  Navidrome 0.65+ — over your account password. Create the key in Navidrome under your
+  user menu → **Players & API keys** and give Spica its own key.
 - `MB_USER_AGENT` — optional contact string for MusicBrainz.
 
-`.env` is not quite the only place a credential lives: the radio's Subsonic token is
-derived from a salt kept in `state/` and never expires, so `state/` is worth as much as
-`.env`.
+In password mode, the radio's Subsonic token is derived from a salt kept in `state/` and
+never expires, so treat a leaked stream URL like a leaked password. `state/` holds the
+same secrets as the old `.env` did, so back it up accordingly. `config/` holds the
+station rack and `state/settings.json` is the place to recover/change the connection.
 
 `SPICA_PUBLIC_URL` matters if you will listen from another machine: it is the address
 Icecast puts in its stream URLs, and the first-run `icecast.xml` hostname is derived
@@ -57,10 +58,12 @@ The first run writes `config/icecast.xml`, `config/stations.json` and
 `config/spica.liq`, and starts one station called **Everything** (id `main`) that plays
 the whole library. Nothing else is required.
 
-Open `http://localhost:8030` for the radio, `http://localhost:8030/admin` for the
-console (password: `SPICA_ADMIN_PASSWORD`), and give `http://localhost:8030/listen/main`
-to VLC, Sonos or Music Assistant — that URL opens the stream on demand and survives a
-bitrate change.
+Open `http://localhost:8030` for the radio and `http://localhost:8030/admin` for the
+console. The first visit asks you to create the admin username and password, then lands
+on the Navidrome connection page. Enter the server URL and either an API key or
+username/password; saving tests the connection, re-indexes the library synchronously and
+starts the analysis jobs. Give `http://localhost:8030/listen/main` to VLC, Sonos or
+Music Assistant — that URL opens the stream on demand and survives a bitrate change.
 
 A station can publish MP3 (192), Opus (128) and FLAC, as switches under **Stations**
 in the console. Each gets its own URL:
@@ -73,19 +76,19 @@ http://localhost:8030/listen/main/flac
 
 ## 4. Teach it your library
 
-In the admin:
+Connecting Navidrome on the settings page pages the library into a local index
+synchronously and queues the analysis jobs; the connected screen points you at **Jobs**
+for progress. You can create your first station in **Stations** straight away, but wait
+for analysis to finish for better station definitions and picker behavior. Then:
 
-1. **Jobs** → *Recheck the library now*. It pages your Navidrome library into a
-   local index; a few seconds per thousand tracks.
-2. **Genres** → wait for a *MusicBrainz genres* job, then merge and rename labels
+1. **Genres** → wait for a *MusicBrainz genres* job, then merge and rename labels
    until the list makes sense to you.
-3. **Stations** → edit **Everything** or add another, open the **Tracks** tab, tick the
+2. **Stations** → edit **Everything** or add another, open the **Tracks** tab, tick the
    genres it should play, and add artists that walk outside them.
-4. **Jobs** → *Fetch years*, then *Analyze*. The years job resolves each
-   album's first release (a name search when the tags have no MusicBrainz id); the
-   analysis job downloads the ranker weights into `state/models/`, uses the
-   extractor built into the worker image, then backfills. Progress and both coverage
-   numbers are on the same page.
+3. **Jobs** → progress and coverage are shown there; the years job resolves each
+   album's first release, and the analysis job downloads the ranker weights into
+   `state/models/`, uses the extractor built into the worker image, then backfills.
+   Use **Recheck the library now** whenever you want to refresh the index.
 
 ## Audio analysis
 
@@ -250,8 +253,6 @@ rack and is edited in the console.
 
 | variable | default | what |
 |---|---|---|
-| `NAVIDROME_URL` / `_USER` / `_PASS` | — | the Subsonic API (required) |
-| `SPICA_ADMIN_PASSWORD` | — | console password; empty disables writes |
 | `ICECAST_SOURCE_PASSWORD` | — | Icecast source password (the mixer) |
 | `ICECAST_ADMIN_PASSWORD` | generated | Icecast's own admin pages, first run |
 | `TZ` | `UTC` | container log timestamps; the console uses each browser's clock |
@@ -348,7 +349,18 @@ to roughly 20k airings; the pick log keeps its newest 2,500 picks (about a week)
 cut back once it passes 25 MB, so it holds up to roughly 6,000 picks. The picker only
 needs the last few dozen picks, so the tails are the whole working set.
 
-`config/` and `state/` are bind mounts, so a backup is a `tar` of those two directories.
+`state/settings.json` holds the admin hash and the Navidrome connection (including its
+API key or password) with mode 600. `config/` and `state/` are bind mounts, so a backup
+is a `tar` of those two directories.
+
+Forgot the admin password? Clear the admin account, then open `/admin/login` again to
+create a new one:
+
+```sh
+docker compose run --rm picker spica admin reset
+```
+
+This leaves `state/settings.json`'s Navidrome connection and the library index alone.
 The index is disposable; the feature store is hours of CPU, so a backup should include
 `state/analysis.db` (or accept a re-analysis) and `config/`. Deleting `analysis.db` is
 safe: the analyzer treats it as missing and the stations fall back to random until the
