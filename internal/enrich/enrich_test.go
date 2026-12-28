@@ -606,7 +606,10 @@ func TestMBArtistGenresPaths(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(config.ConfigDir, "artist-mbids.json"), []byte(pins), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		overrides := ArtistOverrides()
+		overrides, err := ArtistOverrides()
+		if err != nil {
+			t.Fatal(err)
+		}
 		if overrides[genres.Fold("Frost*")] != "frost-id" ||
 			overrides[genres.Fold("AC/DC")] != "acdc-id" ||
 			overrides[genres.Fold("frost*")] != "frost-id" {
@@ -637,11 +640,44 @@ func TestReleaseTitlesDoesNotRetryAtopMBGet(t *testing.T) {
 		calls++
 		return nil, errors.New("down")
 	}
-	if got := releaseTitles(context.Background(), "artist-id"); len(got) != 0 {
-		t.Fatalf("releaseTitles = %v", got)
+	if got, err := releaseTitles(context.Background(), "artist-id"); err == nil || len(got) != 0 {
+		t.Fatalf("releaseTitles = %v, %v", got, err)
 	}
 	if calls != 1 {
 		t.Fatalf("releaseTitles made %d calls, want 1", calls)
+	}
+}
+
+func TestArtistGenresDisambiguationFetchErrorIsNotDefinitiveEmpty(t *testing.T) {
+	isolate(t)
+	MBGet = func(rawURL string) (any, error) {
+		switch {
+		case strings.Contains(rawURL, "/artist?"):
+			return map[string]any{"artists": []any{
+				map[string]any{"id": "a1", "name": "Band", "score": json.Number("95")},
+				map[string]any{"id": "a2", "name": "Band", "score": json.Number("90")},
+			}}, nil
+		case strings.Contains(rawURL, "release-groups"):
+			return nil, errors.New("release lookup failed")
+		}
+		return nil, errors.New("unexpected " + rawURL)
+	}
+	if info, err := MBArtistGenresContext(context.Background(), "Band", []string{"Record"}, ""); err == nil || info != nil {
+		t.Fatalf("ambiguous fetch error returned %#v, %v", info, err)
+	}
+}
+
+func TestCorruptArtistOverridesFailsClosed(t *testing.T) {
+	isolate(t)
+	path := filepath.Join(config.ConfigDir, "artist-mbids.json")
+	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ArtistOverrides(); err == nil {
+		t.Fatal("corrupt artist-mbids.json was treated as no pins")
+	}
+	if info, err := MBArtistGenresContext(context.Background(), "Band", nil, "mbid"); err == nil || info != nil {
+		t.Fatalf("corrupt pins returned %#v, %v", info, err)
 	}
 }
 
@@ -728,19 +764,19 @@ func TestSchemaAndMBIDCache(t *testing.T) {
 	if err := EnsureSchema(conn); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := CachedMBID(conn, "Band"); ok {
-		t.Fatal("unexpected cached mbid")
+	if _, ok, err := CachedMBID(conn, "Band"); err != nil || ok {
+		t.Fatalf("unexpected cached mbid: ok=%v err=%v", ok, err)
 	}
 	if err := RememberMBIDAt(conn, "Band", "mbid-1", "subsonic", 123); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := CachedMBID(conn, "Band"); !ok || got != "mbid-1" {
-		t.Fatalf("cached = %q %v", got, ok)
+	if got, ok, err := CachedMBID(conn, "Band"); err != nil || !ok || got != "mbid-1" {
+		t.Fatalf("cached = %q %v %v", got, ok, err)
 	}
 	if err := RememberMBID(conn, "Band", "mbid-2", "musicbrainz"); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok := CachedMBID(conn, "Band"); !ok || got != "mbid-2" {
-		t.Fatalf("upserted = %q %v", got, ok)
+	if got, ok, err := CachedMBID(conn, "Band"); err != nil || !ok || got != "mbid-2" {
+		t.Fatalf("upserted = %q %v %v", got, ok, err)
 	}
 }

@@ -113,17 +113,24 @@ func throttleContext(ctx context.Context, bucket string, minInterval time.Durati
 	}
 	throttleMu.Lock()
 	now := Now()
+	slot := now
 	if last, ok := lastCall[bucket]; ok {
-		if wait := minInterval - now.Sub(last); wait > 0 {
-			throttleMu.Unlock()
-			if err := sleepCtx(ctx, wait); err != nil {
-				return err
-			}
-			throttleMu.Lock()
+		if next := last.Add(minInterval); next.After(slot) {
+			slot = next
 		}
 	}
-	lastCall[bucket] = Now()
+	lastCall[bucket] = slot
 	throttleMu.Unlock()
+	if wait := slot.Sub(now); wait > 0 {
+		if err := sleepCtx(ctx, wait); err != nil {
+			throttleMu.Lock()
+			if lastCall[bucket].Equal(slot) {
+				delete(lastCall, bucket)
+			}
+			throttleMu.Unlock()
+			return err
+		}
+	}
 	return nil
 }
 
@@ -617,12 +624,15 @@ func EnsureSchema(conn *sql.DB) error {
 }
 
 // CachedMBID returns the cached MusicBrainz id for an artist name, if any.
-func CachedMBID(conn *sql.DB, name string) (string, bool) {
+func CachedMBID(conn *sql.DB, name string) (string, bool, error) {
 	mbid, err := store.CachedMBID(conn, name)
-	if err != nil || mbid == nil {
-		return "", false
+	if err != nil {
+		return "", false, err
 	}
-	return *mbid, true
+	if mbid == nil {
+		return "", false, nil
+	}
+	return *mbid, true, nil
 }
 
 // RememberMBID stores an artist name -> MusicBrainz id mapping.
@@ -711,33 +721,38 @@ func cloneOverrides(src map[string]string) map[string]string {
 
 // ArtistOverrides reads operator pins ($SPICA_CONFIG/artist-mbids.json):
 // folded artist name -> MusicBrainz id. The parsed map is cached by file
-// identity so lookups do not reread the file per artist.
-func ArtistOverrides() map[string]string {
+// identity so lookups do not reread the file per artist. A missing file means
+// no pins; an unreadable or malformed file is an error rather than silently
+// dropping the operator's overrides.
+func ArtistOverrides() (map[string]string, error) {
 	path := filepath.Join(config.ConfigDir, artistIDsFile)
 	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return map[string]string{}, nil
+	}
 	if err != nil {
-		return map[string]string{}
+		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 	overridesMu.Lock()
 	if overridesCache != nil && overridesPath == path &&
 		overridesMtime == info.ModTime().UnixNano() && overridesSize == info.Size() {
 		out := cloneOverrides(overridesCache)
 		overridesMu.Unlock()
-		return out
+		return out, nil
 	}
 	overridesMu.Unlock()
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return map[string]string{}
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	out := map[string]string{}
 	var raw any
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return out
+		return nil, fmt.Errorf("parse %s: %w", path, err)
 	}
 	obj, ok := raw.(map[string]any)
 	if !ok {
-		return out
+		return nil, fmt.Errorf("parse %s: expected a JSON object", path)
 	}
 	for k, v := range obj {
 		if !pyTruthy(v) {
@@ -751,14 +766,14 @@ func ArtistOverrides() map[string]string {
 	overridesSize = info.Size()
 	overridesCache = cloneOverrides(out)
 	overridesMu.Unlock()
-	return out
+	return out, nil
 }
 
-func releaseTitles(ctx context.Context, mbid string) map[string]bool {
+func releaseTitles(ctx context.Context, mbid string) (map[string]bool, error) {
 	rawURL := fmt.Sprintf("%s/artist/%s?inc=release-groups&limit=100&fmt=json", MBBaseURL, mbid)
 	data, err := fetchMB(ctx, rawURL)
 	if err != nil {
-		return map[string]bool{}
+		return nil, err
 	}
 	out := map[string]bool{}
 	for _, item := range asSlice(asMap(data)["release-groups"]) {
@@ -768,7 +783,7 @@ func releaseTitles(ctx context.Context, mbid string) map[string]bool {
 			out[genres.Fold(jsonval.PyString(title))] = true
 		}
 	}
-	return out
+	return out, nil
 }
 
 // MBArtistGenresContext returns MusicBrainz genres for an artist, most voted
@@ -781,13 +796,17 @@ func MBArtistGenresContext(ctx context.Context, artist string, albums []string, 
 	if artist == "" {
 		return nil, nil
 	}
-	override := ArtistOverrides()[genres.Fold(artist)]
+	overrides, err := ArtistOverrides()
+	if err != nil {
+		return nil, err
+	}
+	override := overrides[genres.Fold(artist)]
 	name := artist
 	if override != "" {
 		mbid = override
 	}
 	if mbid != "" {
-		if err := sleepCtx(ctx, ArtistPause); err != nil {
+		if err := throttleContext(ctx, "mb", ArtistPause); err != nil {
 			return nil, err
 		}
 	} else {
@@ -823,10 +842,13 @@ func MBArtistGenresContext(ctx context.Context, artist string, albums []string, 
 			var best map[string]any
 			bestOverlap := 0
 			for _, hit := range hits {
-				if err := sleepCtx(ctx, ArtistPause); err != nil {
+				if err := throttleContext(ctx, "mb", ArtistPause); err != nil {
 					return nil, err
 				}
-				titles := releaseTitles(ctx, strOrEmpty(hit["id"]))
+				titles, err := releaseTitles(ctx, strOrEmpty(hit["id"]))
+				if err != nil {
+					return nil, err
+				}
 				overlap := 0
 				for title := range wanted {
 					if titles[title] {
@@ -851,7 +873,7 @@ func MBArtistGenresContext(ctx context.Context, artist string, albums []string, 
 		} else {
 			name = artist
 		}
-		if err := sleepCtx(ctx, ArtistPause); err != nil {
+		if err := throttleContext(ctx, "mb", ArtistPause); err != nil {
 			return nil, err
 		}
 	}

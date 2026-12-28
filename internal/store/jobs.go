@@ -48,6 +48,13 @@ func EnsureJobSchema(conn *sql.DB) error {
 		if _, err := tx.Exec("CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status)"); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(`CREATE TABLE IF NOT EXISTS job_leases (
+    job_id       INTEGER PRIMARY KEY,
+    owner        TEXT NOT NULL,
+    heartbeat_at INTEGER NOT NULL
+)`); err != nil {
+			return err
+		}
 		// Older builds could race jobs.Create and leave more than one pending
 		// row of a kind. Keep the oldest so the unique guard can be installed.
 		var indexed int
@@ -164,18 +171,61 @@ func CreateJob(conn *sql.DB, kind string, createdAt int64) (int64, error) {
 }
 
 // ClaimJob atomically takes the oldest queued job, returning nil when none.
-func ClaimJob(conn *sql.DB, startedAt int64) (*Job, error) {
-	row := conn.QueryRow(
-		`UPDATE jobs SET status = 'running', started_at = ?
-           WHERE id = (SELECT id FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1)
-             AND status = 'queued'
-           RETURNING *`,
-		startedAt)
-	job, err := scanJob(row)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
+// When owner is supplied, a lease row is recorded so other workers can tell a
+// live job from one interrupted by a crash.
+func ClaimJob(conn *sql.DB, startedAt int64, owners ...string) (*Job, error) {
+	owner := ""
+	if len(owners) > 0 {
+		owner = owners[0]
 	}
-	return job, err
+	var job *Job
+	err := withTx(conn, func(tx *sql.Tx) error {
+		row := tx.QueryRow(
+			`UPDATE jobs SET status = 'running', started_at = ?
+               WHERE id = (SELECT id FROM jobs WHERE status = 'queued' ORDER BY id LIMIT 1)
+                 AND status = 'queued'
+               RETURNING *`,
+			startedAt)
+		claimed, err := scanJob(row)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if owner != "" {
+			if _, err := tx.Exec(
+				`INSERT INTO job_leases (job_id, owner, heartbeat_at) VALUES (?, ?, ?)
+                 ON CONFLICT(job_id) DO UPDATE SET owner = excluded.owner, heartbeat_at = excluded.heartbeat_at`,
+				claimed.ID, owner, startedAt); err != nil {
+				return err
+			}
+		}
+		job = claimed
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return job, nil
+}
+
+// TouchLease refreshes a running job's lease heartbeat.
+func TouchLease(conn *sql.DB, jobID int64, owner string, at int64) error {
+	res, err := conn.Exec(
+		"UPDATE job_leases SET heartbeat_at = ? WHERE job_id = ? AND owner = ?",
+		at, jobID, owner)
+	if err != nil {
+		return err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return errors.New("job lease not held")
+	}
+	return nil
 }
 
 // ProgressJob updates a running job's done/total counters.
@@ -185,21 +235,32 @@ func ProgressJob(conn *sql.DB, jobID int64, done, total int) error {
 	return err
 }
 
-// FinishJob marks a job done with its result payload.
+// FinishJob marks a running job done with its result payload and drops its lease.
 func FinishJob(conn *sql.DB, jobID, finishedAt int64, result string) error {
-	_, err := conn.Exec(
-		"UPDATE jobs SET status = 'done', finished_at = ?, message = '', result = ?"+
-			" WHERE id = ?",
-		finishedAt, result, jobID)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(
+			"UPDATE jobs SET status = 'done', finished_at = ?, message = '', result = ?"+
+				" WHERE id = ? AND status = 'running'",
+			finishedAt, result, jobID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM job_leases WHERE job_id = ?", jobID)
+		return err
+	})
 }
 
-// FailJob marks a job failed with a message.
+// FailJob marks a running job failed with a message and drops its lease.
 func FailJob(conn *sql.DB, jobID, finishedAt int64, message string) error {
-	_, err := conn.Exec(
-		"UPDATE jobs SET status = 'failed', finished_at = ?, message = ? WHERE id = ?",
-		finishedAt, message, jobID)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(
+			"UPDATE jobs SET status = 'failed', finished_at = ?, message = ?"+
+				" WHERE id = ? AND status = 'running'",
+			finishedAt, message, jobID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM job_leases WHERE job_id = ?", jobID)
+		return err
+	})
 }
 
 // LastJob returns the most recent job of a kind, whatever its status.
@@ -234,18 +295,48 @@ func RecentJobs(conn *sql.DB, limit int) ([]Job, error) {
 		}, limit)
 }
 
-// RequeueRunningJobs puts running jobs back in the queue, returning the count.
-func RequeueRunningJobs(conn *sql.DB) (int, error) {
-	res, err := conn.Exec(
-		"UPDATE jobs SET status = 'queued', started_at = NULL WHERE status = 'running'")
+// RequeueJob puts one interrupted running job back in the queue and drops its lease.
+func RequeueJob(conn *sql.DB, jobID int64) error {
+	return withTx(conn, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(
+			"UPDATE jobs SET status = 'queued', started_at = NULL, message = ''"+
+				" WHERE id = ? AND status = 'running'", jobID); err != nil {
+			return err
+		}
+		_, err := tx.Exec("DELETE FROM job_leases WHERE job_id = ?", jobID)
+		return err
+	})
+}
+
+// RequeueStaleJobs puts running jobs with no fresh lease heartbeat back in the
+// queue, returning the count. A live worker's heartbeat keeps its job untouched.
+func RequeueStaleJobs(conn *sql.DB, now, staleAfter int64) (int, error) {
+	cutoff := now - staleAfter
+	var n int
+	err := withTx(conn, func(tx *sql.Tx) error {
+		res, err := tx.Exec(
+			`UPDATE jobs SET status = 'queued', started_at = NULL, message = ''
+               WHERE status = 'running'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM job_leases l
+                    WHERE l.job_id = jobs.id AND l.heartbeat_at >= ?
+                 )`, cutoff)
+		if err != nil {
+			return err
+		}
+		affected, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		n = int(affected)
+		_, err = tx.Exec(`DELETE FROM job_leases
+            WHERE job_id NOT IN (SELECT id FROM jobs WHERE status = 'running')`)
+		return err
+	})
 	if err != nil {
 		return 0, err
 	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return 0, err
-	}
-	return int(n), nil
+	return n, nil
 }
 
 // CoverageCounts returns the raw coverage counts for the playable library.

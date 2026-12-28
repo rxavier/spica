@@ -2,7 +2,10 @@ package worker
 
 import (
 	"context"
+	"crypto/rand"
 	"database/sql"
+	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -30,7 +33,42 @@ const (
 	ModelScanS  = 900
 	ModelRetryS = 900
 	RetryS      = 3600
+	LeaseHeartS = 15
+	LeaseStaleS = 120
+	LeaseScanS  = 30
 )
+
+func newWorkerID() string {
+	var raw [8]byte
+	if _, err := rand.Read(raw[:]); err == nil {
+		return hex.EncodeToString(raw[:])
+	}
+	return fmt.Sprintf("worker-%d-%d", os.Getpid(), time.Now().UnixNano())
+}
+
+func startLeaseHeartbeat(ctx context.Context, conn *sql.DB, jobID int64, owner string, logf func(string)) func() {
+	leaseCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(time.Duration(LeaseHeartS) * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-leaseCtx.Done():
+				return
+			case <-ticker.C:
+				if err := store.TouchLease(conn, jobID, owner, time.Now().Unix()); err != nil && logf != nil {
+					logf("worker lease: " + err.Error())
+				}
+			}
+		}
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
 
 var Handlers = map[string]Handler{
 	"refresh":     RunRefresh,
@@ -103,7 +141,10 @@ func analysisDue(conn *sql.DB) bool {
 	analysisUnavailable = false
 	backlog := func() (int, error) {
 		fs, err := features.Connect("", false, true)
-		if err != nil || fs == nil {
+		if err != nil {
+			return 0, fmt.Errorf("open feature store: %w", err)
+		}
+		if fs == nil {
 			return store.LibrarySize(conn, true)
 		}
 		defer fs.Close()
@@ -112,14 +153,20 @@ func analysisDue(conn *sql.DB) bool {
 			return 0, err
 		}
 		version := ""
-		if id, err := models.TaggerModelID(config.TaggerDir); err == nil && id != "" {
+		id, err := models.TaggerModelID(config.TaggerDir)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return 0, fmt.Errorf("resolve tagger model: %w", err)
+		}
+		if err == nil && id != "" {
 			version = features.TagVersion(id)
 		}
 		tagsPending := 0
 		if version != "" {
-			if n, err := features.PendingTags(fs, version); err == nil {
-				tagsPending = n
+			n, err := features.PendingTags(fs, version)
+			if err != nil {
+				return 0, fmt.Errorf("count pending tags: %w", err)
 			}
+			tagsPending = n
 		}
 		rows, err := features.Todo(conn, fs, -1, "", pending)
 		if err != nil {
@@ -477,9 +524,15 @@ func MainContext(ctx context.Context) int {
 		fmt.Printf("worker: %v\n", err)
 		return 1
 	}
-	if stale, err := store.RequeueRunningJobs(conn); err == nil && stale > 0 {
-		fmt.Printf("%d interrupted job(s) queued again\n", stale)
+	owner := newWorkerID()
+	requeueStale := func(now int64) {
+		if stale, err := store.RequeueStaleJobs(conn, now, LeaseStaleS); err != nil {
+			fmt.Printf("could not requeue stale jobs: %v\n", err)
+		} else if stale > 0 {
+			fmt.Printf("%d stale job(s) queued again\n", stale)
+		}
 	}
+	requeueStale(time.Now().Unix())
 	if err := features.EnsureExistingStore(); err != nil {
 		fmt.Printf("analysis store migration: %v\n", err)
 	}
@@ -488,6 +541,7 @@ func MainContext(ctx context.Context) int {
 	lastStale := int64(0)
 	lastIdle := int64(0)
 	lastModels := int64(0)
+	lastLeaseScan := time.Now().Unix()
 	seen := map[string]int{}
 	for _, f := range Followups {
 		if n, err := f.counter(conn); err == nil {
@@ -501,6 +555,10 @@ func MainContext(ctx context.Context) int {
 			return 0
 		}
 		now := time.Now().Unix()
+		if now-lastLeaseScan >= LeaseScanS {
+			lastLeaseScan = now
+			requeueStale(now)
+		}
 		if now-lastStale > int64(config.RefreshCheckS) {
 			lastStale = now
 			why, err := StaleReason(conn)
@@ -515,7 +573,7 @@ func MainContext(ctx context.Context) int {
 				}
 			}
 		}
-		job, err := jobs.Claim(conn)
+		job, err := jobs.Claim(conn, owner)
 		if err != nil {
 			fmt.Printf("could not claim a job: %v\n", err)
 			if sleepCtx(ctx, PollSeconds) {
@@ -553,6 +611,7 @@ func MainContext(ctx context.Context) int {
 			}
 			continue
 		}
+		stopLease := startLeaseHeartbeat(ctx, conn, jobID, owner, func(s string) { log.Print(s) })
 		err = func() (runErr error) {
 			defer func() {
 				if r := recover(); r != nil {
@@ -562,7 +621,15 @@ func MainContext(ctx context.Context) int {
 			result, runErr = handler(ctx, conn, jobID, func(s string) { log.Print(s) })
 			return runErr
 		}()
-		if err != nil {
+		stopLease()
+		if err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled)) {
+			result = nil
+			if qerr := jobs.Requeue(conn, jobID); qerr != nil {
+				fmt.Printf("job %d %s: interrupted (could not requeue: %v)\n", jobID, kind, qerr)
+			} else {
+				fmt.Printf("job %d %s: interrupted\n", jobID, kind)
+			}
+		} else if err != nil {
 			if failErr := jobs.Fail(conn, jobID, err.Error()); failErr != nil {
 				fmt.Printf("job %d %s: FAILED %v (could not record failure: %v)\n", jobID, kind, err, failErr)
 			} else {
@@ -575,9 +642,15 @@ func MainContext(ctx context.Context) int {
 		}
 		if jobs.Sliced[kind] && result != nil {
 			if rem, ok := result["remaining"].(int); ok && rem > 0 {
-				QueueFollowups(conn, seen)
-				if _, err := jobs.Create(conn, kind); err != nil {
-					fmt.Printf("job %d %s: could not requeue: %v\n", jobID, kind, err)
+				transient := false
+				if failed, ok := result["failed"].(int); ok && failed > 0 {
+					transient = true
+				}
+				if !transient {
+					QueueFollowups(conn, seen)
+					if _, err := jobs.Create(conn, kind); err != nil {
+						fmt.Printf("job %d %s: could not requeue: %v\n", jobID, kind, err)
+					}
 				}
 			}
 		}

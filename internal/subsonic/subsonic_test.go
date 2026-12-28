@@ -432,6 +432,23 @@ func TestDownloadAndTranscoded(t *testing.T) {
 	}
 }
 
+func TestDownloadRejectsSubsonicErrorDocument(t *testing.T) {
+	setupConfig(t, "")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"subsonic-response": {"status": "failed", "error": {"code": 40, "message": "bad creds"}}}`))
+	}))
+	defer srv.Close()
+	setSubsonic(t, srv.URL, "u", "p")
+	target := filepath.Join(t.TempDir(), "track.flac")
+	_, err := Download(context.Background(), "song-1", target)
+	if err == nil || !strings.Contains(err.Error(), "40") || !strings.Contains(err.Error(), "bad creds") {
+		t.Fatalf("err = %v, want APIError", err)
+	}
+	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("error document was written to %s: %v", target, statErr)
+	}
+}
+
 func TestSaltCreateDoesNotOverwriteExisting(t *testing.T) {
 	setupConfig(t, "http://example")
 	path := filepath.Join(config.StateDir, ".subsonic-salt")

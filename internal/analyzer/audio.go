@@ -2,7 +2,6 @@
 package analyzer
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha1"
 	"encoding/hex"
@@ -85,46 +84,70 @@ func sha1File(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
-func download(url, target string, timeout time.Duration) error {
+func download(ctx context.Context, url, target string, timeout time.Duration) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if _, err := os.Stat(target); err == nil {
 		return nil
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
+	dir := filepath.Dir(target)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	part := target + ".part"
-	client := &http.Client{Timeout: timeout}
-	resp, err := client.Get(url)
+	part, err := os.CreateTemp(dir, "."+filepath.Base(target)+".part-*")
 	if err != nil {
+		return err
+	}
+	partName := part.Name()
+	cleanup := func() {
+		_ = part.Close()
+		_ = os.Remove(partName)
+	}
+	reqCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, url, nil)
+	if err != nil {
+		cleanup()
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		cleanup()
 		return err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != 200 {
+		cleanup()
 		return fmt.Errorf("download %s: HTTP %d", url, resp.StatusCode)
 	}
-	f, err := os.Create(part)
-	if err != nil {
+	if _, err := io.Copy(part, resp.Body); err != nil {
+		cleanup()
 		return err
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		f.Close()
-		os.Remove(part)
+	if err := part.Close(); err != nil {
+		_ = os.Remove(partName)
 		return err
 	}
-	if err := f.Close(); err != nil {
-		os.Remove(part)
+	if err := os.Rename(partName, target); err != nil {
+		_ = os.Remove(partName)
 		return err
 	}
-	return os.Rename(part, target)
+	return nil
 }
 
 // Fetch downloads and verifies the extractor binary on first use.
 func Fetch(directory string, log func(string)) (string, error) {
+	return FetchContext(context.Background(), directory, log)
+}
+
+// FetchContext is Fetch with caller cancellation.
+func FetchContext(ctx context.Context, directory string, log func(string)) (string, error) {
 	if log == nil {
 		log = func(string) {}
 	}
 	binary := filepath.Join(directory, BinaryName)
-	if info, err := os.Stat(binary); err == nil && !info.IsDir() {
+	if info, err := os.Stat(binary); err == nil && !info.IsDir() && info.Size() > 0 {
 		return binary, nil
 	}
 	m, err := machine()
@@ -134,7 +157,7 @@ func Fetch(directory string, log func(string)) (string, error) {
 	spec := archives[m]
 	archive := filepath.Join(directory, spec.name)
 	log("extractor: downloading " + spec.name)
-	if err := download(baseURL+spec.name, archive, 120*time.Second); err != nil {
+	if err := download(ctx, baseURL+spec.name, archive, 120*time.Second); err != nil {
 		return "", &ExtractorError{err.Error()}
 	}
 	actual, err := sha1File(archive)
@@ -145,18 +168,48 @@ func Fetch(directory string, log func(string)) (string, error) {
 		os.Remove(archive)
 		return "", &ExtractorError{fmt.Sprintf("%s: sha1 %s, expected %s", spec.name, actual, spec.sha1)}
 	}
-	if err := extractTarGz(archive, directory); err != nil {
+	staging, err := os.MkdirTemp(directory, ".extract-*")
+	if err != nil {
 		return "", &ExtractorError{err.Error()}
+	}
+	defer os.RemoveAll(staging)
+	if err := extractTarGz(archive, staging); err != nil {
+		return "", &ExtractorError{err.Error()}
+	}
+	staged := filepath.Join(staging, BinaryName)
+	info, err := os.Stat(staged)
+	if err != nil || info.IsDir() || info.Size() == 0 {
+		return "", &ExtractorError{fmt.Sprintf("%s did not contain %s", spec.name, BinaryName)}
 	}
 	os.Remove(archive)
-	if err := os.Chmod(binary, 0o755); err != nil {
+	if err := os.Chmod(staged, 0o755); err != nil {
 		return "", &ExtractorError{err.Error()}
 	}
-	if _, err := os.Stat(binary); err != nil {
-		return "", &ExtractorError{fmt.Sprintf("%s did not contain %s", spec.name, BinaryName)}
+	if err := os.Rename(staged, binary); err != nil {
+		return "", &ExtractorError{err.Error()}
 	}
 	return binary, nil
 }
+
+type tailBuffer struct {
+	max int
+	buf []byte
+}
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	n := len(p)
+	if n >= b.max {
+		b.buf = append(b.buf[:0], p[n-b.max:]...)
+		return n, nil
+	}
+	if overflow := len(b.buf) + n - b.max; overflow > 0 {
+		b.buf = append(b.buf[:0], b.buf[overflow:]...)
+	}
+	b.buf = append(b.buf, p...)
+	return n, nil
+}
+
+func (b *tailBuffer) Bytes() []byte { return b.buf }
 
 func CheckVersion(doc map[string]any) error {
 	metadata, _ := doc["metadata"].(map[string]any)
@@ -182,10 +235,15 @@ func RunContext(parent context.Context, binary, audio, output string, timeout ti
 	ctx, cancel := context.WithTimeout(parent, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, binary, audio, output)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	cmd.WaitDelay = 5 * time.Second
+	stdout := &tailBuffer{max: 8192}
+	stderr := &tailBuffer{max: 8192}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	exitCode := 0
 	if err != nil {
 		var ee *exec.ExitError

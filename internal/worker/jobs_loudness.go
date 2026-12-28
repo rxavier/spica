@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -18,6 +19,26 @@ import (
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
+var (
+	errLoudnessDownload = errors.New("loudness download")
+	errLoudnessTemp     = errors.New("loudness temp file")
+	errLoudnessStore    = errors.New("loudness store write")
+)
+
+func permanentLoudnessError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, cues.ErrNoFFmpeg) || errors.Is(err, errLoudnessStore) || errors.Is(err, errLoudnessTemp) {
+		return false
+	}
+	if errors.Is(err, errLoudnessDownload) {
+		var httpErr *subsonic.HTTPError
+		return errors.As(err, &httpErr) && (httpErr.StatusCode == 404 || httpErr.StatusCode == 410)
+	}
+	return true
+}
+
 // RunLoudness scans tracks for the compact loudness data used by the picker's
 // cue calculation and gain. It is a one-time pass per track (and once per scan
 // version); station policies are applied later without touching audio.
@@ -29,8 +50,11 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return map[string]any{"tracks": 0, "note": "ffmpeg is not available; loudness scans skipped"}, nil
 	}
 	featureStore, err := features.Connect("", true, false)
-	if err != nil || featureStore == nil {
-		return map[string]any{"tracks": 0, "note": "could not open the feature store"}, nil
+	if err != nil {
+		return nil, fmt.Errorf("open feature store: %w", err)
+	}
+	if featureStore == nil {
+		return nil, errors.New("open feature store: unavailable")
 	}
 	defer featureStore.Close()
 	rows, err := features.LoudnessTodo(conn, featureStore, config.AnalysisSlice, cues.LoudnessVersion)
@@ -64,6 +88,7 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		progressMu sync.Mutex
 		firstErr   string
 		failed     int
+		skipped    int
 		done       int
 		completed  int
 	)
@@ -74,9 +99,14 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 			defer wg.Done()
 			for t := range taskCh {
 				err := loudnessOne(ctx, featureStore, &storeMu, t.ID, t.Suffix)
+				permanent := permanentLoudnessError(ctx, err)
 				progressMu.Lock()
 				if err != nil {
-					failed++
+					if permanent {
+						skipped++
+					} else {
+						failed++
+					}
 					if firstErr == "" {
 						firstErr = t.ID + ": " + err.Error()
 					}
@@ -90,10 +120,10 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 				if err != nil {
 					msg := err.Error()
 					log("loudness: " + t.ID + ": " + msg)
-					// A broken download or unreadable file would otherwise keep
-					// coming back in every slice. Record it like a silent track's
-					// analysis skip; a new LoudnessVersion retries it.
-					if ctx.Err() == nil {
+					// Permanent per-track failures (missing/unsupported audio) are
+					// recorded as skips so they do not come back in every slice;
+					// transient download/store/ffmpeg failures stay retryable.
+					if permanent && ctx.Err() == nil {
 						storeMu.Lock()
 						saveErr := features.SaveSkip(featureStore, t.ID, msg, cues.LoudnessVersion)
 						storeMu.Unlock()
@@ -131,15 +161,22 @@ doneTasks:
 			return nil, err
 		}
 	}
-	if done == 0 && failed > 0 && len(remaining) == 0 {
+	if failed > 0 {
 		detail := firstErr
 		if detail == "" {
 			detail = "unknown error"
 		}
-		return nil, fmt.Errorf("no track loudness could be scanned (%d failed): %s", failed, detail)
+		return nil, fmt.Errorf("%d track(s) failed: %s", failed, detail)
+	}
+	if done == 0 && skipped > 0 && len(remaining) == 0 {
+		detail := firstErr
+		if detail == "" {
+			detail = "unknown error"
+		}
+		return nil, fmt.Errorf("no track loudness could be scanned (%d skipped): %s", skipped, detail)
 	}
 	return map[string]any{
-		"tracks": done, "failed": failed, "remaining": len(remaining),
+		"tracks": done, "failed": failed, "skipped": skipped, "remaining": len(remaining),
 	}, nil
 }
 
@@ -147,16 +184,17 @@ func loudnessOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex,
 	return runTask(func() error {
 		tmp, err := os.MkdirTemp("", "spica-loudness-*")
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errLoudnessTemp, err)
 		}
 		defer os.RemoveAll(tmp)
+		suffix = config.SafeSuffix(suffix)
 		name := "track"
 		if suffix != "" {
 			name = "track." + suffix
 		}
 		path := filepath.Join(tmp, name)
 		if _, err := subsonic.Download(ctx, trackID, path); err != nil {
-			return err
+			return fmt.Errorf("%w: %w", errLoudnessDownload, err)
 		}
 		prepared, err := analyzer.PrepareAudio(path, suffix)
 		if err != nil {
@@ -172,8 +210,11 @@ func loudnessOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex,
 		}
 		storeMu.Lock()
 		defer storeMu.Unlock()
-		return store.InsertLoudness(featureStore,
-			cues.ToRow(trackID, md5, scan, time.Now().Unix()))
+		if err := store.InsertLoudness(featureStore,
+			cues.ToRow(trackID, md5, scan, time.Now().Unix())); err != nil {
+			return fmt.Errorf("%w: %w", errLoudnessStore, err)
+		}
+		return nil
 	})
 }
 

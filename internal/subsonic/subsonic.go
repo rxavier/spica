@@ -14,6 +14,7 @@
 package subsonic
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/md5"
@@ -737,26 +738,74 @@ func CoverArt(ctx context.Context, coverID string, size int) ([]byte, error) {
 	return data, nil
 }
 
+func streamErrorDocument(data []byte) error {
+	body, err := parseObject(data)
+	if err != nil {
+		return errors.New("stream returned a JSON document instead of audio")
+	}
+	payload := asObject(body["subsonic-response"])
+	errObj := asObject(payload["error"])
+	if jsonval.PyString(payload["status"]) == "failed" || len(errObj) > 0 {
+		return &APIError{
+			Code:    jsonval.PyString(errObj["code"]),
+			Message: jsonval.PyString(errObj["message"]),
+		}
+	}
+	return errors.New("stream returned JSON instead of audio")
+}
+
 func copyStream(ctx context.Context, rawURL, target string, timeout time.Duration, attempts int) (string, error) {
 	resp, err := open(ctx, rawURL, timeout, attempts)
 	if err != nil {
 		return "", err
+	}
+	br := bufio.NewReader(resp.Body)
+	var first byte
+	for {
+		b, rerr := br.ReadByte()
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			_ = resp.Close()
+			return "", rerr
+		}
+		if b == ' ' || b == '\t' || b == '\r' || b == '\n' {
+			continue
+		}
+		first = b
+		if err := br.UnreadByte(); err != nil {
+			_ = resp.Close()
+			return "", err
+		}
+		break
+	}
+	if first == '{' {
+		raw, rerr := io.ReadAll(io.LimitReader(br, 64<<10))
+		_ = resp.Close()
+		if rerr != nil {
+			return "", rerr
+		}
+		return "", streamErrorDocument(raw)
 	}
 	fh, err := os.Create(target)
 	if err != nil {
 		_ = resp.Close()
 		return "", err
 	}
-	_, copyErr := io.Copy(fh, resp.Body)
+	_, copyErr := io.Copy(fh, br)
 	closeErr := fh.Close()
 	bodyErr := resp.Close()
 	if copyErr != nil {
+		_ = os.Remove(target)
 		return "", copyErr
 	}
 	if closeErr != nil {
+		_ = os.Remove(target)
 		return "", closeErr
 	}
 	if bodyErr != nil {
+		_ = os.Remove(target)
 		return "", bodyErr
 	}
 	return target, nil

@@ -22,6 +22,37 @@ import (
 	"github.com/rxavier/spica/internal/years"
 )
 
+var (
+	errAnalysisDownload = errors.New("analysis download")
+	errAnalysisTemp     = errors.New("analysis temp file")
+	errAnalysisPrepare  = errors.New("analysis prepare audio")
+)
+
+func permanentAnalysisError(ctx context.Context, err error) bool {
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	if errors.Is(err, errAnalysisDownload) {
+		var httpErr *subsonic.HTTPError
+		return errors.As(err, &httpErr) && (httpErr.StatusCode == 404 || httpErr.StatusCode == 410)
+	}
+	if errors.Is(err, errAnalysisTemp) {
+		return false
+	}
+	var silent *analyzer.SilentAudioError
+	if errors.As(err, &silent) {
+		return true
+	}
+	var extractor *analyzer.ExtractorError
+	if errors.As(err, &extractor) {
+		return true
+	}
+	if errors.Is(err, errAnalysisPrepare) {
+		return true
+	}
+	return false
+}
+
 func configureTaggerGlobals(tagger *models.Tagger) {
 	features.SelectRows = func(lowlevel []float32, dims []string, vectors []float32, vectorDims []string) ([]float32, error) {
 		return tagger.Select(lowlevel, dims, vectors, vectorDims)
@@ -69,8 +100,11 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		return nil, err
 	}
 	featureStore, err := features.Connect("", true, false)
-	if err != nil || featureStore == nil {
-		return map[string]any{"updated": 0, "embedded": 0, "note": "could not open the feature store"}, nil
+	if err != nil {
+		return nil, fmt.Errorf("open feature store: %w", err)
+	}
+	if featureStore == nil {
+		return nil, errors.New("open feature store: unavailable")
 	}
 	defer featureStore.Close()
 	reporter := newProgressReporter(conn, jobID, 2, log)
@@ -140,8 +174,11 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 		return nil, err
 	}
 	featureStore, err := features.Connect("", true, false)
-	if err != nil || featureStore == nil {
-		return map[string]any{"tagged": 0, "note": "could not open the feature store"}, nil
+	if err != nil {
+		return nil, fmt.Errorf("open feature store: %w", err)
+	}
+	if featureStore == nil {
+		return nil, errors.New("open feature store: unavailable")
 	}
 	defer featureStore.Close()
 	modelID, err := models.TaggerModelID(taggerDir)
@@ -198,7 +235,7 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		binary = config.BundledExtractor
 	} else {
 		var err error
-		binary, err = analyzer.Fetch(config.ExtractorDir, log)
+		binary, err = analyzer.FetchContext(ctx, config.ExtractorDir, log)
 		if err != nil {
 			return nil, err
 		}
@@ -231,8 +268,11 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 	taggerVersion := features.TagVersion(taggerModelID)
 
 	featureStore, err := features.Connect("", true, false)
-	if err != nil || featureStore == nil {
-		return map[string]any{"tracks": 0, "note": "could not open the feature store"}, nil
+	if err != nil {
+		return nil, fmt.Errorf("open feature store: %w", err)
+	}
+	if featureStore == nil {
+		return nil, errors.New("open feature store: unavailable")
 	}
 	defer featureStore.Close()
 	cuesReady := cues.Available()
@@ -286,11 +326,10 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 					err := runTask(func() error {
 						return analyzeOne(ctx, featureStore, analysis, task, cuesReady, log)
 					})
-					var silent *analyzer.SilentAudioError
-					isSilent := err != nil && errors.As(err, &silent)
+					permanent := permanentAnalysisError(ctx, err)
 					progressMu.Lock()
 					if err != nil {
-						if isSilent {
+						if permanent {
 							skipped++
 						} else {
 							failed++
@@ -305,11 +344,13 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 					progress := completed
 					progressMu.Unlock()
 
-					if isSilent {
-						if saveErr := features.SaveSkip(featureStore, task.TrackID, err.Error(), ""); saveErr != nil {
-							log("analysis: " + task.TrackID + ": save skip: " + saveErr.Error())
+					if permanent {
+						if ctx.Err() == nil {
+							if saveErr := features.SaveSkip(featureStore, task.TrackID, err.Error(), ""); saveErr != nil {
+								log("analysis: " + task.TrackID + ": save skip: " + saveErr.Error())
+							}
 						}
-						log("analysis: " + task.TrackID + ": silent audio, skipped")
+						log("analysis: " + task.TrackID + ": skipped: " + err.Error())
 					} else if err != nil {
 						log("analysis: " + task.TrackID + ": " + err.Error())
 					}
@@ -342,12 +383,12 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 	if err != nil {
 		return nil, err
 	}
-	if total > 0 && done == 0 && failed > 0 {
-		detail := "no track could be analysed"
+	if failed > 0 {
+		detail := "unknown error"
 		if firstErr != "" {
 			detail = firstErr
 		}
-		return nil, fmt.Errorf("no track could be analysed (%d failed): %s", failed, detail)
+		return nil, fmt.Errorf("%d track(s) could not be analysed: %s", failed, detail)
 	}
 	return map[string]any{
 		"tracks": done, "failed": failed, "skipped": skipped, "tagged": tagged,
@@ -370,20 +411,21 @@ func runTask(fn func() error) (err error) {
 func analyzeOne(ctx context.Context, featureStore *sql.DB, analysis *analyzer.Analyzer, task analysisTask, cuesReady bool, log func(string)) error {
 	tmp, err := os.MkdirTemp("", "spica-analysis-*")
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %v", errAnalysisTemp, err)
 	}
 	defer os.RemoveAll(tmp)
+	suffix := config.SafeSuffix(task.Suffix)
 	name := "track"
-	if task.Suffix != "" {
-		name = "track." + task.Suffix
+	if suffix != "" {
+		name = "track." + suffix
 	}
 	path := filepath.Join(tmp, name)
 	if _, err := subsonic.Download(ctx, task.TrackID, path); err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errAnalysisDownload, err)
 	}
-	prepared, err := analyzer.PrepareAudio(path, task.Suffix)
+	prepared, err := analyzer.PrepareAudio(path, suffix)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w: %w", errAnalysisPrepare, err)
 	}
 	feature, err := analysis.Analyze(featureStore,
 		analyzer.TrackInfo{ID: task.TrackID, Year: task.Year}, prepared)
