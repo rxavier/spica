@@ -7,7 +7,10 @@
 # commit and Spica's patch (deploy/extractor). The result is a static x86_64
 # binary copied into the worker image; the ranker weights are fetched at runtime.
 ARG GO_VERSION=1.27
-FROM golang:${GO_VERSION}-alpine AS builder
+# Build the static Go binaries natively on the build host and cross-compile with
+# GOOS/GOARCH; running the Go compiler inside QEMU for linux/arm64 is several
+# times slower than native cross-compilation.
+FROM --platform=$BUILDPLATFORM golang:${GO_VERSION}-alpine AS builder
 
 WORKDIR /src
 COPY go.mod go.sum ./

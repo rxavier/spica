@@ -55,6 +55,8 @@ jobs:
             type=raw,value=latest,enable={{is_default_branch}}
             type=ref,event=tag
 
+      # Cache across tag builds in GHCR: GHA cache scopes do not carry the
+      # expensive extractor layer from one release tag to the next.
       - uses: docker/build-push-action@v6
         with:
           context: .
@@ -62,8 +64,7 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/spica:buildcache
 
       - id: meta-worker
         uses: docker/metadata-action@v5
@@ -87,5 +88,5 @@ jobs:
           target: worker
           tags: ${{ steps.meta-worker.outputs.tags }}
           labels: ${{ steps.meta-worker.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=registry,ref=ghcr.io/${{ github.repository_owner }}/spica:buildcache
+          cache-to: type=registry,ref=ghcr.io/${{ github.repository_owner }}/spica:buildcache,mode=max
