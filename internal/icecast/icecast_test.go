@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,7 +17,11 @@ func resetIcecast() {
 	stateMu.Lock()
 	snapshot = map[string]MountState{}
 	fetchedAt = time.Time{}
+	lastRefreshErr = ""
 	stateMu.Unlock()
+	refreshMu.Lock()
+	refreshInFlight = nil
+	refreshMu.Unlock()
 	clientMu.Lock()
 	httpClient = nil
 	clientMu.Unlock()
@@ -128,6 +133,69 @@ func TestFailureKeepsPreviousSnapshotAndStaleness(t *testing.T) {
 	}
 	if SnapshotIsCurrent() {
 		t.Fatalf("stale should not be current")
+	}
+}
+
+func TestRefreshCoalescesConcurrentCallers(t *testing.T) {
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	var calls atomic.Int32
+	setupServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if calls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		writeJSON(w, map[string]any{
+			"icestats": map[string]any{"source": map[string]any{
+				"listenurl": "http://mixer:8000/all", "listeners": 4,
+			}},
+		})
+	})
+	first := make(chan map[string]MountState, 1)
+	go func() { first <- Refresh() }()
+	<-entered
+	second := make(chan map[string]MountState, 1)
+	secondStarted := make(chan struct{})
+	go func() {
+		close(secondStarted)
+		second <- Refresh()
+	}()
+	<-secondStarted
+	time.Sleep(50 * time.Millisecond)
+	if got := calls.Load(); got != 1 {
+		t.Fatalf("concurrent refresh made %d HTTP calls, want 1", got)
+	}
+	close(release)
+	got1 := <-first
+	got2 := <-second
+	if got1["/all"].Listeners != 4 || got2["/all"].Listeners != 4 {
+		t.Fatalf("responses = %v / %v", got1, got2)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("HTTP calls = %d, want 1", calls.Load())
+	}
+}
+
+func TestOversizedStatusResponseKeepsPreviousSnapshot(t *testing.T) {
+	var big atomic.Bool
+	setupServer(t, func(w http.ResponseWriter, r *http.Request) {
+		if big.Load() {
+			_, _ = w.Write([]byte(`{"icestats":{"pad":"` + strings.Repeat("x", maxStatusBytes+1) + `"}}`))
+			return
+		}
+		writeJSON(w, map[string]any{
+			"icestats": map[string]any{"source": map[string]any{
+				"listenurl": "http://mixer:8000/all", "listeners": 3,
+			}},
+		})
+	})
+	if got := Refresh(); got["/all"].Listeners != 3 {
+		t.Fatalf("initial refresh = %v", got)
+	}
+	big.Store(true)
+	got := Refresh()
+	if got["/all"].Listeners != 3 {
+		t.Fatalf("oversized response replaced snapshot: %v", got)
 	}
 }
 

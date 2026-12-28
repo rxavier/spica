@@ -3,8 +3,10 @@ package store
 import (
 	"database/sql"
 	"errors"
+	"os"
 	"path/filepath"
 	"sync"
+	"syscall"
 
 	"github.com/rxavier/spica/internal/model"
 )
@@ -33,11 +35,19 @@ type RawGenre struct {
 	Raw     string
 }
 
+type indexReadyKey struct {
+	path  string
+	inode uint64
+	size  int64
+	mtime int64
+}
+
 // Paths already migrated in this process: connect opens often enough that the
-// PRAGMA scans are pure overhead after the first one.
+// PRAGMA scans are pure overhead after the first one. The file identity keeps
+// a replaced database at the same path from inheriting the old result.
 var (
 	indexReadyMu sync.Mutex
-	indexReady   = map[string]bool{}
+	indexReady   = map[indexReadyKey]bool{}
 )
 
 func resolveStorePath(path string) string {
@@ -51,22 +61,34 @@ func resolveStorePath(path string) string {
 	return abs
 }
 
+func storeReadyKey(path string) indexReadyKey {
+	key := indexReadyKey{path: resolveStorePath(path)}
+	if info, err := os.Stat(key.path); err == nil {
+		key.size = info.Size()
+		key.mtime = info.ModTime().UnixNano()
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			key.inode = st.Ino
+		}
+	}
+	return key
+}
+
 // EnsureIndexSchema creates or migrates index.db's schema.
 func EnsureIndexSchema(conn *sql.DB, dbPath string) error {
-	key := ""
+	ready := false
 	if dbPath != "" {
-		key = resolveStorePath(dbPath)
+		ready = true
 		indexReadyMu.Lock()
 		defer indexReadyMu.Unlock()
-		if indexReady[key] {
+		if indexReady[storeReadyKey(dbPath)] {
 			return nil
 		}
 	}
 	if err := migrateIndexSchema(conn); err != nil {
 		return err
 	}
-	if key != "" {
-		indexReady[key] = true
+	if ready {
+		indexReady[storeReadyKey(dbPath)] = true
 	}
 	return nil
 }

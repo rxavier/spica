@@ -5,7 +5,9 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
@@ -188,6 +190,47 @@ func TestGeneratedPasswordIsPrintedAndReused(t *testing.T) {
 	after, _ := os.ReadFile(filepath.Join(dir, "icecast.xml"))
 	if string(after) != before {
 		t.Fatalf("existing icecast.xml was rewritten")
+	}
+}
+
+func TestConcurrentEnsureCreatesFirstRunOnce(t *testing.T) {
+	setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "")
+
+	const workers = 8
+	var wg sync.WaitGroup
+	results := make(chan []string, workers)
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			made, err := Ensure(false)
+			results <- made
+			errs <- err
+		}()
+	}
+	wg.Wait()
+	close(results)
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	var created [][]string
+	for made := range results {
+		if len(made) > 0 {
+			created = append(created, made)
+		}
+	}
+	if len(created) != 1 {
+		t.Fatalf("first-run file sets = %v, want exactly one writer", created)
+	}
+	sort.Strings(created[0])
+	if strings.Join(created[0], ",") != "icecast.xml,spica.liq,stations.json" {
+		t.Fatalf("first-run files = %v", created[0])
 	}
 }
 

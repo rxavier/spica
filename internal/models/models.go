@@ -969,13 +969,29 @@ func (m *Manager) previous(kind string) (*historyEntry, error) {
 	return nil, nil
 }
 
+// syncKind syncs one model kind into its live directory using its base repo
+// and published file list.
+func (m *Manager) syncKind(kind string, log func(string)) (string, error) {
+	repo := RankerBaseRepo
+	if kind == KindTagger {
+		repo = TaggerBaseRepo
+	}
+	return m.Sync(kind, m.Current(kind), SyncOptions{
+		Repo:  repo,
+		Files: FilesForKind(kind),
+		Log:   log,
+	})
+}
+
 // SyncPinned fetches the pinned ranker and tagger revisions.
 func SyncPinned(log func(string)) error {
-	if _, err := FetchRanker(config.RankerDir, log); err != nil {
-		return err
+	m := DefaultManager()
+	for _, kind := range []string{KindRanker, KindTagger} {
+		if _, err := m.syncKind(kind, log); err != nil {
+			return err
+		}
 	}
-	_, err := FetchTagger(config.TaggerDir, log)
-	return err
+	return nil
 }
 
 // Rollback pins the previous revision of kind and syncs it.

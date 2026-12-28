@@ -34,5 +34,10 @@ func main() {
 func runWorker() int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		// Restore default handling so a second signal terminates immediately.
+		stop()
+	}()
 	return worker.MainContext(ctx)
 }

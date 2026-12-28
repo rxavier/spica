@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/rxavier/spica/internal/db"
@@ -104,9 +105,25 @@ func RememberMBGenres(conn *sql.DB, artistKey, mbid, genres string, fetchedAt in
 	return err
 }
 
+func parseReleaseGenres(releaseID, raw string) ([]map[string]any, error) {
+	text := strings.TrimSpace(raw)
+	if text == "" || text == "null" || text[0] != '[' {
+		return nil, fmt.Errorf("mb_release_genres %s: expected a JSON array", releaseID)
+	}
+	entries := []map[string]any{}
+	if err := json.Unmarshal([]byte(text), &entries); err != nil {
+		return nil, fmt.Errorf("mb_release_genres %s: %w", releaseID, err)
+	}
+	if entries == nil {
+		entries = []map[string]any{}
+	}
+	return entries, nil
+}
+
 // CachedReleaseGenres returns a cached release group's genre entries, or nil
 // when the release has not been looked up. An empty answer is a non-nil empty
-// slice, distinct from a cache miss.
+// slice, distinct from a cache miss. A corrupt cache row is an error, never a
+// silent empty answer.
 func CachedReleaseGenres(conn *sql.DB, releaseID string) ([]map[string]any, error) {
 	var raw sql.NullString
 	err := conn.QueryRow(
@@ -117,21 +134,11 @@ func CachedReleaseGenres(conn *sql.DB, releaseID string) ([]map[string]any, erro
 	if err != nil {
 		return nil, err
 	}
-	text := textValue(raw)
-	if strings.TrimSpace(text) == "null" {
-		return nil, nil
-	}
-	entries := []map[string]any{}
-	if err := json.Unmarshal([]byte(text), &entries); err != nil {
-		return nil, err
-	}
-	if entries == nil {
-		entries = []map[string]any{}
-	}
-	return entries, nil
+	return parseReleaseGenres(releaseID, textValue(raw))
 }
 
-// ReleaseGenresByID returns every cached release answer in one read.
+// ReleaseGenresByID returns every cached release answer in one read. A corrupt
+// row fails the read with its release id instead of looking like an empty set.
 func ReleaseGenresByID(conn *sql.DB) (map[string][]map[string]any, error) {
 	type row struct {
 		id  sql.NullString
@@ -150,19 +157,12 @@ func ReleaseGenresByID(conn *sql.DB) (map[string][]map[string]any, error) {
 	}
 	out := map[string][]map[string]any{}
 	for _, r := range found {
-		text := textValue(r.raw)
-		if strings.TrimSpace(text) == "" {
-			text = "[]"
+		releaseID := textValue(r.id)
+		entries, err := parseReleaseGenres(releaseID, textValue(r.raw))
+		if err != nil {
+			return nil, err
 		}
-		entries := []map[string]any{}
-		if err := json.Unmarshal([]byte(text), &entries); err != nil {
-			out[textValue(r.id)] = []map[string]any{}
-			continue
-		}
-		if entries == nil {
-			entries = []map[string]any{}
-		}
-		out[textValue(r.id)] = entries
+		out[releaseID] = entries
 	}
 	return out, nil
 }

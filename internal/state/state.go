@@ -32,9 +32,10 @@ type state struct {
 }
 
 var (
-	mu         sync.Mutex
-	cur        state
-	stationOps sync.Map // station id -> *sync.Mutex
+	mu            sync.Mutex
+	tracksBuildMu sync.Mutex
+	cur           state
+	stationOps    sync.Map // station id -> *sync.Mutex
 )
 
 // LockStation serializes station control mutations across the web handlers,
@@ -50,6 +51,8 @@ func DBPath() string { return filepath.Join(config.StateDir, "index.db") }
 
 // Reset drops every cached handle (used between temporary state dirs in tests).
 func Reset() {
+	tracksBuildMu.Lock()
+	defer tracksBuildMu.Unlock()
 	mu.Lock()
 	defer mu.Unlock()
 	if cur.conn != nil {
@@ -99,48 +102,68 @@ func ReloadStations() ([]*config.Station, error) {
 	return stations, nil
 }
 
+func buildTrackIndex(idx []store.IndexEntry) *trackIndex {
+	ti := &trackIndex{
+		byBoth: map[[2]string]model.Track{}, byTitle: map[string]model.Track{},
+		byID: map[string]model.Track{}, loose: map[[2]string]model.Track{},
+		looseTitle: map[string]model.Track{}, byArtist: map[string][]model.Track{},
+	}
+	for _, r := range idx {
+		t := model.Track{ID: r.ID, Title: r.Title, Artist: r.Artist, AlbumID: r.AlbumID}
+		k := [2]string{names.Norm(r.Artist), names.Norm(r.Title)}
+		if _, ok := ti.byBoth[k]; !ok {
+			ti.byBoth[k] = t
+		}
+		if _, ok := ti.byTitle[names.Norm(r.Title)]; !ok {
+			ti.byTitle[names.Norm(r.Title)] = t
+		}
+		lk := [2]string{names.NormLoose(r.Artist), names.NormLoose(r.Title)}
+		if _, ok := ti.loose[lk]; !ok {
+			ti.loose[lk] = t
+		}
+		if _, ok := ti.looseTitle[names.NormLoose(r.Title)]; !ok {
+			ti.looseTitle[names.NormLoose(r.Title)] = t
+		}
+		ti.byArtist[names.Norm(r.Artist)] = append(ti.byArtist[names.Norm(r.Artist)], t)
+		ti.byID[r.ID] = t
+	}
+	return ti
+}
+
 func tracks() (*trackIndex, error) {
 	mu.Lock()
-	defer mu.Unlock()
-	if cur.tracks == nil {
-		conn, err := connLocked()
-		if err != nil {
-			return nil, err
-		}
-		idx, err := store.AllForIndex(conn)
-		if err != nil {
-			return nil, err
-		}
-		ti := &trackIndex{
-			byBoth: map[[2]string]model.Track{}, byTitle: map[string]model.Track{},
-			byID: map[string]model.Track{}, loose: map[[2]string]model.Track{},
-			looseTitle: map[string]model.Track{}, byArtist: map[string][]model.Track{},
-		}
-		for _, r := range idx {
-			t := model.Track{ID: r.ID, Title: r.Title, Artist: r.Artist, AlbumID: r.AlbumID}
-			k := [2]string{names.Norm(r.Artist), names.Norm(r.Title)}
-			if _, ok := ti.byBoth[k]; !ok {
-				ti.byBoth[k] = t
-			}
-			if _, ok := ti.byTitle[names.Norm(r.Title)]; !ok {
-				ti.byTitle[names.Norm(r.Title)] = t
-			}
-			lk := [2]string{names.NormLoose(r.Artist), names.NormLoose(r.Title)}
-			if _, ok := ti.loose[lk]; !ok {
-				ti.loose[lk] = t
-			}
-			if _, ok := ti.looseTitle[names.NormLoose(r.Title)]; !ok {
-				ti.looseTitle[names.NormLoose(r.Title)] = t
-			}
-			ti.byArtist[names.Norm(r.Artist)] = append(ti.byArtist[names.Norm(r.Artist)], t)
-			ti.byID[r.ID] = t
-		}
-		cur.tracks = ti
+	ti := cur.tracks
+	mu.Unlock()
+	if ti != nil {
+		return ti, nil
 	}
-	return cur.tracks, nil
+
+	tracksBuildMu.Lock()
+	defer tracksBuildMu.Unlock()
+	mu.Lock()
+	ti = cur.tracks
+	conn, err := connLocked()
+	mu.Unlock()
+	if err != nil {
+		return nil, err
+	}
+	if ti != nil {
+		return ti, nil
+	}
+	idx, err := store.AllForIndex(conn)
+	if err != nil {
+		return nil, err
+	}
+	ti = buildTrackIndex(idx)
+	mu.Lock()
+	cur.tracks = ti
+	mu.Unlock()
+	return ti, nil
 }
 
 func ForgetTracks() {
+	tracksBuildMu.Lock()
+	defer tracksBuildMu.Unlock()
 	mu.Lock()
 	cur.tracks = nil
 	mu.Unlock()

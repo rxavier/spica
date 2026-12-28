@@ -6,7 +6,9 @@ package icecast
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
+	"log"
 	"math"
 	"net/http"
 	"strconv"
@@ -28,10 +30,16 @@ type MountState struct {
 // StaleS is how old a snapshot may be before it is no longer evidence about now.
 var StaleS = math.Max(6.0, config.IcecastPollS*3)
 
+const maxStatusBytes = 4 << 20
+
 var (
-	stateMu   sync.RWMutex
-	snapshot  = map[string]MountState{}
-	fetchedAt time.Time
+	stateMu        sync.RWMutex
+	snapshot       = map[string]MountState{}
+	fetchedAt      time.Time
+	lastRefreshErr string
+
+	refreshMu       sync.Mutex
+	refreshInFlight *refreshCall
 
 	clientMu   sync.Mutex
 	httpClient *http.Client
@@ -39,6 +47,11 @@ var (
 	refresherMu      sync.Mutex
 	refresherStarted bool
 )
+
+type refreshCall struct {
+	done chan struct{}
+	out  map[string]MountState
+}
 
 func client() *http.Client {
 	clientMu.Lock()
@@ -59,36 +72,40 @@ func asList(source any) []any {
 	return []any{source}
 }
 
-// Refresh reads the status page now and publishes it, returning the new snapshot
-// or the previous one when Icecast could not be read.
-func Refresh() map[string]MountState {
+func previousSnapshot() map[string]MountState {
 	stateMu.RLock()
 	previous := snapshot
 	stateMu.RUnlock()
 	if previous == nil {
-		previous = map[string]MountState{}
+		return map[string]MountState{}
 	}
+	return previous
+}
 
+func fetchSnapshot() (map[string]MountState, error) {
 	req, err := http.NewRequest(http.MethodGet, config.IcecastURL+"/status-json.xsl", nil)
 	if err != nil {
-		return previous
+		return nil, err
 	}
 	resp, err := client().Do(req)
 	if err != nil {
-		return previous
+		return nil, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		_, _ = io.Copy(io.Discard, resp.Body)
-		return previous
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
+		return nil, fmt.Errorf("status HTTP %d", resp.StatusCode)
 	}
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxStatusBytes+1))
 	if err != nil {
-		return previous
+		return nil, err
+	}
+	if len(body) > maxStatusBytes {
+		return nil, fmt.Errorf("status response exceeds %d bytes", maxStatusBytes)
 	}
 	var payload map[string]any
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return previous
+		return nil, err
 	}
 	icestats, _ := payload["icestats"].(map[string]any)
 	out := make(map[string]MountState)
@@ -123,11 +140,52 @@ func Refresh() map[string]MountState {
 			out[mount] = MountState{Mount: mount, Listeners: listeners, Title: title}
 		}
 	}
-	stateMu.Lock()
-	snapshot = out
-	fetchedAt = time.Now()
-	stateMu.Unlock()
-	return out
+	return out, nil
+}
+
+// Refresh reads the status page now and publishes it, returning the new snapshot
+// or the previous one when Icecast could not be read. Concurrent callers share
+// one in-flight fetch so an older response can never overwrite a newer one.
+func Refresh() map[string]MountState {
+	refreshMu.Lock()
+	if call := refreshInFlight; call != nil {
+		refreshMu.Unlock()
+		<-call.done
+		return call.out
+	}
+	call := &refreshCall{done: make(chan struct{})}
+	refreshInFlight = call
+	refreshMu.Unlock()
+
+	out, err := fetchSnapshot()
+	if err != nil {
+		msg := err.Error()
+		stateMu.Lock()
+		changed := msg != lastRefreshErr
+		lastRefreshErr = msg
+		stateMu.Unlock()
+		if changed {
+			log.Printf("icecast: status refresh failed (%s): %v", config.IcecastURL, err)
+		}
+		call.out = previousSnapshot()
+	} else {
+		stateMu.Lock()
+		recovered := lastRefreshErr != ""
+		lastRefreshErr = ""
+		snapshot = out
+		fetchedAt = time.Now()
+		stateMu.Unlock()
+		if recovered {
+			log.Printf("icecast: status refresh recovered (%s)", config.IcecastURL)
+		}
+		call.out = out
+	}
+	close(call.done)
+
+	refreshMu.Lock()
+	refreshInFlight = nil
+	refreshMu.Unlock()
+	return call.out
 }
 
 func parseListeners(v any) int {
