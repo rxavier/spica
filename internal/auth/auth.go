@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/settings"
@@ -125,18 +126,21 @@ func currentAdmin() (settings.Admin, bool, error) {
 }
 
 // HasAdmin reports whether the first-run admin account has been created.
-func HasAdmin() bool {
+func HasAdmin() (bool, error) {
 	_, ok, err := currentAdmin()
-	return err == nil && ok
+	return ok, err
 }
 
 // CurrentUsername returns the stored admin username, or "".
-func CurrentUsername() string {
+func CurrentUsername() (string, error) {
 	a, ok, err := currentAdmin()
-	if err != nil || !ok {
-		return ""
+	if err != nil {
+		return "", err
 	}
-	return a.Username
+	if !ok {
+		return "", nil
+	}
+	return a.Username, nil
 }
 
 func validUsername(username string) error {
@@ -144,7 +148,7 @@ func validUsername(username string) error {
 	if username == "" {
 		return errors.New("username is required")
 	}
-	if len(username) > 64 {
+	if utf8.RuneCountInString(username) > 64 {
 		return errors.New("username must be 64 characters or fewer")
 	}
 	for _, r := range username {
@@ -226,6 +230,11 @@ func ResetAdmin() error {
 	return settings.ClearAdmin()
 }
 
+// RevokeSessions invalidates every issued admin cookie (used by logout).
+func RevokeSessions() error {
+	return settings.BumpSessionEpoch()
+}
+
 // Issue creates a new admin session token.
 func Issue() (string, error) {
 	a, ok, err := currentAdmin()
@@ -302,16 +311,20 @@ func NeedsRenewal(token string) bool {
 	return remaining < renewAfter
 }
 
-// CheckPassword verifies the admin username and password.
-func CheckPassword(username, password string) bool {
+// CheckPassword verifies the admin username and password. A settings read
+// error is returned separately from a wrong credential.
+func CheckPassword(username, password string) (bool, error) {
 	a, ok, err := currentAdmin()
-	if err != nil || !ok {
-		return false
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
 	}
 	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(username)), []byte(a.Username)) != 1 {
-		return false
+		return false, nil
 	}
-	return bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(password)) == nil
+	return bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(password)) == nil, nil
 }
 
 func IsAdmin(r *http.Request) bool {

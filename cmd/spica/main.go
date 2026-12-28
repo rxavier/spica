@@ -19,7 +19,7 @@ import (
 )
 
 func adminCLI(args []string) int {
-	if len(args) == 0 || args[0] != "reset" {
+	if len(args) != 1 || args[0] != "reset" {
 		fmt.Fprintln(os.Stderr, "usage: spica admin reset")
 		return 2
 	}

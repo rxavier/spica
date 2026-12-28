@@ -80,7 +80,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("Navidrome error %s: %s", e.Code, e.Message)
 }
 
-// AuthKeys returns the query keys used by one auth map, in wire order.
+// authKeysFor returns the query keys used by one auth map, in wire order.
 func authKeysFor(auth map[string]string) []string {
 	if _, ok := auth["apiKey"]; ok {
 		return []string{"apiKey", "v", "c", "f"}
@@ -222,24 +222,18 @@ func waitForSalt(path string) (string, error) {
 	return "", lastErr
 }
 
-func resolvedBase(cfg settings.Navidrome) (string, error) {
-	if !settings.Configured(cfg) {
-		if strings.TrimSpace(cfg.URL) == "" {
-			return "", ErrNotConfigured
-		}
-		return "", settings.ValidateNavidrome(settings.NormalizeNavidrome(cfg))
+func resolveConfig(cfg settings.Navidrome) (settings.Navidrome, string, error) {
+	cfg = settings.NormalizeNavidrome(cfg)
+	if strings.TrimSpace(cfg.URL) == "" {
+		return cfg, "", ErrNotConfigured
 	}
-	return strings.TrimRight(strings.TrimSpace(cfg.URL), "/"), nil
+	if err := settings.ValidateNavidrome(cfg); err != nil {
+		return cfg, "", err
+	}
+	return cfg, strings.TrimRight(strings.TrimSpace(cfg.URL), "/"), nil
 }
 
-func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
-	cfg = settings.NormalizeNavidrome(cfg)
-	if err := settings.ValidateNavidrome(cfg); err != nil {
-		if cfg.URL == "" {
-			return nil, ErrNotConfigured
-		}
-		return nil, err
-	}
+func authForResolved(cfg settings.Navidrome) (map[string]string, error) {
 	switch cfg.Auth {
 	case settings.AuthAPIKey:
 		return map[string]string{
@@ -265,38 +259,28 @@ func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
 	}
 }
 
-func loadConnection() (settings.Navidrome, string, map[string]string, error) {
-	cfg, err := settings.NavidromeSettings()
-	if err != nil {
-		return cfg, "", nil, err
-	}
-	base, err := resolvedBase(cfg)
-	if err != nil {
-		return cfg, "", nil, err
-	}
-	auth, err := authForConfig(cfg)
-	if err != nil {
-		return cfg, "", nil, err
-	}
-	return cfg, base, auth, nil
-}
-
-// Auth returns the Subsonic auth query parameters.
-func Auth() (map[string]string, error) {
-	_, _, auth, err := loadConnection()
+func authForConfig(cfg settings.Navidrome) (map[string]string, error) {
+	cfg, _, err := resolveConfig(cfg)
 	if err != nil {
 		return nil, err
 	}
-	return auth, nil
+	return authForResolved(cfg)
 }
 
-// BaseURL returns the configured server base URL.
-func BaseURL() (string, error) {
+func loadConnection() (string, map[string]string, error) {
 	cfg, err := settings.NavidromeSettings()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return resolvedBase(cfg)
+	cfg, base, err := resolveConfig(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	auth, err := authForResolved(cfg)
+	if err != nil {
+		return "", nil, err
+	}
+	return base, auth, nil
 }
 
 // encodeOrdered mirrors Python's urllib.parse.urlencode over an ordered mapping
@@ -329,6 +313,30 @@ func (r *response) Close() error {
 	return err
 }
 
+// sanitizeTransportError drops the request URL from *url.Error values: API-key
+// and token-auth URLs carry credentials in their query string.
+func sanitizeTransportError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var urlErr *url.Error
+	if errors.As(err, &urlErr) {
+		if urlErr.Err == nil {
+			return errors.New("Navidrome request failed")
+		}
+		return fmt.Errorf("%s: %w", urlErr.Op, urlErr.Err)
+	}
+	return err
+}
+
+func safeURL(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
 // open requests url, retrying only the statuses that mean "later" and transport
 // errors/timeouts. The caller must close the returned response.
 func open(ctx context.Context, rawURL string, timeout time.Duration, attempts int) (*response, error) {
@@ -344,7 +352,7 @@ func open(ctx context.Context, rawURL string, timeout time.Duration, attempts in
 		req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, rawURL, nil)
 		if err != nil {
 			cancel()
-			return nil, err
+			return nil, errors.New("invalid Navidrome request URL")
 		}
 		resp, err := httpClient.Do(req)
 		if err == nil {
@@ -353,17 +361,18 @@ func open(ctx context.Context, rawURL string, timeout time.Duration, attempts in
 			}
 			_ = resp.Body.Close()
 			cancel()
-			last = &HTTPError{StatusCode: resp.StatusCode, URL: rawURL}
+			last = &HTTPError{StatusCode: resp.StatusCode, URL: safeURL(rawURL)}
 			if !retryable[resp.StatusCode] {
 				return nil, last
 			}
 		} else {
 			cancel()
+			clean := sanitizeTransportError(err)
 			if ctx.Err() != nil {
 				// The caller cancelled: do not keep retrying.
-				return nil, err
+				return nil, clean
 			}
-			last = err
+			last = clean
 		}
 		if attempt+1 < attempts {
 			sleep(time.Duration(2+attempt*4) * time.Second)
@@ -503,7 +512,7 @@ func callWith(ctx context.Context, base string, auth map[string]string, method s
 // Call performs one API call, returning the `subsonic-response` body. It
 // returns an error on failure (including a Subsonic error document).
 func Call(ctx context.Context, method string, params map[string]string) (map[string]any, error) {
-	_, base, auth, err := loadConnection()
+	base, auth, err := loadConnection()
 	if err != nil {
 		return nil, err
 	}
@@ -606,7 +615,7 @@ func SongGenres(song map[string]any) []string {
 // StreamURL is a URL Liquidsoap can play directly. In password mode it uses
 // token auth, so no password appears; in API-key mode the key is the auth.
 func StreamURL(songID string) (string, error) {
-	_, base, auth, err := loadConnection()
+	base, auth, err := loadConnection()
 	if err != nil {
 		return "", err
 	}
@@ -691,7 +700,7 @@ func CoverArt(ctx context.Context, coverID string, size int) ([]byte, error) {
 	if coverID == "" {
 		return []byte{}, nil
 	}
-	_, base, auth, err := loadConnection()
+	base, auth, err := loadConnection()
 	if err != nil {
 		return nil, err
 	}
@@ -774,7 +783,7 @@ func DownloadTranscoded(ctx context.Context, songID, target string, bitrate int,
 	if bitrate <= 0 {
 		bitrate = 96
 	}
-	_, base, auth, err := loadConnection()
+	base, auth, err := loadConnection()
 	if err != nil {
 		return "", err
 	}
@@ -805,12 +814,11 @@ type ServerInfo struct {
 // the OpenSubsonic API-key extension when relevant and pings with the
 // candidate credentials, giving a readable error for the common failures.
 func TestConnection(ctx context.Context, cfg settings.Navidrome) (ServerInfo, error) {
-	cfg = settings.NormalizeNavidrome(cfg)
-	base, err := resolvedBase(cfg)
+	cfg, base, err := resolveConfig(cfg)
 	if err != nil {
 		return ServerInfo{}, err
 	}
-	auth, err := authForConfig(cfg)
+	auth, err := authForResolved(cfg)
 	if err != nil {
 		return ServerInfo{}, err
 	}

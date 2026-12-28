@@ -20,12 +20,15 @@ import (
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
-func navidromeConfigured() bool {
+func navidromeConfigured() (bool, error) {
 	n, err := settings.NavidromeSettings()
-	return err == nil && settings.Configured(n)
+	if err != nil {
+		return false, err
+	}
+	return settings.Configured(n), nil
 }
 
-func navidromeView(n settings.Navidrome, configured bool) map[string]any {
+func navidromeAPIFields(n settings.Navidrome, configured bool) map[string]any {
 	authMode := n.Auth
 	if authMode == "" {
 		authMode = settings.AuthAPIKey
@@ -34,10 +37,17 @@ func navidromeView(n settings.Navidrome, configured bool) map[string]any {
 		"url":          n.URL,
 		"auth":         authMode,
 		"username":     n.Username,
-		"has_api_key":  n.APIKey != "",
-		"has_password": n.Password != "",
+		"api_key_set":  n.APIKey != "",
+		"password_set": n.Password != "",
 		"configured":   configured,
 	}
+}
+
+func navidromeView(n settings.Navidrome, configured bool) map[string]any {
+	v := navidromeAPIFields(n, configured)
+	v["has_api_key"] = v["api_key_set"]
+	v["has_password"] = v["password_set"]
+	return v
 }
 
 type navidromePayload struct {
@@ -106,10 +116,15 @@ func settingsPageData(override *settings.Navidrome, errorMsg, notice string) (ma
 	// into the form that failed validation.
 	view["has_api_key"] = nav.APIKey != ""
 	view["has_password"] = nav.Password != ""
+	username, err := auth.CurrentUsername()
+	if err != nil {
+		return nil, err
+	}
 	data := map[string]any{
 		"navidrome":      view,
-		"admin_username": auth.CurrentUsername(),
+		"admin_username": username,
 		"configured":     configured,
+		"tested":         override != nil && errorMsg == "" && notice != "",
 		"error":          errorMsg,
 		"notice":         notice,
 		"library_tracks": 0,
@@ -139,9 +154,6 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, over
 		if q["saved"] == "admin" {
 			data["saved_admin"] = true
 		}
-		if q["error"] != "" && errorMsg == "" {
-			data["error"] = q["error"]
-		}
 	}
 	renderPage(w, r, status, "admin_settings.html", data)
 }
@@ -164,7 +176,7 @@ func handleAdminSettingsNavidrome(w http.ResponseWriter, r *http.Request) {
 	}
 	action := postValue(r, "action")
 	if action == "test" {
-		handleAdminSettingsNavidromeTest(w, r)
+		testNavidromeForm(w, r)
 		return
 	}
 	current, err := settings.NavidromeSettings()
@@ -190,10 +202,7 @@ func handleAdminSettingsNavidrome(w http.ResponseWriter, r *http.Request) {
 	redirectTo(w, "/admin/settings?connected=1", http.StatusSeeOther)
 }
 
-func handleAdminSettingsNavidromeTest(w http.ResponseWriter, r *http.Request) {
-	if !parseURLFormOK(w, r) {
-		return
-	}
+func testNavidromeForm(w http.ResponseWriter, r *http.Request) {
 	current, err := settings.NavidromeSettings()
 	if err != nil {
 		serverError(w, r, "could not load settings", err)
@@ -231,12 +240,16 @@ func handleAdminSettingsAdmin(w http.ResponseWriter, r *http.Request) {
 	if !parseURLFormOK(w, r) {
 		return
 	}
-	currentUsername := auth.CurrentUsername()
+	currentUsername, err := auth.CurrentUsername()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
 	username := strings.TrimSpace(postValue(r, "username"))
 	if username == "" {
 		username = currentUsername
 	}
-	_, err := auth.ChangeAdmin(postValue(r, "current_password"), username, postValue(r, "new_password"))
+	_, err = auth.ChangeAdmin(postValue(r, "current_password"), username, postValue(r, "new_password"))
 	if err != nil {
 		renderSettingsPage(w, r, http.StatusOK, nil, err.Error(), "")
 		return
@@ -250,35 +263,62 @@ func handleAdminSettingsAdmin(w http.ResponseWriter, r *http.Request) {
 	redirectTo(w, "/admin/settings?saved=admin", http.StatusSeeOther)
 }
 
-// reconnectNavidrome persists the new connection, drops queued tracks whose
-// embedded auth is now stale, re-pages the library synchronously (rewriting
-// pools) and on a first connection queues the initial analysis jobs.
+// reconnectNavidrome persists the new connection, re-pages the library
+// synchronously (rewriting pools), then drops queued tracks whose embedded auth
+// is now stale. A failed rebuild restores the previous connection. Once a
+// library is indexed, the initial analysis jobs are queued if none have ever
+// been queued for this installation.
 func reconnectNavidrome(ctx context.Context, cfg settings.Navidrome) (navidrome.IndexResult, map[string]int, int, error) {
 	conn, err := state.Conn()
 	if err != nil {
 		return navidrome.IndexResult{}, nil, 0, err
 	}
-	wasEmpty := false
-	if n, err := store.LibrarySize(conn, true); err == nil && n == 0 {
-		wasEmpty = true
+	previous, err := settings.NavidromeSettings()
+	if err != nil {
+		return navidrome.IndexResult{}, nil, 0, err
 	}
 	if err := settings.SetNavidrome(cfg); err != nil {
 		return navidrome.IndexResult{}, nil, 0, err
 	}
-	if stations, err := state.Stations(); err == nil {
+	logf := func(msg string) { log.Printf("navidrome: %s", msg) }
+	indexed, counts, pruned, err := runRebuild(ctx, conn, logf)
+	if err != nil {
+		if restoreErr := settings.Update(func(f *settings.File) error {
+			f.Navidrome = previous
+			return nil
+		}); restoreErr != nil {
+			log.Printf("web: restore previous Navidrome settings: %v", restoreErr)
+		}
+		return indexed, counts, pruned, fmt.Errorf("re-indexing failed; the connection was not saved: %w", err)
+	}
+	stations, err := state.Stations()
+	if err != nil {
+		log.Printf("web: load stations to clear stale queues: %v", err)
+	} else {
 		for _, st := range stations {
 			queue.Clear(st)
 		}
 	}
-	logf := func(msg string) { log.Printf("navidrome: %s", msg) }
-	indexed, counts, pruned, err := runRebuild(ctx, conn, logf)
-	if err != nil {
-		return indexed, counts, pruned, fmt.Errorf("connection saved, but re-indexing failed: %w", err)
-	}
-	if wasEmpty && indexed.Tracks > 0 {
-		queueInitialLibraryJobs(conn)
+	if indexed.Tracks > 0 {
+		queued, err := initialJobsPresent(conn)
+		if err != nil {
+			log.Printf("web: check initial analysis jobs: %v", err)
+		} else if !queued {
+			queueInitialLibraryJobs(conn)
+		}
 	}
 	return indexed, counts, pruned, nil
+}
+
+func initialJobsPresent(conn *sql.DB) (bool, error) {
+	var n int
+	err := conn.QueryRow(
+		`SELECT COUNT(*) FROM jobs WHERE kind IN ('years','musicbrainz','popularity','analysis')`,
+	).Scan(&n)
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 func queueInitialLibraryJobs(conn *sql.DB) {
@@ -300,15 +340,7 @@ func handleNavidromeSettingsGetAPI(w http.ResponseWriter, r *http.Request) {
 		apiServerError(w, r, "could not load settings", err)
 		return
 	}
-	view := navidromeView(nav, settings.Configured(nav))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"url":          nav.URL,
-		"auth":         view["auth"],
-		"username":     nav.Username,
-		"api_key_set":  nav.APIKey != "",
-		"password_set": nav.Password != "",
-		"configured":   view["configured"],
-	})
+	writeJSON(w, http.StatusOK, navidromeAPIFields(nav, settings.Configured(nav)))
 }
 
 func decodeNavidromePayload(w http.ResponseWriter, r *http.Request) (navidromePayload, bool) {
@@ -345,15 +377,8 @@ func handleNavidromeSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"ok": true,
-		"navidrome": map[string]any{
-			"url":          candidate.URL,
-			"auth":         candidate.Auth,
-			"username":     candidate.Username,
-			"api_key_set":  candidate.APIKey != "",
-			"password_set": candidate.Password != "",
-			"configured":   true,
-		},
+		"ok":        true,
+		"navidrome": navidromeAPIFields(candidate, true),
 		"rebuild": map[string]any{
 			"tracks":  indexed.Tracks,
 			"pools":   counts,
@@ -397,8 +422,13 @@ func handleNavidromeSettingsTestAPI(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAdminSettingsGetAPI(w http.ResponseWriter, r *http.Request) {
+	username, err := auth.CurrentUsername()
+	if err != nil {
+		apiServerError(w, r, "could not load settings", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"username": auth.CurrentUsername(),
+		"username": username,
 	})
 }
 
@@ -414,7 +444,12 @@ func handleAdminSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	username := strings.TrimSpace(p.Username)
 	if username == "" {
-		username = auth.CurrentUsername()
+		currentUsername, err := auth.CurrentUsername()
+		if err != nil {
+			apiServerError(w, r, "could not load settings", err)
+			return
+		}
+		username = currentUsername
 	}
 	newUsername, err := auth.ChangeAdmin(p.CurrentPassword, username, p.NewPassword)
 	if err != nil {

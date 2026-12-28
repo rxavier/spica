@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
@@ -76,7 +77,7 @@ func ResetCache() {
 func decode(data []byte) (File, error) {
 	var f File
 	if len(bytes.TrimSpace(data)) == 0 {
-		return f, nil
+		return File{}, errors.New("settings file is empty")
 	}
 	if err := json.Unmarshal(data, &f); err != nil {
 		return File{}, err
@@ -126,11 +127,38 @@ func Load() (File, error) {
 	return f, nil
 }
 
-// Update applies fn to the latest settings and writes them atomically. Only
-// this process writes; the worker only reads.
+func lockUpdate() (*os.File, error) {
+	dir := filepath.Dir(Path())
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(dir, ".settings.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+func unlockUpdate(f *os.File) {
+	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+	_ = f.Close()
+}
+
+// Update applies fn to the latest settings and writes them atomically. Both
+// the in-process mutex and a file lock serialize the read-modify-write across
+// the picker and CLI processes sharing the state directory.
 func Update(fn func(*File) error) error {
 	writeMu.Lock()
 	defer writeMu.Unlock()
+	lock, err := lockUpdate()
+	if err != nil {
+		return err
+	}
+	defer unlockUpdate(lock)
 	var f File
 	data, err := os.ReadFile(Path())
 	if err == nil {
@@ -233,17 +261,9 @@ func SetNavidrome(n Navidrome) error {
 	})
 }
 
-// AdminAccount returns the current admin account.
-func AdminAccount() (Admin, error) {
-	f, err := Load()
-	if err != nil {
-		return Admin{}, err
-	}
-	return f.Admin, nil
-}
-
 // CreateAdmin stores the first admin account, failing if one already exists.
-// The bool reports whether the account was created.
+// The bool reports whether the account was created. The session epoch advances
+// across resets instead of restarting at 1, so pre-reset cookies stay invalid.
 func CreateAdmin(username, passwordHash string) (bool, error) {
 	username = strings.TrimSpace(username)
 	if username == "" || passwordHash == "" {
@@ -254,7 +274,11 @@ func CreateAdmin(username, passwordHash string) (bool, error) {
 		if f.Admin.Username != "" && f.Admin.PasswordHash != "" {
 			return nil
 		}
-		f.Admin = Admin{Username: username, PasswordHash: passwordHash, SessionEpoch: 1}
+		epoch := f.Admin.SessionEpoch + 1
+		if epoch <= 0 {
+			epoch = 1
+		}
+		f.Admin = Admin{Username: username, PasswordHash: passwordHash, SessionEpoch: epoch}
 		created = true
 		return nil
 	})
@@ -281,11 +305,28 @@ func SetAdmin(username, passwordHash string) (int64, error) {
 	return epoch, err
 }
 
+// BumpSessionEpoch invalidates every existing admin cookie while keeping the
+// account itself (used by logout).
+func BumpSessionEpoch() error {
+	return Update(func(f *File) error {
+		if f.Admin.Username == "" && f.Admin.PasswordHash == "" {
+			return nil
+		}
+		f.Admin.SessionEpoch++
+		if f.Admin.SessionEpoch <= 0 {
+			f.Admin.SessionEpoch = 1
+		}
+		return nil
+	})
+}
+
 // ClearAdmin removes the admin account, sending the console back to first-run
-// setup and invalidating existing sessions.
+// setup and invalidating existing sessions. The epoch is kept so that creating
+// a new account later does not reuse an old cookie's epoch.
 func ClearAdmin() error {
 	return Update(func(f *File) error {
-		f.Admin = Admin{}
+		f.Admin.Username = ""
+		f.Admin.PasswordHash = ""
 		return nil
 	})
 }

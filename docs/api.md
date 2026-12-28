@@ -44,6 +44,10 @@ The JSON operator API lives at `/admin/api/`:
 | POST | `/admin/api/settings/navidrome/test` | test a candidate connection without saving |
 | GET/PUT | `/admin/api/settings/admin` | the admin username / change credentials |
 
+`PUT /admin/api/settings/admin` takes JSON with `current_password`, `username` and
+`new_password` (an empty `new_password` keeps the current password) and returns a fresh
+session cookie.
+
 `PUT /admin/api/settings/navidrome` takes JSON with `url`, `auth` (`api_key` or
 `password`) and the matching `api_key` or `username`/`password`. Omitted fields keep the
 current value; changing the auth method requires its credential. Saving tests the

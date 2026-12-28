@@ -78,12 +78,14 @@ templates.
 go build -o spica ./cmd/spica
 go build -o spica-worker ./cmd/spica-worker
 SPICA_CONFIG=./config SPICA_STATE=./state \
-  ICECAST_SOURCE_PASSWORD=dev NAVIDROME_URL=http://localhost:4533 \
+  ICECAST_SOURCE_PASSWORD=dev \
   ./spica serve
 ```
 
 `./spica bootstrap` writes the three config files a fresh install needs if they are
-missing, and `./spica-worker` runs background jobs. The CLI also exposes `spica models
+missing, and `./spica-worker` runs background jobs. Create the admin login and connect
+Navidrome in the console (`/admin`) on first use; they are stored in
+`state/settings.json`. The CLI also exposes `spica admin reset`, `spica models
 status|sync|rollback`, `spica liqgen`, `spica audit` and `spica simulate`; the worker
 binary exposes `reflatten` and `compare-extractor`. `cmd/spica` is MIT and must not
 import `internal/analyzer`; `cmd/spica-worker` carries the AGPL analyzer path. The containers are described in

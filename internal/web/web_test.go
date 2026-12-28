@@ -448,6 +448,10 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	if rec.Code != 303 || rec.Header().Get("Location") != "/" {
 		t.Fatalf("logout => %d %q", rec.Code, rec.Header().Get("Location"))
 	}
+	rec = e.do(http.MethodGet, "/admin/settings", "", "", cookie)
+	if rec.Code != 303 {
+		t.Fatalf("session survived logout: %d", rec.Code)
+	}
 }
 
 func TestAdminLibraryAndQueue(t *testing.T) {
@@ -2747,6 +2751,9 @@ func TestSettingsAPIAndAccountChange(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"tracks":1`) {
 		t.Fatalf("PUT settings => %d %s", rec.Code, rec.Body.String())
 	}
+	if nav, _ := settings.NavidromeSettings(); nav.Auth != settings.AuthAPIKey || nav.Username != "" || nav.Password != "" {
+		t.Fatalf("password credentials survived API-key switch: %#v", nav)
+	}
 	rec = e.do(http.MethodGet, "/admin/api/settings/navidrome", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"api_key_set":true`) ||
 		strings.Contains(rec.Body.String(), "nds_api") {
@@ -2799,5 +2806,97 @@ func TestSettingsAPIAndAccountChange(t *testing.T) {
 		"application/x-www-form-urlencoded")
 	if rec.Code != 303 {
 		t.Fatalf("login with new password => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestSettingsSwapPasswordToAPIKeyFromForm(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	srv := navidromeWithLibrary(t, "nds_swap")
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: srv.URL, Auth: settings.AuthPassword, Username: "olduser", Password: "old-pw-secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// The browser still submits the hidden password-mode fields when the
+	// operator switches the select to API key.
+	rec := e.do(http.MethodPost, "/admin/settings/navidrome",
+		url.Values{
+			"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_swap"},
+			"username": {"olduser"}, "password": {"old-pw-secret"}, "action": {"save"},
+		}.Encode(), "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings?connected=1" {
+		t.Fatalf("swap form save => %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	nav, err := settings.NavidromeSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if nav.Auth != settings.AuthAPIKey || nav.APIKey != "nds_swap" || nav.Username != "" || nav.Password != "" {
+		t.Fatalf("swapped settings = %#v", nav)
+	}
+	raw, err := os.ReadFile(settings.Path())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "old-pw-secret") || strings.Contains(string(raw), "olduser") {
+		t.Fatalf("old password-mode credentials stayed in settings: %s", raw)
+	}
+	conn := e.conn(t)
+	var uri string
+	if err := conn.QueryRow("SELECT uri FROM tracks WHERE id='t1'").Scan(&uri); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(uri, "apiKey=nds_swap") || strings.Contains(uri, "u=") || strings.Contains(uri, "t=") {
+		t.Fatalf("track URI after swap = %q", uri)
+	}
+}
+
+func TestCorruptSettingsDoNotLookLikeFreshInstall(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	if err := os.WriteFile(settings.Path(), []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	settings.ResetCache()
+	rec := e.do(http.MethodGet, "/admin/login", "", "")
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("corrupt settings login => %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), `action="/admin/setup"`) {
+		t.Fatal("corrupt settings rendered the first-run setup form")
+	}
+}
+
+func TestFailedRebuildRestoresPreviousConnection(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	previous, _ := settings.NavidromeSettings()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		method := strings.TrimPrefix(r.URL.Path, "/rest/")
+		w.Header().Set("Content-Type", "application/json")
+		switch method {
+		case "getOpenSubsonicExtensions":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","openSubsonicExtensions":[{"name":"apiKeyAuthentication","versions":[1]}]}}`))
+		case "ping":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","type":"navidrome","serverVersion":"0.65.0","openSubsonic":true}}`))
+		case "getScanStatus":
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"ok","scanStatus":{}}}`))
+		default:
+			_, _ = w.Write([]byte(`{"subsonic-response":{"status":"failed","error":{"code":0,"message":"boom"}}}`))
+		}
+	}))
+	defer srv.Close()
+	rec := e.do(http.MethodPost, "/admin/settings/navidrome",
+		url.Values{"url": {srv.URL}, "auth": {"api_key"}, "api_key": {"nds_fail"}, "action": {"save"}}.Encode(),
+		"application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "connection was not saved") {
+		t.Fatalf("failed rebuild response => %d %s", rec.Code, rec.Body.String())
+	}
+	after, err := settings.NavidromeSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after != previous {
+		t.Fatalf("previous connection not restored: %#v != %#v", after, previous)
 	}
 }

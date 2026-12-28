@@ -27,8 +27,8 @@ func setupAuth(t *testing.T) string {
 
 func TestFirstRunCreateAndLogin(t *testing.T) {
 	setupAuth(t)
-	if HasAdmin() {
-		t.Fatal("fresh state must have no admin")
+	if has, err := HasAdmin(); err != nil || has {
+		t.Fatalf("fresh state hasAdmin=%v err=%v", has, err)
 	}
 	created, err := CreateAdmin("rafael", "let-me-in")
 	if err != nil || !created {
@@ -37,9 +37,14 @@ func TestFirstRunCreateAndLogin(t *testing.T) {
 	if again, err := CreateAdmin("other", "nope"); err != nil || again {
 		t.Fatalf("second create: created=%v err=%v", again, err)
 	}
-	if !CheckPassword("rafael", "let-me-in") || CheckPassword("rafael", "wrong") ||
-		CheckPassword("other", "let-me-in") {
-		t.Fatal("password check")
+	ok, err := CheckPassword("rafael", "let-me-in")
+	if err != nil || !ok {
+		t.Fatalf("password check: ok=%v err=%v", ok, err)
+	}
+	for _, pair := range [][2]string{{"rafael", "wrong"}, {"other", "let-me-in"}} {
+		if ok, err := CheckPassword(pair[0], pair[1]); err != nil || ok {
+			t.Fatalf("CheckPassword(%q,%q) = %v, %v", pair[0], pair[1], ok, err)
+		}
 	}
 	info, err := os.Stat(settings.Path())
 	if err != nil {
@@ -83,7 +88,7 @@ func TestCookieIssueValidateTamperAndEpoch(t *testing.T) {
 	if Valid(token) {
 		t.Fatal("old session survived a password change")
 	}
-	if !CheckPassword("rafael", "new-pass") {
+	if ok, err := CheckPassword("rafael", "new-pass"); err != nil || !ok {
 		t.Fatal("new password rejected")
 	}
 
@@ -95,6 +100,53 @@ func TestCookieIssueValidateTamperAndEpoch(t *testing.T) {
 	}
 	if Valid(token) {
 		t.Fatal("token must not validate with empty secret")
+	}
+}
+
+func TestResetDoesNotResurrectOldCookie(t *testing.T) {
+	setupAuth(t)
+	if _, err := CreateAdmin("rafael", "let-me-in"); err != nil {
+		t.Fatal(err)
+	}
+	oldToken, err := Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetAdmin(); err != nil {
+		t.Fatal(err)
+	}
+	if has, err := HasAdmin(); err != nil || has {
+		t.Fatalf("after reset hasAdmin=%v err=%v", has, err)
+	}
+	if _, err := CreateAdmin("someone", "other-pass"); err != nil {
+		t.Fatal(err)
+	}
+	if Valid(oldToken) {
+		t.Fatal("pre-reset cookie validated for the new admin")
+	}
+	newToken, err := Issue()
+	if err != nil || !Valid(newToken) {
+		t.Fatalf("new token invalid: %q %v", newToken, err)
+	}
+}
+
+func TestRevokeSessionsInvalidatesCookies(t *testing.T) {
+	setupAuth(t)
+	if _, err := CreateAdmin("rafael", "let-me-in"); err != nil {
+		t.Fatal(err)
+	}
+	token, err := Issue()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := RevokeSessions(); err != nil {
+		t.Fatal(err)
+	}
+	if Valid(token) {
+		t.Fatal("session survived logout revocation")
+	}
+	if username, err := CurrentUsername(); err != nil || username != "rafael" {
+		t.Fatalf("account lost after revoke: %q %v", username, err)
 	}
 }
 
@@ -138,7 +190,7 @@ func TestResetAndChangeValidation(t *testing.T) {
 	if err := ResetAdmin(); err != nil {
 		t.Fatal(err)
 	}
-	if HasAdmin() {
-		t.Fatal("reset left an admin behind")
+	if has, err := HasAdmin(); err != nil || has {
+		t.Fatalf("reset left an admin behind: %v %v", has, err)
 	}
 }

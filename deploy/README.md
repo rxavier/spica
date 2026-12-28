@@ -41,7 +41,7 @@ openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
 In password mode, the radio's Subsonic token is derived from a salt kept in `state/` and
 never expires, so treat a leaked stream URL like a leaked password. `state/` holds the
 same secrets as the old `.env` did, so back it up accordingly. `config/` holds the
-station rack and `state/settings.json` is the place to recover/change the connection.
+station rack; change the connection in the console's **Settings** page.
 
 `SPICA_PUBLIC_URL` matters if you will listen from another machine: it is the address
 Icecast puts in its stream URLs, and the first-run `icecast.xml` hostname is derived

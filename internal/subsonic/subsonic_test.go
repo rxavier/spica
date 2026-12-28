@@ -99,7 +99,11 @@ func TestEmptySaltFileReplaced(t *testing.T) {
 func TestAuthTokenIsSaltedMD5(t *testing.T) {
 	setupConfig(t, "http://example")
 	setNavidrome(t, "http://example", "u", "secret")
-	auth, err := Auth()
+	cfg, err := settings.NavidromeSettings()
+	if err != nil {
+		t.Fatal(err)
+	}
+	auth, err := authForConfig(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -547,5 +551,41 @@ func TestTestConnectionRejectsOldServerForAPIKey(t *testing.T) {
 	})
 	if err == nil || !strings.Contains(err.Error(), "0.65") {
 		t.Fatalf("old server err = %v", err)
+	}
+}
+
+func TestTransportErrorsDoNotLeakCredentials(t *testing.T) {
+	setupConfig(t, "")
+	sleep = func(time.Duration) {}
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: "http://127.0.0.1:1", Auth: settings.AuthAPIKey, APIKey: "nds_secret_key",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_, err := ScanStatus(context.Background())
+	if err == nil {
+		t.Fatal("expected connection error")
+	}
+	if msg := err.Error(); strings.Contains(msg, "nds_secret_key") || strings.Contains(msg, "apiKey") {
+		t.Fatalf("API key leaked in error: %s", msg)
+	}
+
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: "http://127.0.0.1:1", Auth: settings.AuthPassword, Username: "u", Password: "pw-secret",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg, _ := settings.NavidromeSettings()
+	auth, err := authForConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ScanStatus(context.Background())
+	if err == nil {
+		t.Fatal("expected connection error")
+	}
+	msg := err.Error()
+	if strings.Contains(msg, auth["s"]) || strings.Contains(msg, auth["t"]) || strings.Contains(msg, "t=") {
+		t.Fatalf("token/salt leaked in error: %s", msg)
 	}
 }

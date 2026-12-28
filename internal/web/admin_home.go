@@ -20,7 +20,12 @@ import (
 )
 
 func handleAdminHome(w http.ResponseWriter, r *http.Request) {
-	if !navidromeConfigured() {
+	configured, err := navidromeConfigured()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	if !configured {
 		redirectTo(w, "/admin/settings", http.StatusSeeOther)
 		return
 	}
@@ -78,7 +83,11 @@ func jobsContext() (map[string]any, error) {
 	scan := ""
 	var libraryTracks any
 	libraryError := ""
-	if !navidromeConfigured() {
+	configured, err := navidromeConfigured()
+	if err != nil {
+		return nil, err
+	}
+	if !configured {
 		libraryError = "Navidrome is not connected yet. Configure it in Settings."
 	} else {
 		status, scanErr := subsonic.ScanStatus(context.Background())

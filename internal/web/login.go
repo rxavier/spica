@@ -31,11 +31,15 @@ func setAdminCookie(w http.ResponseWriter, r *http.Request, token string) {
 	})
 }
 
-func loginRedirectPath() string {
-	if !navidromeConfigured() {
-		return "/admin/settings"
+func loginRedirectPath() (string, error) {
+	configured, err := navidromeConfigured()
+	if err != nil {
+		return "", err
 	}
-	return "/admin/stations"
+	if !configured {
+		return "/admin/settings", nil
+	}
+	return "/admin/stations", nil
 }
 
 func handleLoginForm(w http.ResponseWriter, r *http.Request) {
@@ -43,8 +47,13 @@ func handleLoginForm(w http.ResponseWriter, r *http.Request) {
 		redirectTo(w, "/admin", http.StatusSeeOther)
 		return
 	}
+	hasAdmin, err := auth.HasAdmin()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
 	renderPage(w, r, http.StatusOK, "login.html", map[string]any{
-		"setup":    !auth.HasAdmin(),
+		"setup":    !hasAdmin,
 		"error":    "",
 		"username": "",
 	})
@@ -54,7 +63,12 @@ func handleSetup(w http.ResponseWriter, r *http.Request) {
 	if !parseURLFormOK(w, r) {
 		return
 	}
-	if auth.HasAdmin() {
+	hasAdmin, err := auth.HasAdmin()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	if hasAdmin {
 		http.Error(w, "an admin account already exists", http.StatusConflict)
 		return
 	}
@@ -108,9 +122,23 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusUnprocessableEntity, "field required")
 		return
 	}
+	hasAdmin, err := auth.HasAdmin()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	if !hasAdmin {
+		redirectTo(w, "/admin/login", http.StatusSeeOther)
+		return
+	}
 	username := strings.TrimSpace(postValue(r, "username"))
 	password := postValue(r, "password")
-	if !auth.CheckPassword(username, password) {
+	ok, err := auth.CheckPassword(username, password)
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	if !ok {
 		renderPage(w, r, http.StatusUnauthorized, "login.html", map[string]any{
 			"setup": false, "error": "Wrong username or password.", "username": username,
 		})
@@ -122,10 +150,18 @@ func handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	setAdminCookie(w, r, token)
-	redirectTo(w, loginRedirectPath(), http.StatusSeeOther)
+	redirect, err := loginRedirectPath()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	redirectTo(w, redirect, http.StatusSeeOther)
 }
 
 func handleLogout(w http.ResponseWriter, r *http.Request) {
+	if err := auth.RevokeSessions(); err != nil {
+		log.Printf("web: revoke sessions on logout: %v", err)
+	}
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.Cookie,
 		Value:    "",

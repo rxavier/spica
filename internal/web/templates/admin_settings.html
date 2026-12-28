@@ -68,14 +68,14 @@
     <div class="form-actions">
       <button class="primary" type="submit" name="action" value="save">Save, test and re-index library</button>
       <button class="link" type="submit" name="action" value="test">Test connection</button>
-      <span class="sub">{{if .configured}}Connected. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else}}Not connected yet.{{end}}</span>
+      <span class="sub">{{if .tested}}Connection test passed. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else if .configured}}Connected. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else}}Not connected yet.{{end}}</span>
     </div>
   </form>
 </section>
 
 <section class="panel">
   <h2>Admin account</h2>
-  <p class="sub">Signed in as {{.admin_username}}. Changing the username or password signs out other sessions.</p>
+  <p class="sub">Signed in as {{.admin_username}}. Changing the username or password signs out other sessions; Sign out ends all sessions.</p>
   <form method="post" action="/admin/settings/admin">
     <div class="grid3">
       <div class="field">
