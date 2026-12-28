@@ -58,10 +58,20 @@ var (
 	cachedPath  string
 	cachedMtime int64
 	cachedSize  int64
+	cachedIno   uint64
 	cached      File
 	haveCache   bool
 	writeMu     sync.Mutex
 )
+
+func inodeOf(info os.FileInfo) uint64 {
+	if info != nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			return st.Ino
+		}
+	}
+	return 0
+}
 
 // ResetCache drops the in-memory copy; tests use it when moving state dirs.
 func ResetCache() {
@@ -70,6 +80,7 @@ func ResetCache() {
 	cachedPath = ""
 	cachedMtime = 0
 	cachedSize = 0
+	cachedIno = 0
 	cached = File{}
 	haveCache = false
 }
@@ -96,9 +107,11 @@ func Load() (File, error) {
 	if err != nil {
 		return File{}, err
 	}
+	ino := inodeOf(info)
 	cacheMu.Lock()
 	if haveCache && cachedPath == path &&
-		cachedMtime == info.ModTime().UnixNano() && cachedSize == info.Size() {
+		cachedMtime == info.ModTime().UnixNano() && cachedSize == info.Size() &&
+		cachedIno == ino {
 		f := cached
 		cacheMu.Unlock()
 		return f, nil
@@ -121,6 +134,7 @@ func Load() (File, error) {
 	cachedPath = path
 	cachedMtime = info.ModTime().UnixNano()
 	cachedSize = info.Size()
+	cachedIno = ino
 	cached = f
 	haveCache = true
 	cacheMu.Unlock()
@@ -190,6 +204,7 @@ func Update(fn func(*File) error) error {
 	cachedPath = Path()
 	cachedMtime = info.ModTime().UnixNano()
 	cachedSize = info.Size()
+	cachedIno = inodeOf(info)
 	cached = f
 	haveCache = true
 	cacheMu.Unlock()

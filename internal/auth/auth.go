@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -31,8 +32,18 @@ var (
 	cachedSecretPath  string
 	cachedSecretMtime int64
 	cachedSecretSize  int64
+	cachedSecretIno   uint64
 	cachedSecretKey   []byte
 )
+
+func secretInode(info os.FileInfo) uint64 {
+	if info != nil {
+		if st, ok := info.Sys().(*syscall.Stat_t); ok {
+			return st.Ino
+		}
+	}
+	return 0
+}
 
 func secret() ([]byte, error) {
 	path := config.SessionSecretFile
@@ -41,7 +52,7 @@ func secret() ([]byte, error) {
 	defer secretMu.Unlock()
 	if statErr == nil && cachedSecretKey != nil && cachedSecretPath == path &&
 		cachedSecretMtime == info.ModTime().UnixNano() &&
-		cachedSecretSize == info.Size() {
+		cachedSecretSize == info.Size() && cachedSecretIno == secretInode(info) {
 		return cachedSecretKey, nil
 	}
 	if statErr != nil {
@@ -72,6 +83,7 @@ func secret() ([]byte, error) {
 	cachedSecretPath = path
 	cachedSecretMtime = info.ModTime().UnixNano()
 	cachedSecretSize = info.Size()
+	cachedSecretIno = secretInode(info)
 	cachedSecretKey = key
 	return key, nil
 }
@@ -99,10 +111,18 @@ func createSecret(path string) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmpPath, path)
+	err = os.Link(tmpPath, path)
+	if err != nil && !errors.Is(err, os.ErrExist) {
+		return err
+	}
+	return nil
 }
 
 func sign(payload string) (string, error) {

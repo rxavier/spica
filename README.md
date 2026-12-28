@@ -140,8 +140,9 @@ Everything the page does is also reachable over HTTP; the routes are listed in
 
 ## Licence
 
-The picker, the station code and the ranker model are MIT. The analyzer — the Essentia
-extractor it runs — is AGPL-3.0-or-later. The two ship as separate images; see
+The picker, the station code and the ranker model are MIT (see [`LICENSE`](LICENSE)).
+The analyzer — the Essentia extractor it runs — is AGPL-3.0-or-later (full text in
+[`LICENSE-AGPL-3.0`](LICENSE-AGPL-3.0)). The two ship as separate images; see
 [`deploy/extractor/NOTICE`](deploy/extractor/NOTICE). The extractor is built from pinned
 upstream sources with a patch in [`deploy/extractor/`](deploy/extractor/); no compiled
 binary is vendored. The ranker weights are MIT and fetched at runtime. The tagger

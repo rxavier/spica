@@ -371,8 +371,16 @@ func Run(ctx context.Context) error {
 		log.Printf("pool: %v", err)
 	}
 	synthetic.Startup(stations, states, confirmed)
-	go loop(ctx)
-	go syntheticLoop(ctx)
+	var loops sync.WaitGroup
+	loops.Add(2)
+	go func() {
+		defer loops.Done()
+		loop(ctx)
+	}()
+	go func() {
+		defer loops.Done()
+		syntheticLoop(ctx)
+	}()
 
 	addr := os.Getenv("SPICA_LISTEN")
 	if addr == "" {
@@ -397,10 +405,14 @@ func Run(ctx context.Context) error {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = server.Shutdown(shutdownCtx)
+		if err := server.Shutdown(shutdownCtx); err != nil {
+			log.Printf("web: shutdown: %v", err)
+		}
+		loops.Wait()
 		mixer.CloseSession()
 		return nil
 	case err := <-errc:
+		mixer.CloseSession()
 		return err
 	}
 }

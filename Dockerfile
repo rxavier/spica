@@ -30,6 +30,7 @@ WORKDIR /app
 COPY --from=builder /out/spica /usr/local/bin/spica
 COPY deploy/extractor/NOTICE /usr/share/doc/spica/NOTICE
 COPY deploy/extractor/build.sh deploy/extractor/decode-once.patch /usr/share/doc/spica/
+COPY LICENSE LICENSE-AGPL-3.0 /usr/share/doc/spica/
 
 EXPOSE 8030
 CMD ["/usr/local/bin/spica"]
