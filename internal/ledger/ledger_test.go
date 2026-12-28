@@ -138,6 +138,16 @@ func TestReadRecordsSkipsCorruptLines(t *testing.T) {
 	}
 }
 
+func TestReadRecordsEReportsReadErrors(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := ReadRecordsE(dir, 10); err == nil {
+		t.Fatal("reading a directory as a ledger succeeded")
+	}
+	if got := ReadRecords(dir, 10); len(got) != 0 {
+		t.Fatalf("wrapper returned %v", got)
+	}
+}
+
 func TestUTCStampTruncatesTowardFloor(t *testing.T) {
 	if got := UTCStamp(1700000000.9); got != "2023-11-14T22:13:20Z" {
 		t.Fatalf("got %q", got)

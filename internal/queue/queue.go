@@ -6,6 +6,8 @@ package queue
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -61,6 +63,7 @@ func Push(station *config.Station, uri, label string) (bool, error) {
 		return false, nil
 	}
 	if err := _write(station, uri, label); err != nil {
+		_ = os.Remove(station.QueueLabelFile())
 		return false, err
 	}
 	return true, nil
@@ -74,8 +77,16 @@ func Replace(station *config.Station, uri, label string) (string, error) {
 	displaced := ""
 	if data, err := os.ReadFile(station.QueueFile()); err == nil {
 		displaced = subsonic.SongID(strings.TrimSpace(string(data)))
+	} else if !os.IsNotExist(err) {
+		return "", fmt.Errorf("read queue slot: %w", err)
 	}
+	oldLabel, labelErr := os.ReadFile(station.QueueLabelFile())
 	if err := _write(station, uri, label); err != nil {
+		if labelErr == nil {
+			_ = atomic.Write(station.QueueLabelFile(), string(oldLabel), nil)
+		} else {
+			_ = os.Remove(station.QueueLabelFile())
+		}
 		return displaced, err
 	}
 	return displaced, nil
@@ -83,14 +94,22 @@ func Replace(station *config.Station, uri, label string) (string, error) {
 
 // Clear drops an unconsumed queue slot. The URI file is overwritten with an empty
 // slot instead of unlinked so the Liquidsoap poll never races a missing file.
-func Clear(station *config.Station) {
+func Clear(station *config.Station) error {
 	unlock := lockSlot(station)
 	defer unlock()
 	if _, err := os.Stat(station.QueueFile()); err != nil {
-		return
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return fmt.Errorf("stat queue slot: %w", err)
 	}
-	_ = atomic.Write(station.QueueFile(), "", nil)
-	_ = os.Remove(station.QueueLabelFile())
+	if err := atomic.Write(station.QueueFile(), "", nil); err != nil {
+		return fmt.Errorf("clear queue slot: %w", err)
+	}
+	if err := os.Remove(station.QueueLabelFile()); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("clear queue label: %w", err)
+	}
+	return nil
 }
 
 // Queued returns the label of the track waiting for the mixer, or "" once taken.
@@ -125,6 +144,7 @@ func trim(path string, keep, maxBytes int64) {
 	}
 	lines, err := ledger.ReadTail(path, int(keep))
 	if err != nil {
+		log.Printf("queue: trim %s: %v", path, err)
 		return
 	}
 	var b strings.Builder
@@ -132,7 +152,9 @@ func trim(path string, keep, maxBytes int64) {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}
-	_ = atomic.Write(path, b.String(), nil)
+	if err := atomic.Write(path, b.String(), nil); err != nil {
+		log.Printf("queue: trim %s: %v", path, err)
+	}
 }
 
 type historyEntry struct {
@@ -160,7 +182,10 @@ func Record(station *config.Station, trackID, title, artist, source, why string)
 		Why:    why,
 	}
 	if source == "dj" || source == "" {
-		if pick := ledger.PickFor(station, trackID, title); len(pick) > 0 {
+		pick, pickErr := ledger.PickForE(station, trackID, title)
+		if pickErr != nil {
+			log.Printf("queue: read pick for %s: %v", trackID, pickErr)
+		} else if len(pick) > 0 {
 			entry.YearEscape = jsonval.Truthy(pick["year_escape"])
 			entry.StyleEscape = jsonval.Truthy(pick["style_escape"])
 		}
@@ -349,7 +374,10 @@ func MarkSkipped(station *config.Station, trackID string) error {
 		if jsonval.MapString(entry, "id") != trackID {
 			continue
 		}
-		if i != latest && latestStamp != nil {
+		if i != latest {
+			if latestStamp == nil {
+				break
+			}
 			stamp := ledger.ParseStamp(jsonval.String(entry["t"]))
 			if stamp == nil || math.Abs(*latestStamp-*stamp) > DupeAnnounceS {
 				break
@@ -384,7 +412,11 @@ func LatestUnskippedID(station *config.Station, exclude ...string) string {
 			ignored[id] = true
 		}
 	}
-	entries := Recent(station, 16)
+	entries, err := RecentE(station, 16)
+	if err != nil {
+		log.Printf("queue: read history for latest unskipped: %v", err)
+		return ""
+	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		if jsonval.Truthy(entries[i]["skipped"]) {
 			continue
@@ -396,9 +428,10 @@ func LatestUnskippedID(station *config.Station, exclude ...string) string {
 	return ""
 }
 
-// Recent returns the last n plays, newest last, collapsing a restart's
-// re-announce of the same track within DupeAnnounceS.
-func Recent(station *config.Station, count ...int) []map[string]any {
+// RecentE returns the last n plays, newest last, collapsing a restart's
+// re-announce of the same track within DupeAnnounceS, and reports read errors
+// instead of turning them into an empty history.
+func RecentE(station *config.Station, count ...int) ([]map[string]any, error) {
 	want := 20
 	if len(count) > 0 {
 		want = count[0]
@@ -411,7 +444,7 @@ func Recent(station *config.Station, count ...int) []map[string]any {
 		out := make([]map[string]any, 0, grab)
 		lines, err := ledger.ReadTail(station.HistoryFile(), grab)
 		if err != nil {
-			return out
+			return nil, fmt.Errorf("read history: %w", err)
 		}
 		for _, line := range lines {
 			var entry map[string]any
@@ -434,12 +467,23 @@ func Recent(station *config.Station, count ...int) []map[string]any {
 		}
 		if len(out) >= want || len(lines) < grab {
 			if len(out) > want {
-				return out[len(out)-want:]
+				return out[len(out)-want:], nil
 			}
-			return out
+			return out, nil
 		}
 		grab *= 2
 	}
+}
+
+// Recent is RecentE for callers that treat a read failure as no history; the
+// failure is logged so it is not invisible.
+func Recent(station *config.Station, count ...int) []map[string]any {
+	out, err := RecentE(station, count...)
+	if err != nil {
+		log.Printf("queue: %v", err)
+		return []map[string]any{}
+	}
+	return out
 }
 
 // RecentIDs returns the ids of the last n plays.

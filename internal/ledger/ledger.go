@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"io"
+	"log"
 	"math"
 	"os"
 	"strings"
@@ -142,12 +143,12 @@ func ReadTail(path string, count int, block ...int) ([]string, error) {
 	return out, nil
 }
 
-// ReadRecords returns the last count JSON objects, skipping corrupt or
-// half-written lines.
-func ReadRecords(path string, count int) []map[string]any {
+// ReadRecordsE returns the last count JSON objects, skipping corrupt or
+// half-written lines, and reports tail-read errors.
+func ReadRecordsE(path string, count int) ([]map[string]any, error) {
 	lines, err := ReadTail(path, count)
 	if err != nil {
-		return []map[string]any{}
+		return nil, err
 	}
 	out := make([]map[string]any, 0, len(lines))
 	for _, line := range lines {
@@ -157,29 +158,52 @@ func ReadRecords(path string, count int) []map[string]any {
 		}
 		out = append(out, entry)
 	}
+	return out, nil
+}
+
+// ReadRecords is ReadRecordsE for callers that treat read errors as empty.
+func ReadRecords(path string, count int) []map[string]any {
+	out, err := ReadRecordsE(path, count)
+	if err != nil {
+		log.Printf("ledger: read %s: %v", path, err)
+		return []map[string]any{}
+	}
 	return out
 }
 
-// RecentPicks returns the station's last n picks, oldest first. Omitting n reads
-// the default 12.
-func RecentPicks(station *config.Station, count ...int) []map[string]any {
+// RecentPicksE returns the station's last n picks, oldest first, reporting read
+// errors. Omitting n reads the default 12.
+func RecentPicksE(station *config.Station, count ...int) ([]map[string]any, error) {
 	n := 12
 	if len(count) > 0 {
 		n = count[0]
 	}
-	return ReadRecords(PicksPath(station), n)
+	return ReadRecordsE(PicksPath(station), n)
 }
 
-// PickFor returns the most recent pick for this track id (or title when no id is
-// given), if it was chosen within the window.
-func PickFor(station *config.Station, trackID, title string, within ...float64) map[string]any {
+// RecentPicks is RecentPicksE for callers that treat read errors as empty.
+func RecentPicks(station *config.Station, count ...int) []map[string]any {
+	out, err := RecentPicksE(station, count...)
+	if err != nil {
+		log.Printf("ledger: %v", err)
+		return []map[string]any{}
+	}
+	return out
+}
+
+// PickForE returns the most recent pick for this track id (or title when no id
+// is given), if it was chosen within the window, reporting read errors.
+func PickForE(station *config.Station, trackID, title string, within ...float64) (map[string]any, error) {
 	window := 30 * 60.0
 	if len(within) > 0 {
 		window = within[0]
 	}
 	key := names.Norm(title)
 	cutoff := float64(time.Now().UnixNano())/1e9 - window
-	entries := RecentPicks(station, 40)
+	entries, err := RecentPicksE(station, 40)
+	if err != nil {
+		return nil, err
+	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		entry := entries[i]
 		at := ParseStamp(jsonval.String(entry["t"]))
@@ -196,16 +220,41 @@ func PickFor(station *config.Station, trackID, title string, within ...float64) 
 			matched = key != "" && names.Norm(orString(entry["title"])) == key
 		}
 		if matched {
-			return entry
+			return entry, nil
 		}
 	}
-	return map[string]any{}
+	return map[string]any{}, nil
+}
+
+// PickFor returns the most recent pick for this track id, or an empty map when
+// absent or unreadable.
+func PickFor(station *config.Station, trackID, title string, within ...float64) map[string]any {
+	entry, err := PickForE(station, trackID, title, within...)
+	if err != nil {
+		log.Printf("ledger: %v", err)
+		return map[string]any{}
+	}
+	return entry
+}
+
+// ReasonForE returns the pick reason and reports ledger read errors.
+func ReasonForE(station *config.Station, trackID, title string) (string, error) {
+	entry, err := PickForE(station, trackID, title)
+	if err != nil {
+		return "", err
+	}
+	return orString(entry["reason"]), nil
 }
 
 // ReasonFor returns the reason the picker gave for this track, if it picked it
 // recently.
 func ReasonFor(station *config.Station, trackID, title string) string {
-	return orString(PickFor(station, trackID, title)["reason"])
+	reason, err := ReasonForE(station, trackID, title)
+	if err != nil {
+		log.Printf("ledger: %v", err)
+		return ""
+	}
+	return reason
 }
 
 func orString(v any) string {

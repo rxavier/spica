@@ -113,6 +113,35 @@ func TestDJPickKeepsItsLine(t *testing.T) {
 	}
 }
 
+func TestObserveRetriesAfterFailedLedgerWrite(t *testing.T) {
+	st := setupStation(t)
+	SetLookupFunc(func(artist, title string) (TrackInfo, bool) {
+		return TrackInfo{}, false
+	})
+	if err := os.MkdirAll(st.HistoryFile(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var reported error
+	oldOnError := OnError
+	OnError = func(err error) { reported = err }
+	defer func() { OnError = oldOnError }()
+	Observe(st, "Roosevelt - Getaway")
+	if reported == nil {
+		t.Fatal("failed history write was not reported")
+	}
+	if err := os.RemoveAll(st.HistoryFile()); err != nil {
+		t.Fatal(err)
+	}
+	reported = nil
+	Observe(st, "Roosevelt - Getaway")
+	if reported != nil {
+		t.Fatalf("retry failed: %v", reported)
+	}
+	if got := lines(t, st); len(got) != 1 {
+		t.Fatalf("retried observation was lost: %v", got)
+	}
+}
+
 func TestRecordTrackExplicitAndAutoSource(t *testing.T) {
 	st := setupStation(t)
 	if err := queue.RecordPick(st, "t1", "Song", "Artist", "Ranker", "", nil); err != nil {

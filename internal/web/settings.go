@@ -296,7 +296,9 @@ func reconnectSubsonic(ctx context.Context, cfg settings.Subsonic) (library.Inde
 		log.Printf("web: load stations to clear stale queues: %v", err)
 	} else {
 		for _, st := range stations {
-			queue.Clear(st)
+			if err := queue.Clear(st); err != nil {
+				log.Printf("web: clear queue for %s: %v", st.ID, err)
+			}
 		}
 	}
 	if indexed.Tracks > 0 {

@@ -106,10 +106,12 @@ func trackFromRow(row *model.Track, lib *picker.Library) *model.Track {
 func rowForID(id string) *model.Track {
 	conn, err := state.Conn()
 	if err != nil {
+		Logf("[synthetic] load track %s: %v", id, err)
 		return nil
 	}
 	row, err := store.TrackByID(conn, id)
 	if err != nil {
+		Logf("[synthetic] load track %s: %v", id, err)
 		return nil
 	}
 	return row
@@ -188,6 +190,9 @@ func currentFromNow(st *config.Station, lib *picker.Library, at float64) (*model
 func pickFromPool(st *config.Station, lib *picker.Library) *picker.Pick {
 	data, err := os.ReadFile(st.PoolFile())
 	if err != nil {
+		if !os.IsNotExist(err) {
+			Logf("[%s] read fallback pool: %v", st.ID, err)
+		}
 		return nil
 	}
 	lines := splitLines(string(data))
@@ -224,7 +229,9 @@ func choose(st *config.Station, lib *picker.Library, dir *directive.State, skipI
 			}
 		}
 		p, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, nil, opts)
-		if err == nil && p != nil {
+		if err != nil {
+			Logf("[%s] synthetic picker: %v", st.ID, err)
+		} else if p != nil {
 			return p
 		}
 	}
@@ -259,29 +266,37 @@ func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
 	track := chosen.Track
 	picked := chosen.Reason != "Rotation" || chosen.Strategy != "random"
 	if picked {
-		_ = queue.RecordPick(st, track.ID, track.Title, track.Artist, chosen.Reason,
-			presence.Reason(st.ID, 0), chosen.Detail())
+		if err := queue.RecordPick(st, track.ID, track.Title, track.Artist, chosen.Reason,
+			presence.Reason(st.ID, 0), chosen.Detail()); err != nil {
+			Logf("[%s] synthetic record pick failed: %v", st.ID, err)
+			return nil, fmt.Errorf("synthetic record pick: %w", err)
+		}
 	}
 	if err := pool.SkipPast([]*config.Station{st}, track.ID, func(s string) { Logf("%s", s) }); err != nil {
 		Logf("%v", err)
 	}
-	for _, line := range mixer.NowLines(st) {
-		plays.Record(st, line)
-	}
 	line := track.Artist + " - " + track.Title
+	pending, err := mixer.WriteNow(st, line)
+	if err != nil {
+		Logf("[%s] synthetic now write failed: %v", st.ID, err)
+		return nil, fmt.Errorf("synthetic now write: %w", err)
+	}
+	for _, old := range pending {
+		plays.Record(st, old)
+	}
 	if picked {
 		plays.RecordTrack(st, track.ID, track.Title, track.Artist, nil, "")
 	} else {
 		src := "fallback_rotation"
 		plays.RecordTrack(st, track.ID, track.Title, track.Artist, &src, "")
 	}
-	for _, old := range mixer.WriteNow(st, line) {
-		plays.Record(st, old)
-	}
-	if info, err := os.Stat(st.NowFile()); err == nil {
+	if _, err := os.Stat(st.NowFile()); err != nil {
+		Logf("[%s] synthetic now stat: %v", st.ID, err)
+	} else {
 		t := time.Unix(int64(startAt), int64((startAt-float64(int64(startAt)))*1e9))
-		_ = info
-		_ = os.Chtimes(st.NowFile(), t, t)
+		if err := os.Chtimes(st.NowFile(), t, t); err != nil {
+			Logf("[%s] synthetic now mtime: %v", st.ID, err)
+		}
 	}
 	duration := track.Duration
 	if duration == 0 {
@@ -378,11 +393,16 @@ func Enter(st *config.Station) {
 	}
 	lib, err := state.Library()
 	if err != nil {
+		Logf("[%s] synthetic enter: %v", st.ID, err)
 		return
 	}
 	at := now()
-	queue.Clear(st)
-	mixer.ClearWaiting(st)
+	if err := queue.Clear(st); err != nil {
+		Logf("[%s] synthetic enter clear queue: %v", st.ID, err)
+	}
+	if !mixer.ClearWaiting(st) {
+		Logf("[%s] synthetic enter clear waiting: mixer unavailable", st.ID)
+	}
 	track, started, duration := currentFromNow(st, lib, at)
 	if track == nil {
 		track, started, duration = currentFromLedger(st, lib, at)
@@ -401,7 +421,9 @@ func Enter(st *config.Station) {
 	}
 	e.TrackID, e.URI, e.Line, e.Duration, e.RetryAt = "", "", "", 0, 0
 	storeState(st.ID, e)
-	advance(st, lib, &at)
+	if _, err := advance(st, lib, &at); err != nil {
+		Logf("[%s] synthetic advance: %v", st.ID, err)
+	}
 }
 
 func IsSynthetic(st *config.Station) bool {
@@ -450,6 +472,7 @@ func Startup(stations []*config.Station, snap map[string]icecast.MountState, con
 func TickAll() {
 	stations, err := state.Stations()
 	if err != nil {
+		Logf("[synthetic] load stations: %v", err)
 		return
 	}
 	for _, st := range stations {
@@ -469,8 +492,10 @@ func TickAll() {
 			if e.Duration <= 0 {
 				if at >= e.RetryAt {
 					lib, err := state.Library()
-					if err == nil {
-						advance(st, lib, &at)
+					if err != nil {
+						Logf("[%s] synthetic library: %v", st.ID, err)
+					} else if _, err := advance(st, lib, &at); err != nil {
+						Logf("[%s] synthetic advance: %v", st.ID, err)
 					}
 				}
 				return
@@ -481,22 +506,46 @@ func TickAll() {
 			}
 			lib, err := state.Library()
 			if err != nil {
+				Logf("[%s] synthetic library: %v", st.ID, err)
 				return
 			}
 			start := at
 			if at-end <= 5 {
 				start = end
 			}
-			advance(st, lib, &start)
+			if _, err := advance(st, lib, &start); err != nil {
+				Logf("[%s] synthetic advance: %v", st.ID, err)
+			}
 		}()
 	}
 }
 
+func removeHandoffMarker(st *config.Station) error {
+	var last error
+	for attempt := 0; attempt < 3; attempt++ {
+		err := os.Remove(st.HandoffFile())
+		if err == nil || os.IsNotExist(err) {
+			return nil
+		}
+		last = err
+		time.Sleep(20 * time.Millisecond)
+	}
+	return last
+}
+
 func discardHandoff(st *config.Station) {
-	mixer.StopStage(st)
-	_ = os.Remove(st.HandoffFile())
-	queue.Clear(st)
-	mixer.ClearWaiting(st)
+	if !mixer.StopStage(st) {
+		Logf("[%s] handoff cleanup: stop stage failed", st.ID)
+	}
+	if err := removeHandoffMarker(st); err != nil {
+		Logf("[%s] handoff cleanup: remove marker: %v", st.ID, err)
+	}
+	if err := queue.Clear(st); err != nil {
+		Logf("[%s] handoff cleanup: clear queue: %v", st.ID, err)
+	}
+	if !mixer.ClearWaiting(st) {
+		Logf("[%s] handoff cleanup: clear waiting failed", st.ID)
+	}
 }
 
 func waitLiveLine(st *config.Station, line string, timeout float64) bool {
@@ -548,15 +597,28 @@ func GoLive(st *config.Station, codec string) bool {
 		}
 	}
 	uri := cues.ForHandoffURI(st, e.TrackID, e.URI, float64(elapsed))
-	_ = atomic.Write(st.HandoffFile(), e.Line+"\n", nil)
+	if err := atomic.Write(st.HandoffFile(), e.Line+"\n", nil); err != nil {
+		Logf("[%s] synthetic handoff marker: %v", st.ID, err)
+		return false
+	}
 
 	hadQueued := queue.Queued(st) != ""
-	queue.Clear(st)
+	if err := queue.Clear(st); err != nil {
+		Logf("[%s] synthetic handoff clear queue: %v", st.ID, err)
+		discardHandoff(st)
+		return false
+	}
 	waitingBefore := mixer.PendingRIDs(st)
-	mixer.ClearWaiting(st)
+	if !mixer.ClearWaiting(st) {
+		Logf("[%s] synthetic handoff clear waiting: mixer unavailable", st.ID)
+		discardHandoff(st)
+		return false
+	}
 	if hadQueued || len(waitingBefore) > 0 {
 		time.Sleep(300 * time.Millisecond)
-		mixer.ClearWaiting(st)
+		if !mixer.ClearWaiting(st) {
+			Logf("[%s] synthetic handoff second clear waiting failed", st.ID)
+		}
 	}
 	before := mixer.AllRIDs()
 	if _, err := queue.Replace(st, uri, e.Line); err != nil {
@@ -598,7 +660,11 @@ func GoLive(st *config.Station, codec string) bool {
 		return false
 	}
 	time.Sleep(100 * time.Millisecond)
-	_ = os.Remove(st.HandoffFile())
+	if err := removeHandoffMarker(st); err != nil {
+		Logf("[%s] synthetic handoff could not remove marker: %v", st.ID, err)
+		discardHandoff(st)
+		return false
+	}
 	e.Mode = "live"
 	e.LiveAt = now()
 	e.RetryAt = 0
