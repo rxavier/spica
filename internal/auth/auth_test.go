@@ -34,7 +34,7 @@ func TestFirstRunCreateAndLogin(t *testing.T) {
 	if err != nil || !created {
 		t.Fatalf("create: created=%v err=%v", created, err)
 	}
-	if again, err := CreateAdmin("other", "nope"); err != nil || again {
+	if again, err := CreateAdmin("other", "unused-pass"); err != nil || again {
 		t.Fatalf("second create: created=%v err=%v", again, err)
 	}
 	ok, err := CheckPassword("rafael", "let-me-in")
@@ -173,6 +173,64 @@ func TestNeedsRenewal(t *testing.T) {
 	}
 	if NeedsRenewal(fresh) {
 		t.Fatal("a fresh 30-day session should not renew immediately")
+	}
+}
+
+func TestSetupTokenGeneratedValidatedAndCleared(t *testing.T) {
+	setupAuth(t)
+	token, err := EnsureSetupToken()
+	if err != nil || len(token) != 48 {
+		t.Fatalf("token=%q err=%v", token, err)
+	}
+	info, err := os.Stat(SetupTokenPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Fatalf("setup token mode=%v", info.Mode().Perm())
+	}
+	again, err := EnsureSetupToken()
+	if err != nil || again != token {
+		t.Fatalf("token changed: %q vs %q, err=%v", again, token, err)
+	}
+	if ok, err := SetupTokenValid(token); err != nil || !ok {
+		t.Fatalf("valid token rejected: %v %v", ok, err)
+	}
+	for _, bad := range []string{"", "wrong", token + "x"} {
+		if ok, err := SetupTokenValid(bad); err != nil || ok {
+			t.Fatalf("bad token %q accepted: %v %v", bad, ok, err)
+		}
+	}
+	if err := ClearSetupToken(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(SetupTokenPath()); !os.IsNotExist(err) {
+		t.Fatalf("clear left setup token: %v", err)
+	}
+	if _, err := EnsureSetupToken(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateAdmin("rafael", "let-me-in"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ResetAdmin(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(SetupTokenPath()); !os.IsNotExist(err) {
+		t.Fatalf("reset left setup token: %v", err)
+	}
+}
+
+func TestShortPasswordRejected(t *testing.T) {
+	setupAuth(t)
+	if _, err := CreateAdmin("rafael", "short"); err == nil {
+		t.Fatal("short password accepted")
+	}
+	if _, err := CreateAdmin("rafael", "let-me-in"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ChangeAdmin("let-me-in", "rafael", "short"); err == nil {
+		t.Fatal("short replacement password accepted")
 	}
 }
 

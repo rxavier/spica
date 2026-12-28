@@ -19,12 +19,17 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/settings"
 	"golang.org/x/crypto/bcrypt"
 )
 
-const Cookie = "radio_admin"
+const (
+	Cookie         = "radio_admin"
+	MinPasswordLen = 8
+	setupTokenFile = "setup-token"
+)
 
 var (
 	secretMu          sync.Mutex
@@ -32,6 +37,11 @@ var (
 	cachedSecretMtime int64
 	cachedSecretSize  int64
 	cachedSecretKey   []byte
+
+	setupTokenMu sync.Mutex
+
+	dummyHashOnce sync.Once
+	dummyHash     []byte
 )
 
 func secret() ([]byte, error) {
@@ -163,6 +173,9 @@ func hashPassword(password string) (string, error) {
 	if password == "" {
 		return "", errors.New("password is required")
 	}
+	if utf8.RuneCountInString(password) < MinPasswordLen {
+		return "", fmt.Errorf("password must be at least %d characters", MinPasswordLen)
+	}
 	if len(password) > 72 {
 		return "", errors.New("password must be 72 bytes or fewer")
 	}
@@ -224,9 +237,67 @@ func ChangeAdmin(currentPassword, newUsername, newPassword string) (string, erro
 	return newUsername, nil
 }
 
+// SetupTokenPath is the one-time first-run setup token file in the state dir.
+func SetupTokenPath() string {
+	return filepath.Join(config.StateDir, setupTokenFile)
+}
+
+// EnsureSetupToken returns the first-run setup token, creating one when the
+// state directory has none yet.
+func EnsureSetupToken() (string, error) {
+	setupTokenMu.Lock()
+	defer setupTokenMu.Unlock()
+	path := SetupTokenPath()
+	data, err := os.ReadFile(path)
+	if err == nil {
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			return "", os.ErrInvalid
+		}
+		return token, nil
+	}
+	if !os.IsNotExist(err) {
+		return "", err
+	}
+	buf := make([]byte, 24)
+	if _, err := rand.Read(buf); err != nil {
+		return "", err
+	}
+	token := hex.EncodeToString(buf)
+	mode := os.FileMode(0o600)
+	if err := atomic.Write(path, token+"\n", &mode); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// SetupTokenValid reports whether candidate matches the stored setup token.
+func SetupTokenValid(candidate string) (bool, error) {
+	token, err := EnsureSetupToken()
+	if err != nil {
+		return false, err
+	}
+	candidate = strings.TrimSpace(candidate)
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(token)) == 1, nil
+}
+
+// ClearSetupToken removes the first-run setup token (after setup succeeds).
+func ClearSetupToken() error {
+	setupTokenMu.Lock()
+	defer setupTokenMu.Unlock()
+	err := os.Remove(SetupTokenPath())
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 // ResetAdmin removes the admin account, so the next visit to /admin/login
-// creates a new one.
+// creates a new one with a fresh setup token.
 func ResetAdmin() error {
+	if err := ClearSetupToken(); err != nil {
+		return err
+	}
 	return settings.ClearAdmin()
 }
 
@@ -312,7 +383,9 @@ func NeedsRenewal(token string) bool {
 }
 
 // CheckPassword verifies the admin username and password. A settings read
-// error is returned separately from a wrong credential.
+// error is returned separately from a wrong credential. The bcrypt work runs
+// even when the username does not match, so login latency does not reveal
+// whether the guessed username exists.
 func CheckPassword(username, password string) (bool, error) {
 	a, ok, err := currentAdmin()
 	if err != nil {
@@ -321,10 +394,16 @@ func CheckPassword(username, password string) (bool, error) {
 	if !ok {
 		return false, nil
 	}
-	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(username)), []byte(a.Username)) != 1 {
-		return false, nil
+	userOK := subtle.ConstantTimeCompare([]byte(strings.TrimSpace(username)), []byte(a.Username)) == 1
+	hash := []byte(a.PasswordHash)
+	if !userOK {
+		dummyHashOnce.Do(func() {
+			dummyHash, _ = bcrypt.GenerateFromPassword([]byte("spica-invalid-user"), bcrypt.DefaultCost)
+		})
+		hash = dummyHash
 	}
-	return bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(password)) == nil, nil
+	passOK := bcrypt.CompareHashAndPassword(hash, []byte(password)) == nil
+	return userOK && passOK, nil
 }
 
 func IsAdmin(r *http.Request) bool {

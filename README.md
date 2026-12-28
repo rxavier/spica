@@ -72,8 +72,10 @@ $EDITOR .env        # the two Icecast passwords, log timezone
 docker compose up -d
 ```
 
-Open `http://localhost:8030`; the console is at `/admin`, where the first visit prompts
-you to create your admin username and password. Then connect your Subsonic server (its
+Open `http://localhost:8030`; the console is at `/admin`, where the first visit asks for
+the setup token printed by `docker compose logs init` (or stored in
+`state/setup-token`) and prompts you to create your admin username and password. Then
+connect your Subsonic server (its
 URL and an API key or username/password) on the settings page: the library is indexed
 synchronously and the analysis jobs start. API key login requires an OpenSubsonic server
 advertising `apiKeyAuthentication` (Navidrome 0.65+). Those credentials live in `state/settings.json`, not the

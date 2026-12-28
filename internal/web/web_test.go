@@ -1877,6 +1877,82 @@ func TestStatusAndCompatAPI(t *testing.T) {
 	}
 }
 
+func TestLogoutRejectsUnauthenticatedAndCrossSite(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+
+	rec := e.do(http.MethodPost, "/admin/logout", "", "")
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth logout => %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := e.do(http.MethodGet, "/admin/settings", "", "", cookie); rec.Code != 200 {
+		t.Fatalf("unauth logout revoked the session: %d", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/admin/logout", nil)
+	req.Header.Set("Origin", "https://evil.example")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site logout => %d", rec.Code)
+	}
+	if rec := e.do(http.MethodGet, "/admin/settings", "", "", cookie); rec.Code != 200 {
+		t.Fatalf("cross-site logout revoked the session: %d", rec.Code)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/admin/jobs", strings.NewReader("kind=refresh"))
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Origin", "https://evil.example")
+	req.AddCookie(cookie)
+	rec = httptest.NewRecorder()
+	e.h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("cross-site admin POST => %d", rec.Code)
+	}
+
+	rec = e.do(http.MethodPost, "/admin/logout", "", "", cookie)
+	if rec.Code != http.StatusSeeOther {
+		t.Fatalf("logout => %d", rec.Code)
+	}
+}
+
+func TestLoginRateLimit(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	form := url.Values{"username": {"admin"}, "password": {"wrong-pass"}}.Encode()
+	var last *httptest.ResponseRecorder
+	for i := 0; i < 11; i++ {
+		last = e.do(http.MethodPost, "/admin/login", form, "application/x-www-form-urlencoded")
+	}
+	if last.Code != http.StatusTooManyRequests || last.Header().Get("Retry-After") == "" {
+		t.Fatalf("rate limit => %d retry=%q", last.Code, last.Header().Get("Retry-After"))
+	}
+}
+
+func TestPublicStreamParametersAreValidated(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"example","name":"Example","streams":["mp3"]}]}`)
+	for _, target := range []string{
+		"/s/example/start?stream=mp3%0Ashutdown",
+		"/s/example/start?stream=opus",
+		"/s/example/state?stream=opus",
+	} {
+		method := http.MethodPost
+		if strings.Contains(target, "/state") {
+			method = http.MethodGet
+		}
+		rec := e.do(method, target, "", "")
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s %s => %d %s", method, target, rec.Code, rec.Body.String())
+		}
+	}
+	rec := e.do(http.MethodGet, "/health", "", "")
+	if rec.Header().Get("X-Content-Type-Options") != "nosniff" ||
+		rec.Header().Get("X-Frame-Options") != "DENY" ||
+		rec.Header().Get("Content-Security-Policy") == "" {
+		t.Fatalf("security headers missing: %v", rec.Header())
+	}
+}
+
 func TestAdminSubtreeRequiresSessionAndRootProcessRoutesAreGone(t *testing.T) {
 	e := setupWeb(t, twoStations)
 
@@ -2635,20 +2711,44 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 	page := rec.Body.String()
 	if rec.Code != 200 || !strings.Contains(page, "Create admin account") ||
 		!strings.Contains(page, `action="/admin/setup"`) ||
-		!strings.Contains(page, `name="username"`) {
+		!strings.Contains(page, `name="username"`) ||
+		!strings.Contains(page, `name="setup_token"`) {
 		t.Fatalf("setup form => %d %s", rec.Code, page)
 	}
+	tokenBytes, err := os.ReadFile(filepath.Join(e.state, "setup-token"))
+	if err != nil {
+		t.Fatalf("setup token file: %v", err)
+	}
+	setupToken := strings.TrimSpace(string(tokenBytes))
+	if len(setupToken) != 48 {
+		t.Fatalf("setup token=%q", setupToken)
+	}
 	rec = e.do(http.MethodPost, "/admin/setup",
-		url.Values{"username": {"rafael"}, "password": {"secret"}, "password_confirm": {"other"}}.Encode(),
+		url.Values{"username": {"rafael"}, "password": {"secret12"}, "password_confirm": {"secret12"}}.Encode(),
+		"application/x-www-form-urlencoded")
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "setup token") {
+		t.Fatalf("setup without token => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/admin/setup",
+		url.Values{"setup_token": {"wrong"}, "username": {"rafael"}, "password": {"secret12"}, "password_confirm": {"secret12"}}.Encode(),
+		"application/x-www-form-urlencoded")
+	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "setup token") {
+		t.Fatalf("setup wrong token => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/admin/setup",
+		url.Values{"setup_token": {setupToken}, "username": {"rafael"}, "password": {"secret12"}, "password_confirm": {"other"}}.Encode(),
 		"application/x-www-form-urlencoded")
 	if rec.Code != 422 || !strings.Contains(rec.Body.String(), "do not match") {
 		t.Fatalf("mismatched setup => %d %s", rec.Code, rec.Body.String())
 	}
 	rec = e.do(http.MethodPost, "/admin/setup",
-		url.Values{"username": {"rafael"}, "password": {"secret"}, "password_confirm": {"secret"}}.Encode(),
+		url.Values{"setup_token": {setupToken}, "username": {"rafael"}, "password": {"secret12"}, "password_confirm": {"secret12"}}.Encode(),
 		"application/x-www-form-urlencoded")
 	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings?setup=1" {
 		t.Fatalf("setup => %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "setup-token")); !os.IsNotExist(err) {
+		t.Fatalf("setup token survived setup: %v", err)
 	}
 	cookie := &http.Cookie{Name: "radio_admin", Value: ""}
 	for _, c := range rec.Result().Cookies() {
@@ -2779,7 +2879,7 @@ func TestSettingsAPIAndAccountChange(t *testing.T) {
 	// Admin credential change through the API invalidates the old login and
 	// issues a fresh cookie.
 	rec = e.do(http.MethodPut, "/admin/api/settings/admin",
-		`{"current_password":"let-me-in","username":"rafael","new_password":"newpass"}`,
+		`{"current_password":"let-me-in","username":"rafael","new_password":"newpass12"}`,
 		"application/json", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"username":"rafael"`) {
 		t.Fatalf("change admin => %d %s", rec.Code, rec.Body.String())
@@ -2802,7 +2902,7 @@ func TestSettingsAPIAndAccountChange(t *testing.T) {
 		t.Fatalf("new session rejected: %d", rec.Code)
 	}
 	rec = e.do(http.MethodPost, "/admin/login",
-		url.Values{"username": {"rafael"}, "password": {"newpass"}}.Encode(),
+		url.Values{"username": {"rafael"}, "password": {"newpass12"}}.Encode(),
 		"application/x-www-form-urlencoded")
 	if rec.Code != 303 {
 		t.Fatalf("login with new password => %d %s", rec.Code, rec.Body.String())

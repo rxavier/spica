@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/rxavier/spica/internal/auth"
@@ -67,11 +68,48 @@ func cacheControl(next http.Handler) http.Handler {
 	})
 }
 
+func isUnsafeMethod(method string) bool {
+	switch method {
+	case http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete:
+		return true
+	}
+	return false
+}
+
+// sameOriginRequest rejects browser cross-site unsafe requests. Browsers send
+// Origin/Sec-Fetch-Site on cross-site form/fetch POSTs; non-browser API clients
+// that send neither header are allowed (they cannot ride an ambient cookie
+// cross-site without the browser attaching it).
+func sameOriginRequest(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" &&
+		site != "same-origin" && site != "none" {
+		return false
+	}
+	origin := r.Header.Get("Origin")
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return strings.EqualFold(u.Host, r.Host)
+}
+
 // requireAdmin gates the admin subtree: API calls get a JSON 401, pages
-// redirect to login on GET and get a 401 on writes.
+// redirect to login on GET and get a 401 on writes. Unsafe requests must also
+// be same-origin.
 func requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if auth.IsAdmin(r) {
+			if isUnsafeMethod(r.Method) && !sameOriginRequest(r) {
+				if strings.HasPrefix(r.URL.Path, "/admin/api/") {
+					fastAPIError(w, http.StatusForbidden, "cross-site request rejected")
+				} else {
+					http.Error(w, "cross-site request rejected", http.StatusForbidden)
+				}
+				return
+			}
 			renewAdminCookie(w, r)
 			next.ServeHTTP(w, r)
 			return
@@ -123,9 +161,14 @@ func Handler() http.Handler {
 	mux.HandleFunc("GET /health", handleHealth)
 
 	// Login, first-run setup and logout are the only public admin paths.
+	limiter := newLoginLimiter()
 	mux.HandleFunc("GET /admin/login", handleLoginForm)
-	mux.HandleFunc("POST /admin/login", handleLogin)
-	mux.HandleFunc("POST /admin/setup", handleSetup)
+	mux.HandleFunc("POST /admin/login", func(w http.ResponseWriter, r *http.Request) {
+		handleLogin(w, r, limiter)
+	})
+	mux.HandleFunc("POST /admin/setup", func(w http.ResponseWriter, r *http.Request) {
+		handleSetup(w, r, limiter)
+	})
 	mux.HandleFunc("POST /admin/logout", handleLogout)
 
 	// Operator console and process API: one fail-closed subtree.
@@ -186,5 +229,17 @@ func Handler() http.Handler {
 	}
 	mux.Handle("GET /static/", http.StripPrefix("/static/", http.FileServer(http.FS(staticRoot))))
 
-	return cacheControl(mux)
+	return securityHeaders(cacheControl(mux))
+}
+
+// securityHeaders adds baseline browser hardening headers.
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "same-origin")
+		h.Set("Content-Security-Policy", "frame-ancestors 'none'; object-src 'none'; base-uri 'self'")
+		next.ServeHTTP(w, r)
+	})
 }

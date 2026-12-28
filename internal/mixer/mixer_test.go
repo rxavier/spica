@@ -311,6 +311,32 @@ func TestCommandsShareOneConnectionAndReopenOnce(t *testing.T) {
 	brokenFake.mu.Unlock()
 }
 
+func TestCommandRejectsControlCharsAndSwitchesOnlyKnownCodecs(t *testing.T) {
+	fake, addr := startTelnet(t, func(_ int, _ string) (string, bool) {
+		return "Done", false
+	})
+	setTelnet(t, addr)
+	if _, err := Command("out_test_mp3.start\nshutdown"); err == nil {
+		t.Fatal("Command accepted a newline")
+	}
+	st := &config.Station{ID: "test", Name: "Test", StreamSet: []string{"mp3"}}
+	if Start(st, "opus") {
+		t.Fatal("Start accepted an unpublished codec")
+	}
+	if Start(st, "mp3\nshutdown") {
+		t.Fatal("Start accepted a newline codec")
+	}
+	if !Stop(st, "mp3") {
+		t.Fatal("Stop mp3 failed")
+	}
+	fake.mu.Lock()
+	sent := strings.Join(fake.lines, ",")
+	fake.mu.Unlock()
+	if sent != "out_test_mp3.stop" {
+		t.Fatalf("sent=%q", sent)
+	}
+}
+
 func TestSwitchesAndSkip(t *testing.T) {
 	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
 		switch line {
