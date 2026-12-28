@@ -1,8 +1,9 @@
 # Radio clients and what they expect from Spica
 
-Status: research note, 2026-12-08. P0–P2 below are implemented in the same change;
-P3 is still a spike list. The measurements in "What a real player sees" come from the
-0.20.0 instance, before the relay and charset fixes.
+Status: research note, 2026-12-08. P0–P2 below are implemented (see "What landed" for
+the current behaviour); P3 is still a spike list. The "What Spica emits today" section
+and its measurements are kept as the historical 0.20.0 baseline, before the relay and
+charset fixes.
 
 Scope: open-source players that accept a stream URL or playlist, plus the two
 directories most of them read. The question is what they can display — station name,
@@ -17,23 +18,16 @@ today" column was measured against a live 0.20.0 instance with `curl` and `ffpro
 
 - The only universally understood now-playing field is the ICY `StreamTitle`
   (`Artist - Title`). Every player below reads it; nothing else is universal.
-- `/listen/<station>` — the URL Spica tells people to hand out — currently drops ICY
-  metadata completely. Through that URL a player sees the station name and nothing
-  else. The direct `/<station>.mp3` mount does send metadata, but only while that
-  mount is already open; that on-demand gap is exactly why `/listen/` exists.
-- Icecast's default charset is Latin-1, so any non-Latin-1 character in a track title
-  is replaced with `*` (a curly apostrophe `’` comes through as `*`). This affects
-  every client.
-- Station-level identity (name, description, genre, homepage, logo) is what directories
-  and playlist importers actually use. Spica sends name and homepage, but not genre or a
-  real description, and every station has the same logo.
-- Per-track album art has no working standard in an Icecast 2.4 stream. Clients either
-  look it up themselves (Music Assistant), read a station-specific JSON API
-  (AzuraCast players), or read ICY `StreamUrl` (OwnTone; needs Icecast-KH or 2.5).
-  Spica already has per-track art; the gap is exposing it to those few consumers.
-- The long tail of self-hosted web players and dashboards expects AzuraCast's
-  `/api/nowplaying/{station}` JSON shape, not the operator `/admin/api/status`. That is
-  a separate decision.
+- `/listen/<station>` forwards `Icy-MetaData` upstream and relays the ICY headers and
+  metadata blocks back, so browser and direct-URL players see the current track.
+- Fresh `icecast.xml` carries `<charset>UTF-8</charset>`; an existing install applies the
+  one-time mount block from `deploy/README.md`.
+- Station identity (name, description, genre, homepage, per-station logo) is emitted,
+  and `/stations.m3u` uses `SPICA_PUBLIC_URL` and `radio="true"`.
+- Per-track album art remains out-of-band: `/art/{album}` and the now-playing JSON
+  expose it; no client reads art from ICY on Icecast 2.4.
+- `/api/nowplaying/{station}` exposes the AzuraCast-shaped read-only subset; see
+  "What landed" below for the current contract.
 
 ## The five metadata channels
 
@@ -71,9 +65,9 @@ metadata-free even though `send_icy_metadata=false` is correct for them.
 There is a `METADATA_BLOCK_PICTURE` comment (base64 FLAC picture) that can carry cover
 art in Ogg. Almost nothing displays it for live streams. Low value.
 
-## What Spica emits today
+## What Spica emitted at 0.20.0 (historical baseline)
 
-Measured on 0.20.0:
+Measured on 0.20.0; see "What landed" for the current fixes:
 
 | field | `/<station>.mp3` (Icecast direct) | `/listen/<station>` (relay) |
 |---|---|---|

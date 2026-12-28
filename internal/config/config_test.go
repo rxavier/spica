@@ -30,6 +30,20 @@ func TestEnvTruthyMatchesPythonForms(t *testing.T) {
 	}
 }
 
+func TestEmptyEnvUsesDefaultAndBadNumbersFallBack(t *testing.T) {
+	t.Setenv("SPICA_TEST", "")
+	if got := env("SPICA_TEST", "fallback"); got != "fallback" {
+		t.Fatalf("empty env = %q", got)
+	}
+	t.Setenv("SPICA_TEST", "not-a-number")
+	if got := envInt("SPICA_TEST", 7); got != 7 {
+		t.Fatalf("bad int = %d", got)
+	}
+	if got := envFloat("SPICA_TEST", 1.5); got != 1.5 {
+		t.Fatalf("bad float = %v", got)
+	}
+}
+
 func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "stations.json")

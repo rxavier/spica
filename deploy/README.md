@@ -100,7 +100,8 @@ for analysis to finish for better station definitions and picker behavior. Then:
 Analysis is on by default. Both images are small Alpine containers with a static Go
 binary (amd64 and arm64). The picker image is MIT and contains no analyzer code. The
 worker runs a second image with the `spica-worker` binary and the AGPL analyzer
-extractor (see `deploy/extractor/NOTICE`); it carries no ffmpeg and no ONNX runtime.
+extractor (see `deploy/extractor/NOTICE`); it carries ffmpeg for loudness scans and no
+ONNX runtime.
 
 The analyzer runs `streaming_extractor_music` v2.1_beta2. The worker image builds it
 from the pinned Essentia commit (`e3940c0`) and the same libav/fftw/taglib versions

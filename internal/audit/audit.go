@@ -22,23 +22,27 @@ const (
 	OldDeadband = 0.15
 )
 
-func loadRecords(path string) []map[string]any {
+func loadRecords(path string) ([]map[string]any, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return []map[string]any{}, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	out := make([]map[string]any, 0)
-	for _, line := range strings.Split(string(data), "\n") {
+	for i, line := range strings.Split(string(data), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
 		var row map[string]any
-		if json.Unmarshal([]byte(line), &row) == nil {
-			out = append(out, row)
+		if err := json.Unmarshal([]byte(line), &row); err != nil {
+			return nil, fmt.Errorf("%s:%d: %w", path, i+1, err)
 		}
+		out = append(out, row)
 	}
-	return out
+	return out, nil
 }
 
 func fieldFloat(m map[string]any, key string) float64 {
@@ -133,8 +137,14 @@ type Example struct {
 
 // Run audits one station's pick log against its play history.
 func Run(station *config.Station, lib *picker.Library, limit int) (Result, error) {
-	picks := loadRecords(station.PicksFile())
-	plays := loadRecords(station.HistoryFile())
+	picks, err := loadRecords(station.PicksFile())
+	if err != nil {
+		return Result{}, err
+	}
+	plays, err := loadRecords(station.HistoryFile())
+	if err != nil {
+		return Result{}, err
+	}
 	if limit > 0 && len(picks) > limit {
 		picks = picks[len(picks)-limit:]
 	}

@@ -69,7 +69,7 @@ controls are on the station **Queue** tab; see
 [Operator directives](picker-guards-and-penalties.md#operator-directives).
 
 Job kinds for `POST /admin/api/jobs` include `refresh`, `musicbrainz`, `years`,
-`popularity`, `analysis`, `loudness` and `reembed`; for example:
+`popularity`, `analysis`, `loudness`, `reembed` and `retag`; for example:
 
 ```sh
 curl -c cookies.txt -X POST http://localhost:8030/admin/login \

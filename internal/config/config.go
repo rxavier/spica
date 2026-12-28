@@ -16,7 +16,7 @@ import (
 )
 
 func env(key, def string) string {
-	if v, ok := os.LookupEnv(key); ok {
+	if v, ok := os.LookupEnv(key); ok && v != "" {
 		return v
 	}
 	return def
@@ -39,6 +39,7 @@ func envInt(key string, def int) int {
 	}
 	n, err := strconv.Atoi(v)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "spica: %s=%q is not an integer; using %d\n", key, v, def)
 		return def
 	}
 	return n
@@ -51,6 +52,7 @@ func envFloat(key string, def float64) float64 {
 	}
 	f, err := strconv.ParseFloat(v, 64)
 	if err != nil {
+		fmt.Fprintf(os.Stderr, "spica: %s=%q is not a number; using %g\n", key, v, def)
 		return def
 	}
 	return f
