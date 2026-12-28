@@ -630,7 +630,7 @@ func TestAdminGenresAndReload(t *testing.T) {
 		t.Fatalf("GET /admin/api/jobs => %d %s", rec.Code, rec.Body.String())
 	}
 
-	// Admin rebuild against a fake Navidrome.
+	// Admin rebuild against a fake Subsonic server.
 	srv := fakeNavidrome(t)
 	setNavidromeURL(t, srv.URL)
 	rec = e.do(http.MethodPost, "/admin/rebuild", "", "", cookie)
@@ -1984,12 +1984,12 @@ func TestEnrichReportsProviderLookupErrors(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatalf("/admin/api/enrich body: %v", err)
 	}
-	if body["from_navidrome"] != float64(0) || body["musicbrainz_resolved"] != float64(0) ||
+	if body["from_subsonic"] != float64(0) || body["musicbrainz_resolved"] != float64(0) ||
 		body["requested"] != float64(1) || body["failed"] != float64(2) {
 		t.Fatalf("/admin/api/enrich body = %#v", body)
 	}
 	logs := logBuf.String()
-	if !strings.Contains(logs, "lookup Navidrome artist MBID") ||
+	if !strings.Contains(logs, "lookup Subsonic artist MBID") ||
 		!strings.Contains(logs, "lookup release artist MBID") {
 		t.Fatalf("lookup failures not logged distinctly: %q", logs)
 	}
@@ -2663,7 +2663,7 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 		t.Fatal("setup issued no cookie")
 	}
 	rec = e.do(http.MethodGet, "/admin/settings?setup=1", "", "", cookie)
-	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Navidrome connection") ||
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Subsonic server connection") ||
 		!strings.Contains(rec.Body.String(), "Not connected yet") ||
 		!strings.Contains(rec.Body.String(), "Admin account created") {
 		t.Fatalf("settings after setup => %d %s", rec.Code, rec.Body.String())
@@ -2684,7 +2684,7 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 	rec = e.do(http.MethodGet, "/admin/settings?connected=1", "", "", cookie)
 	page = rec.Body.String()
 	for _, want := range []string{
-		"Navidrome connected", "analyzing your library in the background",
+		"Subsonic server connected", "analyzing your library in the background",
 		"better station definitions and picker behavior", `href="/admin/jobs"`, `href="/admin/stations"`,
 	} {
 		if !strings.Contains(page, want) {
@@ -2696,7 +2696,7 @@ func TestFirstRunSetupAndOnboarding(t *testing.T) {
 	}
 	nav, err := settings.NavidromeSettings()
 	if err != nil || nav.URL != srv.URL || nav.Auth != settings.AuthAPIKey || nav.APIKey != "nds_new" {
-		t.Fatalf("saved navidrome = %#v err=%v", nav, err)
+		t.Fatalf("saved server = %#v err=%v", nav, err)
 	}
 	conn := e.conn(t)
 	var uri string

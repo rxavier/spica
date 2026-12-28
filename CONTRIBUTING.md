@@ -42,9 +42,9 @@ go test -race ./...
 ```
 
 The project targets Go 1.26+ (the module is built with Go 1.27 in CI). Tests are
-hermetic: no model, no network, no Navidrome and no station.
+hermetic: no model, no network, no Subsonic server and no station.
 
-Hermetic on purpose: no model, no network, no Navidrome and no station. Tests use
+Hermetic on purpose: no model, no network, no Subsonic server and no station. Tests use
 temporary state/config directories, so no test can touch a real `state/` — the
 directory that is on air. What is covered is the part that has to be right: the
 candidate set and its guards, the fallback, top-k and argmax, the feature store and
@@ -84,7 +84,7 @@ SPICA_CONFIG=./config SPICA_STATE=./state \
 
 `./spica bootstrap` writes the three config files a fresh install needs if they are
 missing, and `./spica-worker` runs background jobs. Create the admin login and connect
-Navidrome in the console (`/admin`) on first use; they are stored in
+a Subsonic server in the console (`/admin`) on first use; they are stored in
 `state/settings.json`. The CLI also exposes `spica admin reset`, `spica models
 status|sync|rollback`, `spica liqgen`, `spica audit` and `spica simulate`; the worker
 binary exposes `reflatten` and `compare-extractor`. `cmd/spica` is MIT and must not

@@ -4,9 +4,9 @@ Spica turns a music library you already own into an always-on internet radio sta
 It runs several stations at once, each with its own rules, mounts and encoders, and
 streams them through a web interface or any internet radio player.
 
-It reads the library through Navidrome's Subsonic API, keeps an index and a small
-feature store, and hands Liquidsoap a queue and a fallback rotation. Nothing is written
-to your music; no scrobbles are sent.
+It reads the library through a Subsonic/OpenSubsonic server's API, keeps an index and a
+small feature store, and hands Liquidsoap a queue and a fallback rotation. Nothing is
+written to your music; no scrobbles are sent.
 
 ## Design
 
@@ -73,9 +73,10 @@ docker compose up -d
 ```
 
 Open `http://localhost:8030`; the console is at `/admin`, where the first visit prompts
-you to create your admin username and password. Then connect Navidrome (its URL and an
-API key or username/password) on the settings page: the library is indexed synchronously
-and the analysis jobs start. Those credentials live in `state/settings.json`, not the
+you to create your admin username and password. Then connect your Subsonic server (its
+URL and an API key or username/password) on the settings page: the library is indexed
+synchronously and the analysis jobs start. API key login requires an OpenSubsonic server
+advertising `apiKeyAuthentication` (Navidrome 0.65+). Those credentials live in `state/settings.json`, not the
 environment. The first run writes `config/icecast.xml`, `config/stations.json` and
 `config/spica.liq`, and starts one station called **Everything** (`main`, so its stream
 is `/listen/main`) that plays the whole library.
@@ -118,9 +119,10 @@ each published stream. `/admin` is the console:
   with the job button behind each number.
 - **Genres** — merge/rename labels and maintain canonical alias rules; station genre
   selection follows the canonical rollup.
-- **Settings** — the Navidrome connection (URL plus an API key or username/password,
-  with a connection test and synchronous library re-index on save) and the admin
-  account. Credentials live in `state/settings.json`, not the environment.
+- **Settings** — the Subsonic server connection (URL plus an API key or
+  username/password, with a connection test and synchronous library re-index on save)
+  and the admin account. Credentials live in `state/settings.json`, not the
+  environment.
 
 Everything the page does is also reachable over HTTP; the routes are listed in
 [HTTP API](docs/api.md).

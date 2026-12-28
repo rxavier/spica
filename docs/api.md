@@ -34,13 +34,13 @@ The JSON operator API lives at `/admin/api/`:
 | POST | `/admin/api/pick/{station}` | force one pick, displacing what is waiting |
 | POST | `/admin/api/skip/{station}` | cut the on-air track and queue a fresh picker choice without it |
 | POST | `/admin/api/directive/{station}` | set or clear the sticky pick directive |
-| POST | `/admin/api/rebuild` | re-index Navidrome and rewrite the pools |
+| POST | `/admin/api/rebuild` | re-index the Subsonic library and rewrite the pools |
 | POST | `/admin/api/liq` | regenerate the mixer script |
 | POST | `/admin/api/enrich` | run one enrichment pass |
 | GET | `/admin/api/genres`, `/admin/api/aliases` | the vocabulary and the operator's aliases |
 | GET | `/admin/api/coverage` | genres, years, popularity, features and embeddings |
 | GET/POST | `/admin/api/jobs` | the job list, or queue a kind |
-| GET/PUT | `/admin/api/settings/navidrome` | Navidrome connection (secrets are write-only) |
+| GET/PUT | `/admin/api/settings/navidrome` | Subsonic server connection (secrets are write-only) |
 | POST | `/admin/api/settings/navidrome/test` | test a candidate connection without saving |
 | GET/PUT | `/admin/api/settings/admin` | the admin username / change credentials |
 
@@ -49,7 +49,9 @@ The JSON operator API lives at `/admin/api/`:
 session cookie.
 
 `PUT /admin/api/settings/navidrome` takes JSON with `url`, `auth` (`api_key` or
-`password`) and the matching `api_key` or `username`/`password`. Omitted fields keep the
+`password`) and the matching `api_key` or `username`/`password`. The URL is any
+Subsonic/OpenSubsonic server; API-key auth requires a server advertising the OpenSubsonic
+`apiKeyAuthentication` extension (Navidrome 0.65+). Omitted fields keep the
 current value; changing the auth method requires its credential. Saving tests the
 connection, updates `state/settings.json`, re-indexes the library synchronously so every
 stored stream URL uses the new connection, and returns the rebuild summary. Secrets are

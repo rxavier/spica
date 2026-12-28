@@ -76,7 +76,7 @@ func uniqueTrimmed(values []string) []string {
 // same accent, case, quote and dash folding as the library view.
 func ArtistKey(name string) string { return foldArtist(name) }
 
-// AlbumKey identifies the album a track belongs to. It prefers the Navidrome
+// AlbumKey identifies the album a track belongs to. It prefers the server's
 // album id and falls back to the record artist plus album title for tracks that
 // lack one.
 func AlbumKey(row *model.Track) string {

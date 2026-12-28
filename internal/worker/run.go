@@ -208,7 +208,7 @@ func StaleReason(conn *sql.DB) (string, error) {
 		return "", err
 	}
 	if lastScan != "" && lastScan != indexedScan {
-		return "Navidrome scanned at " + lastScan, nil
+		return "Subsonic server scanned at " + lastScan, nil
 	}
 	failed, _ := store.Meta(conn, "scan_failed", "")
 	if failed != "" {

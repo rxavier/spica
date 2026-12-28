@@ -1,6 +1,6 @@
 // Package settings stores the operator's settings in state/settings.json:
-// the admin account and the Navidrome connection. index.db is disposable, so
-// nothing that must survive a rebuild lives there.
+// the admin account and the Subsonic server connection. index.db is disposable,
+// so nothing that must survive a rebuild lives there.
 package settings
 
 import (
@@ -32,8 +32,9 @@ type Admin struct {
 	SessionEpoch int64  `json:"session_epoch,omitempty"`
 }
 
-// Navidrome is the Subsonic server connection. Secrets are write-only in the
-// UI and API, never returned.
+// Navidrome holds the Subsonic/OpenSubsonic server connection settings. The
+// type and JSON key keep the old name for settings-file compatibility. Secrets
+// are write-only in the UI and API, never returned.
 type Navidrome struct {
 	URL      string `json:"url,omitempty"`
 	Auth     string `json:"auth,omitempty"`
@@ -208,39 +209,39 @@ func NormalizeNavidrome(n Navidrome) Navidrome {
 // ValidateNavidrome checks the connection settings are complete and usable.
 func ValidateNavidrome(n Navidrome) error {
 	if n.URL == "" {
-		return errors.New("Navidrome URL is required")
+		return errors.New("Subsonic server URL is required")
 	}
 	u, err := url.Parse(n.URL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return errors.New("Navidrome URL must be an http:// or https:// address, for example http://navidrome:4533")
+		return errors.New("Subsonic server URL must be an http:// or https:// address, for example http://host:4533")
 	}
 	if u.RawQuery != "" || u.Fragment != "" {
-		return errors.New("Navidrome URL must not have a query string or fragment")
+		return errors.New("Subsonic server URL must not have a query string or fragment")
 	}
 	switch n.Auth {
 	case AuthAPIKey:
 		if n.APIKey == "" {
-			return errors.New("Navidrome API key is required")
+			return errors.New("API key is required")
 		}
 	case AuthPassword:
 		if n.Username == "" {
-			return errors.New("Navidrome username is required")
+			return errors.New("username is required")
 		}
 		if n.Password == "" {
-			return errors.New("Navidrome password is required")
+			return errors.New("password is required")
 		}
 	default:
-		return fmt.Errorf("unknown Navidrome auth method %q", n.Auth)
+		return fmt.Errorf("unknown auth method %q", n.Auth)
 	}
 	return nil
 }
 
-// Configured reports whether Navidrome has a complete connection.
+// Configured reports whether the Subsonic server connection is complete.
 func Configured(n Navidrome) bool {
 	return ValidateNavidrome(NormalizeNavidrome(n)) == nil
 }
 
-// Navidrome returns the current connection settings.
+// NavidromeSettings returns the current Subsonic server connection settings.
 func NavidromeSettings() (Navidrome, error) {
 	f, err := Load()
 	if err != nil {
@@ -249,7 +250,7 @@ func NavidromeSettings() (Navidrome, error) {
 	return f.Navidrome, nil
 }
 
-// SetNavidrome validates and saves the connection settings.
+// SetNavidrome validates and saves the Subsonic server connection settings.
 func SetNavidrome(n Navidrome) error {
 	n = NormalizeNavidrome(n)
 	if err := ValidateNavidrome(n); err != nil {

@@ -251,7 +251,7 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 	for _, row := range outstanding {
 		mbid, err := enrich.NavidromeArtistMBIDContext(r.Context(), row.ArtistID)
 		if err != nil {
-			log.Printf("web: lookup Navidrome artist MBID for %q failed: %v", row.Artist, err)
+			log.Printf("web: lookup Subsonic artist MBID for %q failed: %v", row.Artist, err)
 			failed++
 			continue
 		}
@@ -290,7 +290,7 @@ func handleEnrich(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"from_navidrome":       resolved,
+		"from_subsonic":        resolved,
 		"musicbrainz_resolved": resolvedRelease,
 		"requested":            len(todo),
 		"failed":               failed,

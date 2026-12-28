@@ -5,14 +5,14 @@
 
 {{if .connected}}
 <div class="notice">
-  <h2>Navidrome connected</h2>
+  <h2>Subsonic server connected</h2>
   <p>Spica indexed {{if .library_tracks}}{{.library_tracks}}{{else}}your{{end}} tracks and is analyzing your library in the background — watch <a href="/admin/jobs">Jobs</a> for progress.</p>
   <p class="sub">You can create your first station in <a href="/admin/stations">Stations</a> now, but wait for analysis to finish for better station definitions and picker behavior.</p>
 </div>
 {{end}}
 {{if .setup}}
 <div class="notice">
-  <p>Admin account created. Next, connect Navidrome so Spica can index your library.</p>
+  <p>Admin account created. Next, connect your Subsonic server so Spica can index your library.</p>
 </div>
 {{end}}
 {{if .error}}<p class="flash bad">{{.error}}</p>{{end}}
@@ -20,19 +20,19 @@
 {{if .saved_admin}}<p class="flash">Admin account updated.</p>{{end}}
 
 <section class="panel">
-  <h2>Navidrome connection</h2>
-  <p class="sub">Spica reads your library through Navidrome's Subsonic API.</p>
+  <h2>Subsonic server connection</h2>
+  <p class="sub">Spica reads your library through a Subsonic/OpenSubsonic API.</p>
   <form id="navidrome-form" method="post" action="/admin/settings/navidrome">
     <div class="field">
       <label for="navidrome_url">server URL</label>
       <input type="url" id="navidrome_url" name="url" value="{{.navidrome.url}}"
-             placeholder="http://navidrome:4533" required>
+             placeholder="http://host:4533" required>
       <p class="hint">One address with http:// or https://, host and port. Leave off <code>/rest</code>.</p>
     </div>
     <div class="field">
       <label for="navidrome_auth">authentication</label>
       <select id="navidrome_auth" name="auth">
-        <option value="api_key"{{if eq .navidrome.auth "api_key"}} selected{{end}}>API key — recommended (Navidrome 0.65+)</option>
+        <option value="api_key"{{if eq .navidrome.auth "api_key"}} selected{{end}}>API key — recommended (OpenSubsonic; Navidrome 0.65+)</option>
         <option value="password"{{if eq .navidrome.auth "password"}} selected{{end}}>username and password</option>
       </select>
     </div>
@@ -43,7 +43,7 @@
         <input type="password" id="navidrome_api_key" name="api_key"
                placeholder="{{if .navidrome.has_api_key}}saved — leave blank to keep{{else}}nds_…{{end}}"
                autocomplete="off">
-        <p class="hint">Create a key in Navidrome under your user menu → Players &amp; API keys. Give Spica its own key so it can be revoked without changing your password.</p>
+        <p class="hint">Create a key in your server's user settings (Navidrome 0.65+: user menu → Players &amp; API keys). Give Spica its own key so it can be revoked without changing your password.</p>
       </div>
     </div>
 

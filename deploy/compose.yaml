@@ -9,8 +9,8 @@ name: spica
 #   worker  - background jobs (genres, MusicBrainz, popularity)
 #
 # Copy .env.example to .env, fill in the two Icecast passwords marked CHANGE ME,
-# and run "docker compose up -d". The admin account and Navidrome connection are
-# configured in the console on first use.
+# and run "docker compose up -d". The admin account and Subsonic server connection
+# are configured in the console on first use.
 #
 # Prefer building the image yourself? See deploy/README.md.
 

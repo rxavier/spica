@@ -88,13 +88,13 @@ func jobsContext() (map[string]any, error) {
 		return nil, err
 	}
 	if !configured {
-		libraryError = "Navidrome is not connected yet. Configure it in Settings."
+		libraryError = "Subsonic server is not connected yet. Configure it in Settings."
 	} else {
 		status, scanErr := subsonic.ScanStatus(context.Background())
 		if scanErr != nil {
 			libraryTracks = nil
-			log.Printf("web: Navidrome scan status failed: %v", scanErr)
-			libraryError = "Navidrome did not answer."
+			log.Printf("web: Subsonic scan status failed: %v", scanErr)
+			libraryError = "The Subsonic server did not answer."
 		} else {
 			lastScan := truncRunes(pyStr(status["lastScan"]), 16)
 			scan = strings.ReplaceAll(lastScan, "T", " ")

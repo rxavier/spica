@@ -106,7 +106,7 @@ type TrackPopularity struct {
 	Playcount int
 }
 
-// ArtistMBID is an artist name paired with a Navidrome artist id.
+// ArtistMBID is an artist name paired with a Subsonic artist id.
 type ArtistMBID struct {
 	Artist   string
 	ArtistID string

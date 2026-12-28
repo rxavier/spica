@@ -21,7 +21,7 @@ A station's rules are stored in `config/stations.json` and edited in the console
   canonical rollups with distinct track counts.
 - `include_artists` / `exclude_artists` — artist or album-artist names (folded,
   case-insensitive).
-- `include_albums` / `exclude_albums` — albums keyed by Navidrome album id (with a
+- `include_albums` / `exclude_albums` — albums keyed by the server's album id (with a
   record-artist/title fallback for tracks without one).
 - `include_tracks` / `exclude_tracks` — explicit per-track overrides.
 

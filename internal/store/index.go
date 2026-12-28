@@ -142,7 +142,7 @@ func migrateIndexSchema(conn *sql.DB) error {
 			)`); err != nil {
 			return err
 		}
-		// `artist_id` is Navidrome's own handle for the artist, which is what turns a
+		// `artist_id` is the server's own handle for the artist, which is what turns a
 		// name into a MusicBrainz id without guessing. Older indexes get the column
 		// rather than a rebuild, so manual labels and cached provider answers survive.
 		columns, err := indexTableColumns(tx)

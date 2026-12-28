@@ -198,7 +198,7 @@ func handleAdminSettingsNavidrome(w http.ResponseWriter, r *http.Request) {
 		renderSettingsPage(w, r, http.StatusOK, &candidate, err.Error(), "")
 		return
 	}
-	log.Printf("web: Navidrome connection saved: %s", rebuildMessage(indexed, counts, pruned))
+	log.Printf("web: Subsonic server connection saved: %s", rebuildMessage(indexed, counts, pruned))
 	redirectTo(w, "/admin/settings?connected=1", http.StatusSeeOther)
 }
 
@@ -280,14 +280,14 @@ func reconnectNavidrome(ctx context.Context, cfg settings.Navidrome) (navidrome.
 	if err := settings.SetNavidrome(cfg); err != nil {
 		return navidrome.IndexResult{}, nil, 0, err
 	}
-	logf := func(msg string) { log.Printf("navidrome: %s", msg) }
+	logf := func(msg string) { log.Printf("subsonic: %s", msg) }
 	indexed, counts, pruned, err := runRebuild(ctx, conn, logf)
 	if err != nil {
 		if restoreErr := settings.Update(func(f *settings.File) error {
 			f.Navidrome = previous
 			return nil
 		}); restoreErr != nil {
-			log.Printf("web: restore previous Navidrome settings: %v", restoreErr)
+			log.Printf("web: restore previous Subsonic settings: %v", restoreErr)
 		}
 		return indexed, counts, pruned, fmt.Errorf("re-indexing failed; the connection was not saved: %w", err)
 	}
@@ -373,7 +373,7 @@ func handleNavidromeSettingsPutAPI(w http.ResponseWriter, r *http.Request) {
 	}
 	indexed, counts, pruned, err := reconnectNavidrome(r.Context(), candidate)
 	if err != nil {
-		apiServerError(w, r, "could not reconnect Navidrome", err)
+		apiServerError(w, r, "could not reconnect the Subsonic server", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

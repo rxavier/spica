@@ -1,8 +1,8 @@
 # Running Spica
 
 Four containers and one first-run step. You need Docker with the Compose plugin,
-a music library served by Navidrome (or anything that speaks Subsonic), and about
-200 MB of RAM.
+a music library served by any Subsonic/OpenSubsonic server (for example Navidrome),
+and about 200 MB of RAM.
 
 ## 1. Get the files
 
@@ -30,12 +30,13 @@ openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
 - `ICECAST_SOURCE_PASSWORD` — what the mixer publishes with. Written into `icecast.xml`
   on first run, so set it before the first start.
 - `ICECAST_ADMIN_PASSWORD` — Icecast's own `/admin` pages.
-- The Spica admin username/password and the Navidrome connection — entered in the
-  console on first visit, stored in `state/settings.json` (mode 600). The admin password
-  is stored as a bcrypt hash. The Navidrome API key or password is stored there in
-  plaintext (the radio must use it); prefer a Navidrome API key — revocable per player,
-  Navidrome 0.65+ — over your account password. Create the key in Navidrome under your
-  user menu → **Players & API keys** and give Spica its own key.
+- The Spica admin username/password and the Subsonic server connection — entered in
+  the console on first visit, stored in `state/settings.json` (mode 600). The admin
+  password is stored as a bcrypt hash. The server API key or password is stored there in
+  plaintext (the radio must use it); prefer an OpenSubsonic API key — revocable per
+  player, supported by `apiKeyAuthentication` (Navidrome 0.65+) — over your account
+  password. In Navidrome, create the key under your user menu → **Players & API keys**
+  and give Spica its own key.
 - `MB_USER_AGENT` — optional contact string for MusicBrainz.
 
 In password mode, the radio's Subsonic token is derived from a salt kept in `state/` and
@@ -60,7 +61,7 @@ the whole library. Nothing else is required.
 
 Open `http://localhost:8030` for the radio and `http://localhost:8030/admin` for the
 console. The first visit asks you to create the admin username and password, then lands
-on the Navidrome connection page. Enter the server URL and either an API key or
+on the Subsonic server connection page. Enter the server URL and either an API key or
 username/password; saving tests the connection, re-indexes the library synchronously and
 starts the analysis jobs. Give `http://localhost:8030/listen/main` to VLC, Sonos or
 Music Assistant — that URL opens the stream on demand and survives a bitrate change.
@@ -76,7 +77,7 @@ http://localhost:8030/listen/main/flac
 
 ## 4. Teach it your library
 
-Connecting Navidrome on the settings page pages the library into a local index
+Connecting a Subsonic server on the settings page pages the library into a local index
 synchronously and queues the analysis jobs; the connected screen points you at **Jobs**
 for progress. You can create your first station in **Stations** straight away, but wait
 for analysis to finish for better station definitions and picker behavior. Then:
@@ -284,7 +285,7 @@ The picker is the web process; the worker is a second container that runs one jo
 time. Jobs are resumable by construction: each one recomputes what is missing when it
 starts, and the sliced ones requeue the rest. Kinds are `refresh`, `musicbrainz`
 (genres), `years` (release years), `popularity`, `analysis`, `loudness` (loudness
-scans for cue points and gain) and `reembed` (a changed year). A refresh is queued when Navidrome reports a newer scan (`lastScan`), not only
+scans for cue points and gain) and `reembed` (a changed year). A refresh is queued when the server reports a newer scan (`lastScan`), not only
 when the track count moves, so replacements and edits are caught too. The rebuild
 stores a digest of the library content; when a scan changed nothing, the analysis store
 and the rotations are left alone.
@@ -318,7 +319,7 @@ time (album and artist majority); the genre job copies the artist's existing pro
 labels. Both use the same frequency-and-share rule. What none of those can answer stays
 unknown.
 
-The library comes from Navidrome's Subsonic API: `getAlbumList2` and `getAlbum` page the
+The library comes from the Subsonic/OpenSubsonic API: `getAlbumList2` and `getAlbum` page the
 index, which is a disposable projection. Every track keeps two names: `artist`, the
 credit on the recording, and `album_artist`, the identity everything groups by — the
 rules, the guards, counts and genres.
@@ -349,8 +350,8 @@ to roughly 20k airings; the pick log keeps its newest 2,500 picks (about a week)
 cut back once it passes 25 MB, so it holds up to roughly 6,000 picks. The picker only
 needs the last few dozen picks, so the tails are the whole working set.
 
-`state/settings.json` holds the admin hash and the Navidrome connection (including its
-API key or password) with mode 600. `config/` and `state/` are bind mounts, so a backup
+`state/settings.json` holds the admin hash and the Subsonic server connection (including
+its API key or password) with mode 600. `config/` and `state/` are bind mounts, so a backup
 is a `tar` of those two directories.
 
 Forgot the admin password? Clear the admin account, then open `/admin/login` again to
@@ -360,7 +361,7 @@ create a new one:
 docker compose run --rm picker spica admin reset
 ```
 
-This leaves `state/settings.json`'s Navidrome connection and the library index alone.
+This leaves `state/settings.json`'s server connection and the library index alone.
 The index is disposable; the feature store is hours of CPU, so a backup should include
 `state/analysis.db` (or accept a re-analysis) and `config/`. Deleting `analysis.db` is
 safe: the analyzer treats it as missing and the stations fall back to random until the

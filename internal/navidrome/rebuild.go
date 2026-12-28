@@ -219,7 +219,7 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 	err = subsonic.IterAlbums(ctx, 0, func(album map[string]any) error {
 		albums++
 		// Subsonic serves covers under a derived id (al-<id>_<hash>), not the
-		// album id: asking for the album id returns Navidrome's placeholder.
+		// album id: asking for the album id returns the server's placeholder.
 		cover := jsonval.PyString(album["coverArt"])
 		if jsonval.Truthy(album["id"]) && cover != "" {
 			albumArt = append(albumArt, store.AlbumArtEntry{
