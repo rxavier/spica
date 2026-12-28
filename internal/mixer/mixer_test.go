@@ -341,6 +341,26 @@ func TestSwitchesAndSkip(t *testing.T) {
 	}
 }
 
+func TestSkipStageSkipsWithoutWaitingForStatus(t *testing.T) {
+	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
+		if line != "stage_test.skip" {
+			t.Errorf("unexpected command %q", line)
+		}
+		return "Done", false
+	})
+	setTelnet(t, addr)
+	st := &config.Station{ID: "test", Name: "Test", StreamSet: []string{"mp3"}}
+	if !SkipStage(st) {
+		t.Fatalf("skip stage failed")
+	}
+	fake.mu.Lock()
+	got := strings.Join(fake.lines, ",")
+	fake.mu.Unlock()
+	if got != "stage_test.skip" {
+		t.Fatalf("got %q want %q", got, "stage_test.skip")
+	}
+}
+
 func TestSkipUsesStagingClockDuringHandoff(t *testing.T) {
 	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
 		switch line {
