@@ -181,7 +181,7 @@ func Record(station *config.Station, trackID, title, artist, source, why string)
 		Source: source,
 		Why:    why,
 	}
-	if source == "dj" || source == "" {
+	if source == ledger.SourcePicker || source == "" {
 		pick, pickErr := ledger.PickForE(station, trackID, title)
 		if pickErr != nil {
 			log.Printf("queue: read pick for %s: %v", trackID, pickErr)

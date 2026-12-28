@@ -8,10 +8,10 @@ import (
 
 func TestMarkSkippedAndLatestUnskipped(t *testing.T) {
 	st := setupStation(t)
-	if err := Record(st, "t1", "One", "A", "dj", "Ranker"); err != nil {
+	if err := Record(st, "t1", "One", "A", "picker", "Ranker"); err != nil {
 		t.Fatal(err)
 	}
-	if err := Record(st, "t2", "Two", "B", "dj", "Ranker"); err != nil {
+	if err := Record(st, "t2", "Two", "B", "picker", "Ranker"); err != nil {
 		t.Fatal(err)
 	}
 	if err := MarkSkipped(st, "t2"); err != nil {
@@ -37,8 +37,8 @@ func TestMarkSkippedMalformedTimestampOnlyMarksLatest(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	content := `{"t":"2026-01-01T00:00:00Z","id":"t1","title":"One","artist":"A","source":"dj"}` + "\n" +
-		`{"t":"not-a-timestamp","id":"t1","title":"One","artist":"A","source":"dj"}` + "\n"
+	content := `{"t":"2026-01-01T00:00:00Z","id":"t1","title":"One","artist":"A","source":"picker"}` + "\n" +
+		`{"t":"not-a-timestamp","id":"t1","title":"One","artist":"A","source":"picker"}` + "\n"
 	if err := os.WriteFile(st.HistoryFile(), []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}

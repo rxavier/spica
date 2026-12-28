@@ -1,6 +1,8 @@
 package web
 
 import (
+	"log"
+	"sort"
 	"strings"
 
 	"github.com/rxavier/spica/internal/config"
@@ -9,6 +11,7 @@ import (
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
+	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
@@ -133,9 +136,58 @@ func pickRows(station *config.Station) []map[string]any {
 			"artist_rank":    artistRank,
 			"penalties":      penalties,
 			"top":            top,
+			"rotation":       false,
+			"source":         ledger.SourcePicker,
+			"source_label":   sourceLabel(ledger.SourcePicker),
 		})
 	}
 	return picks
+}
+
+// rotationRows returns fallback-rotation airings from the play ledger so the
+// queue view can show them behind its off-by-default toggle.
+func rotationRows(station *config.Station) []map[string]any {
+	entries, err := queue.RecentE(station, queueRows)
+	if err != nil {
+		log.Printf("web: load rotation history for %s: %v", station.ID, err)
+		return nil
+	}
+	out := make([]map[string]any, 0)
+	for _, entry := range entries {
+		if pyStr(entry["source"]) != ledger.SourceRotation {
+			continue
+		}
+		stamp := pyStr(entry["t"])
+		out = append(out, map[string]any{
+			"at":           utcDisplay(stamp),
+			"t":            stamp,
+			"id":           pyStr(entry["id"]),
+			"title":        pyStr(entry["title"]),
+			"artist":       pyStr(entry["artist"]),
+			"year":         "",
+			"why":          "",
+			"rotation":     true,
+			"source":       ledger.SourceRotation,
+			"source_label": sourceLabel(ledger.SourceRotation),
+		})
+	}
+	return out
+}
+
+func queueEventRows(station *config.Station) []map[string]any {
+	rows := append(pickRows(station), rotationRows(station)...)
+	sort.SliceStable(rows, func(i, j int) bool {
+		a := ledger.ParseStamp(pyStr(rows[i]["t"]))
+		b := ledger.ParseStamp(pyStr(rows[j]["t"]))
+		if a == nil {
+			return false
+		}
+		if b == nil {
+			return true
+		}
+		return *a > *b
+	})
+	return rows
 }
 
 func stationQueueView(st *config.Station) map[string]any {
@@ -159,6 +211,6 @@ func buildStationQueueView(st *config.Station, states map[string]icecast.MountSt
 		"present_reason": presence.Reason(st.ID, listeners),
 		"directive":      currentDirectiveView(st),
 		"stick_picks":    picker.ContextSize,
-		"picks":          pickRows(st),
+		"picks":          queueEventRows(st),
 	}
 }

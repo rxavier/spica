@@ -163,3 +163,39 @@ func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string))
 	})
 	return Aired{OK: true, Position: 0, Displaced: displaced}
 }
+
+// AirRotation queues a guard-selected fallback rotation track. It moves the
+// pool and last summary like a pick but deliberately writes no pick-ledger
+// entry, so history records the airing as fallback_rotation.
+func AirRotation(st *config.Station, track *model.Track, logs ...func(string)) Aired {
+	logf := func(s string) { fmt.Println(s) }
+	if len(logs) > 0 && logs[0] != nil {
+		logf = logs[0]
+	}
+	if track == nil {
+		return Aired{OK: false, Why: "rotation has no track"}
+	}
+	uri := cues.ForQueueURI(st, track.ID, track.URI)
+	line := track.AsLine()
+	pushed, err := queue.Push(st, uri, line)
+	if err != nil {
+		return Aired{OK: false, Why: err.Error()}
+	}
+	if !pushed {
+		return Aired{OK: false, Why: "one already waiting — rotation dropped"}
+	}
+	if err := pool.SkipPast([]*config.Station{st}, track.ID, logf); err != nil {
+		logf(err.Error())
+	}
+	states := icecast.ListenStates()
+	listeners := icecast.TotalListeners(states, st)
+	now := time.Now()
+	Last.Set(st.ID, map[string]any{
+		"listeners": listeners,
+		"pushed":    float64(now.UnixNano()) / 1e9,
+		"queued":    line,
+		"why":       "Rotation",
+		"at":        now.UTC().Format("15:04:05"),
+	})
+	return Aired{OK: true, Position: 0}
+}

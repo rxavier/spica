@@ -123,9 +123,9 @@ func recordResolved(st *config.Station, raw string) error {
 	if found {
 		artistOut = rowArtist
 	}
-	source := "fallback_rotation"
+	source := ledger.SourceRotation
 	if why != "" {
-		source = "dj"
+		source = ledger.SourcePicker
 	}
 	return queue.Record(st, rowID, title, artistOut, source, why)
 }
@@ -142,8 +142,8 @@ func Record(st *config.Station, rawTitle string) {
 }
 
 // RecordTrack records an airing when the caller already resolved the track. A nil
-// source auto-detects whether the picker chose it (dj) or it came from the
-// fallback rotation.
+// source auto-detects whether the picker chose it or it came from the fallback
+// rotation.
 func RecordTrack(st *config.Station, trackID, title, artist string, source *string, why string) {
 	if source == nil {
 		reason, err := ledger.ReasonForE(st, trackID, title)
@@ -152,10 +152,10 @@ func RecordTrack(st *config.Station, trackID, title, artist string, source *stri
 		}
 		why = reason
 		if why != "" {
-			s := "dj"
+			s := ledger.SourcePicker
 			source = &s
 		} else {
-			s := "fallback_rotation"
+			s := ledger.SourceRotation
 			source = &s
 		}
 	}

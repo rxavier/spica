@@ -162,7 +162,7 @@
   }
 
   // The radio only talks when somebody can hear it, and a socket is not proof of
-  // that. A closed tab stops beating, so the DJ stops within a minute.
+  // that. A closed tab stops beating, so the picker stops within a minute.
   function startBeat(station) {
     stopBeat();
     let ticks = 0;

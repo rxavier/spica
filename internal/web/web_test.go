@@ -300,7 +300,7 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 	}
 	rows := []map[string]any{
 		{"t": "2026-11-24T18:00:00Z", "id": "t1", "title": "Rotation", "artist": "C", "source": "fallback_rotation", "why": ""},
-		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": "the ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "the ranker"},
 	}
 	var lines bytes.Buffer
 	for _, row := range rows {
@@ -329,9 +329,6 @@ func TestPagesTemplatesAndAuth(t *testing.T) {
 		if !strings.Contains(page, want) {
 			t.Fatalf("station page missing %q", want)
 		}
-	}
-	if strings.Contains(page, "DJ set") {
-		t.Fatal("old source label still present")
 	}
 	if got := rec.Header().Get("Cache-Control"); got != "no-store" {
 		t.Fatalf("html cache-control=%q", got)
@@ -495,6 +492,11 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 	if err := os.WriteFile(picks, append(data, '\n'), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	history := filepath.Join(e.state, "history", "example.jsonl")
+	if err := os.WriteFile(history, []byte(
+		`{"t":"2026-11-17T19:28:00Z","id":"rot1","title":"Rotation Song","artist":"Rot Artist","source":"fallback_rotation","why":""}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	cookie := e.login(t)
 	queue := e.do(http.MethodGet, "/admin/stations/example?tab=queue", "", "", cookie)
 	if queue.Code != 200 {
@@ -507,10 +509,14 @@ func TestAdminLibraryAndQueue(t *testing.T) {
 		"costs:", "year 0.400", "style anchoring 0.250", "What's next",
 		"penalties evaluated: year, style anchoring, transition, fragment chain",
 		"fragment chain 0.000", "year escape: fired", "style escape: fired", "artist seat: rank 3",
+		`id="show-rotations"`, `class="queue-row rotation-row"`, "Rotation Song", ">Rotation<",
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("queue tab missing %q", want)
 		}
+	}
+	if strings.Contains(page, `id="show-rotations" checked`) {
+		t.Fatal("rotation toggle should be off by default")
 	}
 	library := e.do(http.MethodGet, "/admin/jobs", "", "", cookie)
 	if library.Code != 200 {
@@ -1803,8 +1809,8 @@ func TestStatusAndCompatAPI(t *testing.T) {
 	_ = os.MkdirAll(filepath.Dir(history), 0o755)
 	var lines bytes.Buffer
 	for _, row := range []map[string]any{
-		{"t": ledger.UTCStamp(float64(fired.Unix()) - 300), "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": ""},
-		{"t": ledger.UTCStamp(float64(fired.Unix()) + 20), "id": "t2", "title": "Two", "artist": "B", "source": "dj", "why": ""},
+		{"t": ledger.UTCStamp(float64(fired.Unix()) - 300), "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": ""},
+		{"t": ledger.UTCStamp(float64(fired.Unix()) + 20), "id": "t2", "title": "Two", "artist": "B", "source": "picker", "why": ""},
 	} {
 		data, _ := json.Marshal(row)
 		lines.Write(data)
@@ -2677,8 +2683,8 @@ func TestStatusCompatShareStationSnapshot(t *testing.T) {
 	}
 	var lines bytes.Buffer
 	for _, row := range []map[string]any{
-		{"t": ledger.UTCStamp(float64(fired.Unix()) - 60), "id": "t1", "title": "One", "artist": "A", "source": "dj", "why": ""},
-		{"t": ledger.UTCStamp(float64(fired.Unix())), "id": "t2", "title": "Two", "artist": "B", "source": "dj", "why": ""},
+		{"t": ledger.UTCStamp(float64(fired.Unix()) - 60), "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": ""},
+		{"t": ledger.UTCStamp(float64(fired.Unix())), "id": "t2", "title": "Two", "artist": "B", "source": "picker", "why": ""},
 	} {
 		data, _ := json.Marshal(row)
 		lines.Write(data)

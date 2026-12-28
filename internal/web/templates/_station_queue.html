@@ -57,12 +57,13 @@
 <div class="picklog">
   {{range $view.picks}}
     {{$pid := .id}}
-    <details>
+    <details class="queue-row{{if .rotation}} rotation-row{{end}}">
       <summary>
         <time class="mono" data-t="{{.t}}" data-t-format="datetime">{{.at}}</time>
         <span class="who">{{.artist}}{{if and .artist .title}} — {{end}}{{.title}}{{if .year}} ({{.year}}){{end}}</span>
-        <span class="said">{{.why}}</span>
+        <span class="said">{{if .rotation}}{{.source_label}}{{else}}{{.why}}{{end}}</span>
       </summary>
+      {{if not .rotation}}
       <div class="body">
         {{if or (eqAny .strategy "topk" "argmax") .penalties}}
           <div class="sub">
@@ -99,6 +100,7 @@
           </div>
         {{end}}
       </div>
+      {{end}}
     </details>
   {{else}}
     <p class="sub">No picks yet on this station.</p>

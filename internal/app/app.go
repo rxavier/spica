@@ -123,10 +123,19 @@ func loop(ctx context.Context) {
 			}()
 			runLoopIteration()
 		}()
+		timer := time.NewTimer(time.Duration(config.PollS) * time.Second)
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			return
-		case <-time.After(time.Duration(config.PollS) * time.Second):
+		case <-timer.C:
+		case <-synthetic.Wake():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -224,15 +233,17 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 		return
 	}
 	n := icecast.TotalListeners(states, st)
+	_, _, live := icecast.LiveMount(states, st)
+	allowPick := true
 	if !st.AlwaysPickVal {
-		if _, _, live := icecast.LiveMount(states, st); !live {
+		if !live {
 			air.LastUpdate(st.ID, map[string]any{"why": "off air — no mount"})
 			return
 		}
 		report := presence.Report(st.ID, n)
 		if !report.Listening {
 			air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": report.Reason})
-			return
+			allowPick = false
 		}
 	}
 	waiting := mixer.PendingURIs(st)
@@ -253,35 +264,64 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 			}
 		}
 	}
-	dir, err := directive.Load(st)
-	if err != nil {
-		log.Printf("[%s] load directive: %v", st.ID, err)
-	}
-	var pickOpts *picker.PickOptions
-	if dir != nil {
-		pickOpts = &picker.PickOptions{Directive: dir}
-	}
-	p, err := picker.PickNextWithOptions(lib, st, loopRNG, nil, queuedIDs, true, func(s string) { log.Print(s) }, pickOpts)
-	if err != nil || p == nil {
-		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — playlist continues"})
-		return
-	}
-	aired := air.AirPick(st, air.Pick{Track: p.Track, Reason: p.Reason, Detail: p.Detail()}, false, func(s string) { log.Print(s) })
-	if !aired.OK {
-		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": aired.Why})
-		log.Printf("[%s] dropped a pick: %s is already waiting", st.ID, queue.Queued(st))
-		return
-	}
-	if dir != nil && p.DirectiveApplied {
-		if err := directive.Advance(st, dir.Generation, p.Track.ID); err != nil {
-			log.Printf("[%s] advance directive: %v", st.ID, err)
+	if allowPick {
+		dir, err := directive.Load(st)
+		if err != nil {
+			log.Printf("[%s] load directive: %v", st.ID, err)
 		}
+		var pickOpts *picker.PickOptions
+		if dir != nil {
+			pickOpts = &picker.PickOptions{Directive: dir}
+		}
+		p, err := picker.PickNextWithOptions(lib, st, loopRNG, nil, queuedIDs, true, func(s string) { log.Print(s) }, pickOpts)
+		if err != nil {
+			log.Printf("[%s] pick failed: %v", st.ID, err)
+		}
+		if err == nil && p != nil {
+			aired := air.AirPick(st, air.Pick{Track: p.Track, Reason: p.Reason, Detail: p.Detail()}, false, func(s string) { log.Print(s) })
+			if !aired.OK {
+				air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": aired.Why})
+				log.Printf("[%s] dropped a pick: %s is already waiting", st.ID, queue.Queued(st))
+				return
+			}
+			if dir != nil && p.DirectiveApplied {
+				if err := directive.Advance(st, dir.Generation, p.Track.ID); err != nil {
+					log.Printf("[%s] advance directive: %v", st.ID, err)
+				}
+			}
+			reason := p.Reason
+			if len(reason) > 60 {
+				reason = reason[:60]
+			}
+			log.Printf("[%s] queued %s — %s (%s)", st.ID, p.Track.Title, p.Track.Artist, reason)
+			return
+		}
+		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — rotation continues"})
 	}
-	reason := p.Reason
-	if len(reason) > 60 {
-		reason = reason[:60]
+	if !live && !st.AlwaysPickVal {
+		return
 	}
-	log.Printf("[%s] queued %s — %s (%s)", st.ID, p.Track.Title, p.Track.Artist, reason)
+	queueGuardedRotation(st, lib, n)
+}
+
+func queueGuardedRotation(st *config.Station, lib *picker.Library, listeners int) {
+	track, err := pool.SelectRotation(st, lib)
+	if err != nil {
+		air.LastUpdate(st.ID, map[string]any{"listeners": listeners, "why": "rotation selection failed"})
+		log.Printf("[%s] select rotation: %v", st.ID, err)
+		return
+	}
+	if track == nil {
+		air.LastUpdate(st.ID, map[string]any{"listeners": listeners, "why": "nothing playable"})
+		return
+	}
+	aired := air.AirRotation(st, track, func(s string) { log.Print(s) })
+	if !aired.OK {
+		air.LastUpdate(st.ID, map[string]any{"listeners": listeners, "why": aired.Why})
+		log.Printf("[%s] dropped rotation %s — %s: %s", st.ID, track.Title, track.Artist, aired.Why)
+		return
+	}
+	log.Printf("[%s] queued rotation %s — %s", st.ID, track.Title, track.Artist)
 }
 
 func syntheticLoop(ctx context.Context) {

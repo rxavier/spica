@@ -150,27 +150,36 @@ movement threshold is `clamp(round(span / 6), 2, 10)` (10 when span is 0).
 ## Live guards (hard exclusions)
 
 Guards are built from the play ledger and the live mixer queue
-(`internal/picker/memory.go`). A ledger entry counts as a **pick** when its
-`source` is `"dj"` or empty; fallback rotation airings are transport and do not
-enter the pick windows. The newest play entry is the **current track**, whatever
-its source; all queued track ids come from the mixer queue.
+(`internal/picker/memory.go`). Picker picks and fallback rotations keep
+**separate histories**: a picker entry counts as a pick when its `source` is
+`"picker"` or empty, and a fallback-rotation entry counts as a rotation when its
+`source` is `"fallback_rotation"`. Picker guard windows count only picker picks;
+rotation guard windows count only rotation airings. The newest play entry is the
+**current track**, whatever its source, and all queued track ids come from the
+mixer queue; those boundary guards block both modes.
 
 The full guard set blocks:
 
-- **Track ids:** the last `track_window` picked tracks, the current track, and
-  every queued track.
-- **Artists:** the artists of the last `artist_window` picks before the current
-  track, the current track's artist (or, if the track left the index, the artist
-  name recorded in the ledger), and artists of all queued tracks.
+- **Track ids:** the last `track_window` tracked airings of that mode, the current
+  track, and every queued track.
+- **Artists:** the artists of the last `artist_window` tracked airings before the
+  current track, the current track's artist (or, if the track left the index, the
+  artist name recorded in the ledger), and artists of all queued tracks.
 - **Albums:** the current track's album and the first queued track's album.
 
 Artist matching uses the normalised record artist key. An empty component is
 ignored (a track with no album id or artist key is not blocked by that
 component).
 
+Fallback rotation selection reuses the same guard ladder and pool order: it scans
+the rotation pool in order for the first track the rotation guards allow, then
+relaxes the windows when nothing remains. The Liquidsoap fallback playlist stays
+only as the last-resort emergency when the picker process cannot supply a track.
+
 ### Guard relaxation ladder
 
-If the full guard set leaves no candidates, the picker relaxes in this order:
+If the full guard set leaves no candidates, picker and rotation selection relax in
+this order:
 
 1. full: `track_window`, `artist_window`, albums on
 2. `track_window=0` (keep artist window + album adjacency)
@@ -178,7 +187,8 @@ If the full guard set leaves no candidates, the picker relaxes in this order:
 4. albums off too
 
 The current track and all queued tracks remain blocked at every rung. If even the
-last rung leaves nothing, the surviving set falls back to the station rows.
+last rung leaves nothing, the surviving set falls back to all station rows (or the
+head of the rotation pool for rotations).
 
 ## Year budget (always on)
 
@@ -242,7 +252,7 @@ weight = raw * len(ids) / sum(raw)
 Weights are normalised back to the window length, so an evenly spread history
 keeps the same total weight while recent airings dominate. A missing track row
 still occupies a slot in the normalisation but contributes no key. Only pick
-entries (`dj`/empty source) are counted.
+entries (`picker`/empty source) are counted.
 
 `penalize_artist` (default on) uses the last `repeat_window` picks with
 `half_life`. The artist key is `name_key(album_artist or artist)`; the ramp is

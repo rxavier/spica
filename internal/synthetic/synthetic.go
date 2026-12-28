@@ -26,7 +26,6 @@ import (
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
-	"github.com/rxavier/spica/internal/subsonic"
 )
 
 const (
@@ -52,12 +51,29 @@ var (
 	stateMu sync.RWMutex
 	states  = map[string]*stateEntry{}
 	nowFn   = time.Now
+
+	wakeCh = make(chan struct{}, 1)
 )
+
+// Wake returns a channel signaled when a station goes live and the picker loop
+// should run immediately instead of waiting for its next poll tick.
+func Wake() <-chan struct{} { return wakeCh }
+
+func signalWake() {
+	select {
+	case wakeCh <- struct{}{}:
+	default:
+	}
+}
 
 func Reset() {
 	stateMu.Lock()
 	states = map[string]*stateEntry{}
 	stateMu.Unlock()
+	select {
+	case <-wakeCh:
+	default:
+	}
 }
 
 func loadState(stationID string) (stateEntry, bool) {
@@ -188,25 +204,15 @@ func currentFromNow(st *config.Station, lib *picker.Library, at float64) (*model
 }
 
 func pickFromPool(st *config.Station, lib *picker.Library) *picker.Pick {
-	data, err := os.ReadFile(st.PoolFile())
+	track, err := pool.SelectRotation(st, lib)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			Logf("[%s] read fallback pool: %v", st.ID, err)
-		}
+		Logf("[%s] select fallback rotation: %v", st.ID, err)
 		return nil
 	}
-	lines := splitLines(string(data))
-	for _, line := range lines {
-		trackID := subsonic.SongID(line)
-		if trackID == "" {
-			continue
-		}
-		row := rowForID(trackID)
-		if row != nil {
-			return &picker.Pick{Track: lib.Full(row), Reason: "Rotation", Strategy: "random"}
-		}
+	if track == nil {
+		return nil
 	}
-	return nil
+	return &picker.Pick{Track: track, Reason: "Rotation", Strategy: "random"}
 }
 
 func splitLines(s string) []string {
@@ -287,7 +293,7 @@ func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
 	if picked {
 		plays.RecordTrack(st, track.ID, track.Title, track.Artist, nil, "")
 	} else {
-		src := "fallback_rotation"
+		src := ledger.SourceRotation
 		plays.RecordTrack(st, track.ID, track.Title, track.Artist, &src, "")
 	}
 	if _, err := os.Stat(st.NowFile()); err != nil {
@@ -568,7 +574,11 @@ func GoLive(st *config.Station, codec string) bool {
 	defer unlock()
 	e := entryFor(st)
 	if e.Mode != "synth" {
-		return mixer.Start(st, codec)
+		started := mixer.Start(st, codec)
+		if started {
+			signalWake()
+		}
+		return started
 	}
 	lib, err := state.Library()
 	if err != nil {
@@ -669,6 +679,7 @@ func GoLive(st *config.Station, codec string) bool {
 	e.LiveAt = now()
 	e.RetryAt = 0
 	storeState(st.ID, e)
+	signalWake()
 	Logf("[%s] live at %ds of %s", st.ID, elapsed, e.Line)
 	return true
 }

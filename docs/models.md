@@ -161,7 +161,7 @@ audio.
   stations and 13 Spinitron community stations.
 - **Excluded sources:** 89.3 The Current was deliberately left out — its tight
   rotation cost 22% on KEXP and 42% on Deezer in evaluation. Deezer editorial
-  playlists and Jazz24 were removed as non-DJ/editorial sources; BBC 1Xtra and
+  playlists and Jazz24 were removed as editorial sources; BBC 1Xtra and
   the Asian Network were rejected on measured yield. ListenBrainz was considered
   and not used.
 - **Splits:** whole sequences hashed with `crc32("<source>|<sequence>") % 10`;

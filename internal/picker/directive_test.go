@@ -21,10 +21,10 @@ func TestContextVectorsIgnoreSkippedEntries(t *testing.T) {
 		lib.emb.Vectors[i*lib.emb.Width] = float32(i)
 	}
 	recent := Recent{Plays: []map[string]any{
-		{"id": "cAa", "source": "dj"},
-		{"id": "h1", "source": "dj", "skipped": true},
-		{"id": "h2", "source": "dj"},
-		{"id": "h3", "source": "dj", "skipped": true},
+		{"id": "cAa", "source": "picker"},
+		{"id": "h1", "source": "picker", "skipped": true},
+		{"id": "h2", "source": "picker"},
+		{"id": "h3", "source": "picker", "skipped": true},
 	}}
 	ctx := ContextVectors(lib, &config.Station{ID: "s"}, lib.emb, &recent, nil, nil)
 	if len(ctx) != 2 {
@@ -234,8 +234,8 @@ func TestInvalidDirectiveReferenceDoesNotSuppress(t *testing.T) {
 
 func TestSkipIDsMarkHistoryInMemoryOnly(t *testing.T) {
 	plays := []map[string]any{
-		{"id": "a", "source": "dj"},
-		{"id": "b", "source": "dj"},
+		{"id": "a", "source": "picker"},
+		{"id": "b", "source": "picker"},
 	}
 	recent := Recent{Plays: plays}.WithSkipped(map[string]bool{"b": true})
 	if IsSkipped(plays[1]) {

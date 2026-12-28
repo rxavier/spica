@@ -30,6 +30,82 @@ func TestSplitLinesPreservesBlanksAndStripsCR(t *testing.T) {
 	}
 }
 
+func TestSyntheticRotationUsesRotationGuardHistory(t *testing.T) {
+	dir := t.TempDir()
+	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
+	config.StateDir = dir
+	config.ConfigDir = filepath.Join(dir, "config")
+	config.Analysis = false
+	defer func() {
+		Reset()
+		state.Reset()
+		config.StateDir, config.ConfigDir, config.Analysis = oldState, oldConfig, oldAnalysis
+	}()
+	state.Reset()
+	Reset()
+	if err := os.MkdirAll(config.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config.ConfigDir, "stations.json"),
+		[]byte(`{"stations":[{"id":"s","name":"S"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "t0", URI: "http://n/rest/stream?id=t0", Title: "Zero", Artist: "Z", AlbumArtist: "Z", AlbumID: "alb-z", Duration: 100},
+		{ID: "tA", URI: "http://n/rest/stream?id=tA", Title: "Old A", Artist: "A", AlbumArtist: "A", AlbumID: "alb-a0", Duration: 100},
+		{ID: "t1", URI: "http://n/rest/stream?id=t1", Title: "One", Artist: "A", AlbumArtist: "A", AlbumID: "alb-a1", Duration: 100},
+		{ID: "t2", URI: "http://n/rest/stream?id=t2", Title: "Two", Artist: "A", AlbumArtist: "A", AlbumID: "alb-a2", Duration: 100},
+		{ID: "t3", URI: "http://n/rest/stream?id=t3", Title: "Three", Artist: "B", AlbumArtist: "B", AlbumID: "alb-b", Duration: 100},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := &config.Station{ID: "s", Name: "S", AlwaysPickVal: false, StreamSet: []string{"mp3"}}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.PoolFile(), []byte(
+		"http://n/rest/stream?id=t1\nhttp://n/rest/stream?id=t2\nhttp://n/rest/stream?id=t3\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.HistoryFile(), []byte(
+		`{"t":"2026-01-01T00:00:00Z","id":"tA","title":"Old A","artist":"A","source":"fallback_rotation","why":""}`+"\n"+
+			`{"t":"2026-01-01T00:03:00Z","id":"t0","title":"Zero","artist":"Z","source":"fallback_rotation","why":""}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := state.Library()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chosen := choose(st, lib, nil, "")
+	if chosen == nil || chosen.Track == nil || chosen.Track.ID != "t3" {
+		t.Fatalf("rotation choice = %+v, want t3 after artist guard skipped t1/t2", chosen)
+	}
+	if chosen.Reason != "Rotation" || chosen.Strategy != "random" {
+		t.Fatalf("rotation pick metadata = %+v", chosen)
+	}
+}
+
+func TestWakeSignalBroadcasts(t *testing.T) {
+	select {
+	case <-Wake():
+	default:
+	}
+	signalWake()
+	select {
+	case <-Wake():
+	default:
+		t.Fatal("signalWake did not wake")
+	}
+}
+
 func TestEnterAndTickOffAirClock(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis

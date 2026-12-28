@@ -50,7 +50,7 @@ func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if err := Record(st, "t1", "Title", "Artist", "dj", "Ranker"); err != nil {
+	if err := Record(st, "t1", "Title", "Artist", "picker", "Ranker"); err != nil {
 		t.Fatal(err)
 	}
 	if err := Record(st, "t2", "Other", "Artist", "fallback_rotation", ""); err != nil {
@@ -139,7 +139,7 @@ func TestSplitTitle(t *testing.T) {
 
 func TestRecordWritesHistoryAndTrimKeepsTail(t *testing.T) {
 	st := setupStation(t)
-	if err := Record(st, "id1", "Title", "Artist", "dj", "why"); err != nil {
+	if err := Record(st, "id1", "Title", "Artist", "picker", "why"); err != nil {
 		t.Fatal(err)
 	}
 	rows := readJSONLines(t, st.HistoryFile())
@@ -148,7 +148,7 @@ func TestRecordWritesHistoryAndTrimKeepsTail(t *testing.T) {
 	}
 	row := rows[0]
 	if row["id"] != "id1" || row["title"] != "Title" || row["artist"] != "Artist" ||
-		row["source"] != "dj" || row["why"] != "why" {
+		row["source"] != "picker" || row["why"] != "why" {
 		t.Fatalf("row=%v", row)
 	}
 	if _, ok := row["t"].(string); !ok {
@@ -267,8 +267,8 @@ func TestRecentCollapsesReannounceAndGrowsTail(t *testing.T) {
 		}
 	}
 	write([]map[string]any{
-		{"t": ledger.UTCStamp(1700000000), "id": "a", "artist": "A", "title": "same", "source": "dj"},
-		{"t": ledger.UTCStamp(1700000030), "id": "a", "artist": "A", "title": "same", "source": "dj"},
+		{"t": ledger.UTCStamp(1700000000), "id": "a", "artist": "A", "title": "same", "source": "picker"},
+		{"t": ledger.UTCStamp(1700000030), "id": "a", "artist": "A", "title": "same", "source": "picker"},
 	})
 	got := Recent(st, 2)
 	if len(got) != 1 || got[0]["id"] != "a" {
@@ -276,8 +276,8 @@ func TestRecentCollapsesReannounceAndGrowsTail(t *testing.T) {
 	}
 	// Far enough apart are two real plays.
 	write([]map[string]any{
-		{"t": ledger.UTCStamp(1700000000), "id": "a", "artist": "A", "title": "same", "source": "dj"},
-		{"t": ledger.UTCStamp(1700000300), "id": "a", "artist": "A", "title": "same", "source": "dj"},
+		{"t": ledger.UTCStamp(1700000000), "id": "a", "artist": "A", "title": "same", "source": "picker"},
+		{"t": ledger.UTCStamp(1700000300), "id": "a", "artist": "A", "title": "same", "source": "picker"},
 	})
 	got = Recent(st, 2)
 	if len(got) != 2 {
@@ -292,7 +292,7 @@ func TestRecentCollapsesReannounceAndGrowsTail(t *testing.T) {
 		for j := 0; j < 2; j++ {
 			rows = append(rows, map[string]any{
 				"t": ledger.UTCStamp(1700000000 + float64(i*40+j*20)), "id": title,
-				"artist": "A", "title": title, "source": "dj",
+				"artist": "A", "title": title, "source": "picker",
 			})
 		}
 	}
