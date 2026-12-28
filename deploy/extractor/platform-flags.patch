@@ -1,0 +1,34 @@
+--- a/wscript
++++ b/wscript
+@@ -49,13 +49,17 @@
+ 
+     ctx.env.WITH_CPPTESTS = ctx.options.WITH_CPPTESTS
+ 
+-    # compiler flags
+-    ctx.env.CXXFLAGS = [ '-pipe', '-Wall' ]
++    # compiler flags: keep flags supplied by the build environment (for
++    # example the cross-compiler flags from deploy/extractor/build.sh).
++    ctx.env.CXXFLAGS = os.environ.get('CXXFLAGS', '').split() + [ '-pipe', '-Wall' ]
+ 
+     # force using SSE floating point (default for 64bit in gcc) instead of
+     # 387 floating point (used for 32bit in gcc) to avoid numerical differences
+-    # between 32 and 64bit builds (see https://github.com/MTG/essentia/issues/179)
+-    ctx.env.CXXFLAGS += [ '-msse', '-msse2', '-mfpmath=sse' ]
++    # between 32 and 64bit builds (see https://github.com/MTG/essentia/issues/179).
++    # On arm64 and other non-x86 targets those compiler options do not exist.
++    target_arch = os.environ.get('SPICA_TARGET_ARCH', platform.machine())
++    if target_arch in ('x86_64', 'amd64', 'i386', 'i686'):
++        ctx.env.CXXFLAGS += [ '-msse', '-msse2', '-mfpmath=sse' ]
+ 
+     # define this to be stricter, but sometimes some libraries can give problems...
+     #ctx.env.CXXFLAGS += [ '-Werror' ]
+@@ -66,7 +70,8 @@
+ 
+     elif ctx.options.MODE == 'release':
+         print ('→ Building in release mode')
+-        ctx.env.CXXFLAGS += [ '-O2' ] # '-march=native' ] # '-msse3', '-mfpmath=sse' ]
++        if not [flag for flag in ctx.env.CXXFLAGS if flag.startswith('-O')]:
++            ctx.env.CXXFLAGS += [ '-O2' ] # '-march=native' ] # '-msse3', '-mfpmath=sse' ]
+ 
+     else:
+         raise ValueError('mode should be either "debug" or "release"')

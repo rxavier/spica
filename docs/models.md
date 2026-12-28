@@ -15,9 +15,11 @@ The worker analyses each track once and stores what the picker needs:
    temporary file and deletes it. It never reads the music directory directly.
 2. **Low-level features.** `streaming_extractor_music` v2.1_beta2 (self-reports
    `music 1.0`), the Essentia commit AcousticBrainz used. The worker image builds it
-   from pinned sources with a decode-once patch; the published static binary is the
-   fallback for source checkouts on x86_64/i686, while arm64 has no archive and
-   leaves analysis off. It reports 443 numeric scalar leaves, including all 377
+   from pinned sources with decode-once and portable-compiler-flags patches; the
+   published static binary is the fallback for source checkouts on x86_64/i686.
+   aarch64/arm64 is built from the same source in the worker image and is
+   **experimental** (no published arm64 archive; validate with `compare-extractor`).
+   It reports 443 numeric scalar leaves, including all 377
    columns the ranker selects, plus the 133 vector means the ranker reads (`mfcc`,
    `gfcc`, `barkbands`, `erbbands`, `melbands`), replay gain and the audio md5. See
    [The bundled Essentia extractor](extractor.md) for the build, parity and speed.

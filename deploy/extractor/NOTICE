@@ -14,9 +14,11 @@ that runs it are AGPL-3.0-or-later. The picker binary does not import it.
    Published binary: https://data.metabrainz.org/pub/musicbrainz/acousticbrainz/extractors/
 
    The worker image builds the same source commit locally with a decode-once
-   patch; the recipe, patch and source pins are in deploy/extractor/ (and the
-   worker image carries the resulting static binary). The published binary is
-   still the fallback for source checkouts on x86_64/i686; arm64 has neither.
+   patch and portable compiler-flag patch; the recipe, patches and source pins
+   are in deploy/extractor/ (and the worker image carries the resulting static
+   binary). The published binary is still the fallback for source checkouts on
+   x86_64/i686. aarch64 (arm64) is built experimentally from the same source;
+   AcousticBrainz never published an arm64 binary.
 
    The source build links these third-party works:
    - libav 0.8.16, LGPL-2.1-or-later (configured without GPL components)

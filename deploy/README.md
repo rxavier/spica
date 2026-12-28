@@ -105,15 +105,19 @@ ONNX runtime.
 
 The analyzer runs `streaming_extractor_music` v2.1_beta2. The worker image builds it
 from the pinned Essentia commit (`e3940c0`) and the same libav/fftw/taglib versions
-AcousticBrainz used, with Spica's decode-once patch; the recipe, patch and SHA-256
-pins are in `deploy/extractor/`. It is a static x86_64 binary, so the build stage
-needs no glibc at runtime and is cached by Docker. The first `docker compose build`
-therefore takes a few minutes longer and needs network access.
+AcousticBrainz used, with Spica's decode-once and portable-compiler-flags patches; the
+recipe, patches and SHA-256 pins are in `deploy/extractor/`. It is a static binary
+(x86_64, plus experimental aarch64), so the build stage needs no glibc at runtime and
+is cached by Docker. The first `docker compose build` therefore takes a few minutes
+longer and needs network access.
 
-The extractor is x86_64 only. On other architectures the build stage is skipped and
-the worker falls back to the published binary, which AcousticBrainz never built for
-arm64; those hosts run and pick randomly with the guards. A source checkout without
-the worker image can still fetch the published binary at runtime.
+**arm64/aarch64 support is experimental.** AcousticBrainz never published an arm64
+extractor, so the arm64 worker builds the pinned Essentia source locally (scalar FFTW
+and libav's generic C decoder). It passes initial `compare-extractor` parity checks,
+but validate it on your tracks and benchmark it before treating it as production
+equivalent. Other architectures skip the extractor build and run with guarded random
+picks. A source checkout without the worker image can still fetch the published
+x86_64/i686 binary at runtime; arm64 needs the worker image or `SPICA_EXTRACTOR`.
 
 The MIT ranker weights (~7 MB) and the Spotify-style tagger weights (~1.3 MB,
 research licence) are fetched into `state/models/` on first use. The released ranker

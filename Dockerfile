@@ -4,8 +4,9 @@
 #   worker  the picker's modules plus the AGPL analyzer/extractor.
 #
 # The analyzer's Essentia extractor is built here, once, from the pinned source
-# commit and Spica's patch (deploy/extractor). The result is a static x86_64
-# binary copied into the worker image; the ranker weights are fetched at runtime.
+# commit and Spica's patches (deploy/extractor). The result is a static x86_64
+# binary (plus experimental aarch64) copied into the worker image; the ranker
+# weights are fetched at runtime.
 ARG GO_VERSION=1.27
 # Build the static Go binaries natively on the build host and cross-compile with
 # GOOS/GOARCH; running the Go compiler inside QEMU for linux/arm64 is several
@@ -32,7 +33,7 @@ RUN apk add --no-cache ca-certificates tzdata
 WORKDIR /app
 COPY --from=builder /out/spica /usr/local/bin/spica
 COPY deploy/extractor/NOTICE /usr/share/doc/spica/NOTICE
-COPY deploy/extractor/build.sh deploy/extractor/decode-once.patch /usr/share/doc/spica/
+COPY deploy/extractor/build.sh deploy/extractor/decode-once.patch deploy/extractor/platform-flags.patch /usr/share/doc/spica/
 COPY LICENSE LICENSE-AGPL-3.0 /usr/share/doc/spica/
 
 EXPOSE 8030
@@ -40,11 +41,14 @@ CMD ["/usr/local/bin/spica"]
 
 # The extractor is native code from the 2014 Essentia/waf generation, so the
 # build stage needs Python 2 and the EOL buster toolchain. It is a build stage:
-# none of this, and no Python 2, is in the worker image. On non-x86_64 hosts the
-# script exits without a binary and the worker uses the runtime fetch fallback.
-FROM python:2.7-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS extractor
+# none of this, and no Python 2, is in the worker image. The stage runs on the
+# build platform and cross-compiles for TARGETARCH (x86_64 natively or aarch64
+# via the cross toolchain); arm64 is experimental.
+FROM --platform=$BUILDPLATFORM python:2.7-slim-buster@sha256:6c1ffdff499e29ea663e6e67c9b6b9a3b401d554d2c9f061f9a45344e3992363 AS extractor
 ARG JOBS=
+ARG TARGETARCH
 ENV JOBS=${JOBS}
+ENV SPICA_BUILD_TARGETARCH=${TARGETARCH}
 COPY deploy/extractor /build
 RUN bash /build/build.sh
 

@@ -1,21 +1,52 @@
 #!/bin/bash
 #
 # Build a static streaming_extractor_music from the exact Essentia commit used
-# by AcousticBrainz's 2.1_beta2 release, with Spica's decode-once patch.
+# by AcousticBrainz's 2.1_beta2 release, with Spica's decode-once and portable
+# compiler-flag patches.
 #
-# This runs only inside the `extractor` stage of the worker image. It is
-# x86_64-only: AcousticBrainz never published an arm64 extractor, and the
-# patched source is pinned to the x86_64-era libav. On other architectures the
-# stage exits without producing a binary, and the worker falls back to the
-# runtime fetch (which reports the unsupported platform).
+# This runs only inside the `extractor` stage of the worker image. It supports
+# x86_64 and aarch64 (arm64 is experimental); other architectures exit without a
+# binary and the worker falls back to the runtime fetch.
 #
 # Sources are pinned by URL + SHA-256; the Essentia pin is the commit itself.
 set -euo pipefail
 
-if [ "$(uname -m)" != "x86_64" ]; then
-    echo "extractor: skipping x86_64 source build on $(uname -m)"
-    mkdir -p /out
-    exit 0
+target_arch="${SPICA_BUILD_TARGETARCH:-${TARGETARCH:-$(uname -m)}}"
+case "$target_arch" in
+    amd64|x86_64) target_arch="x86_64" ;;
+    arm64|aarch64) target_arch="aarch64" ;;
+    *)
+        echo "extractor: skipping unsupported architecture $target_arch"
+        mkdir -p /out
+        exit 0
+        ;;
+esac
+
+host_arch="$(uname -m)"
+case "$host_arch" in
+    amd64|x86_64) host_arch="x86_64" ;;
+    arm64|aarch64) host_arch="aarch64" ;;
+esac
+
+cross=0
+cross_prefix=""
+host_config=()
+if [ "$host_arch" != "$target_arch" ]; then
+    cross=1
+    if [ "$target_arch" = "aarch64" ] && [ "$host_arch" = "x86_64" ]; then
+        cross_prefix="aarch64-linux-gnu-"
+        host_triple="aarch64-linux-gnu"
+        build_triple="x86_64-pc-linux-gnu"
+    elif [ "$target_arch" = "x86_64" ] && [ "$host_arch" = "aarch64" ]; then
+        cross_prefix="x86_64-linux-gnu-"
+        host_triple="x86_64-linux-gnu"
+        build_triple="aarch64-unknown-linux-gnu"
+    else
+        echo "extractor: skipping unsupported cross build $host_arch -> $target_arch"
+        mkdir -p /out
+        exit 0
+    fi
+    host_config=(--host="$host_triple" --build="$build_triple")
 fi
 
 # Debian buster is EOL; use the archive and install only the build toolchain.
@@ -25,9 +56,46 @@ deb http://archive.debian.org/debian buster main
 deb http://archive.debian.org/debian-security buster/updates main
 EOF
 apt-get -o Acquire::Check-Valid-Until=false update -qq
+packages=(build-essential cmake pkg-config curl ca-certificates patch file)
+if [ "$cross" -eq 1 ]; then
+    if [ "$target_arch" = "aarch64" ]; then
+        packages+=(gcc-aarch64-linux-gnu g++-aarch64-linux-gnu libc6-dev-arm64-cross)
+    else
+        packages+=(gcc-x86-64-linux-gnu g++-x86-64-linux-gnu libc6-dev-amd64-cross)
+    fi
+else
+    packages+=(zlib1g-dev libeigen3-dev)
+    if [ "$target_arch" = "x86_64" ]; then
+        packages+=(yasm)
+    fi
+fi
+if [ "$target_arch" = "aarch64" ]; then
+    packages+=(autotools-dev)
+fi
 DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-    build-essential cmake pkg-config curl ca-certificates patch file \
-    yasm zlib1g-dev libeigen3-dev >/dev/null
+    "${packages[@]}" >/dev/null
+
+if [ "$cross" -eq 0 ]; then
+    cc=gcc
+    cxx=g++
+    ar=ar
+    ranlib=ranlib
+    strip=strip
+    ld=ld
+else
+    cc="${cross_prefix}gcc"
+    cxx="${cross_prefix}g++"
+    ar="${cross_prefix}ar"
+    ranlib="${cross_prefix}ranlib"
+    strip="${cross_prefix}strip"
+    ld="${cross_prefix}ld"
+fi
+export CC="$cc" CXX="$cxx" AR="$ar" RANLIB="$ranlib" STRIP="$strip" LD="$ld"
+cc_abs="$(command -v "$cc")"
+cxx_abs="$(command -v "$cxx")"
+ar_abs="$(command -v "$ar")"
+ranlib_abs="$(command -v "$ranlib")"
+strip_abs="$(command -v "$strip")"
 
 src=/work/src
 deps=/work/3rdparty
@@ -49,7 +117,7 @@ fetch() {
     echo "$sha  $file" | sha256sum -c - >/dev/null
 }
 
-echo "extractor: source dependencies"
+echo "extractor: source dependencies ($target_arch)"
 fetch "https://github.com/MTG/essentia/archive/e3940c0.tar.gz" \
       "$src/essentia-e3940c0.tar.gz" \
       "c1b7ab1521ae1b351d317c8e50cb86032e9bbad41225f8a6b23f56f2531cb814"
@@ -80,8 +148,16 @@ echo "extractor: fftw"
 tar xzf "$src/fftw-3.3.2.tar.gz" -C "$src"
 (
     cd "$src/fftw-3.3.2"
-    ./configure --prefix="$deps" --enable-float --enable-sse2 \
-        --disable-shared --enable-static --disable-fortran
+    fftw_args=(--prefix="$deps" --enable-float --disable-shared --enable-static --disable-fortran)
+    if [ "$target_arch" = "x86_64" ]; then
+        fftw_args+=(--enable-sse2)
+    else
+        fftw_args+=(--disable-sse2)
+    fi
+    if [ "$cross" -eq 1 ]; then
+        fftw_args+=("${host_config[@]}")
+    fi
+    ./configure "${fftw_args[@]}"
     make -j"$jobs"
     make install
 )
@@ -93,18 +169,36 @@ tar xzf "$src/libav-0.8.16.tar.gz" -C "$src"
 PREFIX="$deps"
 (
     cd "$src/libav-0.8.16"
-    ./configure $LIBAV_AUDIO_FLAGS --prefix="$deps" \
-        --disable-shared --enable-static
+    libav_args=(--prefix="$deps" --extra-cflags=-fPIC)
+    if [ "$cross" -eq 1 ]; then
+        libav_args+=(--enable-cross-compile --cross-prefix="$cross_prefix" --target-os=linux)
+    fi
+    if [ "$target_arch" = "aarch64" ]; then
+        # Libav 0.8.16 predates AArch64; its generic C decoder works once the
+        # ARM32/x86 assembler paths are disabled.
+        libav_args+=(--arch=aarch64 --disable-asm)
+    elif [ "$cross" -eq 1 ]; then
+        libav_args+=(--arch=x86_64 --disable-asm)
+    fi
+    ./configure "${libav_args[@]}" $LIBAV_AUDIO_FLAGS
     make -j"$jobs"
     make install
 )
 
 echo "extractor: libsamplerate"
 tar xzf "$src/libsamplerate-0.1.8.tar.gz" -C "$src"
+if [ "$target_arch" = "aarch64" ]; then
+    # The bundled config.guess/config.sub predate AArch64.
+    cp /usr/share/misc/config.guess /usr/share/misc/config.sub "$src/libsamplerate-0.1.8/Cfg/"
+fi
 (
     cd "$src/libsamplerate-0.1.8"
-    ./configure --prefix="$deps" --disable-shared --enable-static \
-        --disable-fftw --disable-sndfile
+    samplerate_args=(--prefix="$deps" --disable-shared --enable-static \
+        --disable-fftw --disable-sndfile)
+    if [ "$cross" -eq 1 ]; then
+        samplerate_args+=("${host_config[@]}")
+    fi
+    ./configure "${samplerate_args[@]}"
     make -j"$jobs"
     make install
 )
@@ -114,12 +208,32 @@ tar xzf "$src/taglib-1.9.1.tar.gz" -C "$src"
 (
     cd "$src/taglib-1.9.1"
     mkdir -p build && cd build
-    cmake -DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_BUILD_TYPE=Release \
-        -DENABLE_STATIC=ON -DCMAKE_CXX_FLAGS=-fPIC ..
+    taglib_args=(-DCMAKE_INSTALL_PREFIX="$deps" -DCMAKE_BUILD_TYPE=Release \
+        -DENABLE_STATIC=ON -DCMAKE_CXX_FLAGS=-fPIC -DBUILD_TESTS=OFF -DBUILD_EXAMPLES=OFF)
+    if [ "$cross" -eq 1 ]; then
+        toolchain=/tmp/spica-taglib-toolchain.cmake
+        cat > "$toolchain" <<EOF
+set(CMAKE_SYSTEM_NAME Linux)
+set(CMAKE_SYSTEM_PROCESSOR $target_arch)
+set(CMAKE_C_COMPILER $cc_abs)
+set(CMAKE_CXX_COMPILER $cxx_abs)
+set(CMAKE_AR $ar_abs)
+set(CMAKE_RANLIB $ranlib_abs)
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+EOF
+        taglib_args+=(-DCMAKE_TOOLCHAIN_FILE="$toolchain" -DCMAKE_DISABLE_FIND_PACKAGE_ZLIB=TRUE)
+    fi
+    cmake "${taglib_args[@]}" ..
     make -j"$jobs"
     make install
 )
 mkdir -p "$deps/lib/pkgconfig"
+taglib_zlib=""
+if [ "$cross" -eq 0 ]; then
+    taglib_zlib="-lz"
+fi
 cat > "$deps/lib/pkgconfig/taglib.pc" <<EOF
 prefix=$deps
 exec_prefix=\${prefix}
@@ -132,29 +246,38 @@ Requires:
 Version: 1.9.1
 Cflags: -I\${includedir}
 Libs: -L\${libdir} -ltag
-Libs.private: -lz
+Libs.private: $taglib_zlib
 EOF
 
 echo "extractor: libyaml"
 tar xzf "$src/yaml-0.1.5.tar.gz" -C "$src"
 (
     cd "$src/yaml-0.1.5"
-    CFLAGS="-DYAML_DECLARE_STATIC -fPIC" ./configure --prefix="$deps" \
-        --disable-shared --enable-static
+    yaml_args=(--prefix="$deps" --disable-shared --enable-static)
+    if [ "$cross" -eq 1 ]; then
+        yaml_args+=("${host_config[@]}")
+    fi
+    CFLAGS="-DYAML_DECLARE_STATIC -fPIC" ./configure "${yaml_args[@]}"
     make -j"$jobs"
     make install
 )
 
-echo "extractor: essentia e3940c0"
+echo "extractor: essentia e3940c0 ($target_arch)"
 (
     cd "$essentia"
     patch -p1 < /build/decode-once.patch
+    patch -p1 < /build/platform-flags.patch
 
     # --with-static-examples looks for the dependency pkg-config files here.
     mkdir -p packaging/debian_3rdparty/lib
     ln -sfn "$deps/lib/pkgconfig" packaging/debian_3rdparty/lib/pkgconfig
 
-    export CXXFLAGS="-fpermissive -O3 -msse4.2 -ffp-contract=off"
+    if [ "$target_arch" = "x86_64" ]; then
+        export CXXFLAGS="-fpermissive -O3 -msse4.2 -ffp-contract=off"
+    else
+        export CXXFLAGS="-fpermissive -O3 -ffp-contract=off"
+    fi
+    export SPICA_TARGET_ARCH="$target_arch"
     ./waf configure --mode=release --with-static-examples \
         --with-example=streaming_extractor_music --prefix=/work/install
     ./waf -j"$jobs"
@@ -162,11 +285,11 @@ echo "extractor: essentia e3940c0"
 
 install -m 0755 "$essentia/build/src/examples/streaming_extractor_music" \
     "$out/streaming_extractor_music"
-strip -s "$out/streaming_extractor_music"
+"$strip_abs" -s "$out/streaming_extractor_music"
 
 if ! file "$out/streaming_extractor_music" | grep -q "statically linked"; then
     echo "extractor: build is not statically linked" >&2
     exit 1
 fi
 
-echo "extractor: wrote $out/streaming_extractor_music"
+echo "extractor: wrote $out/streaming_extractor_music ($target_arch)"
