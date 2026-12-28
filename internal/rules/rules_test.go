@@ -271,6 +271,23 @@ func TestStationMatchFallbackAndPlayableMatches(t *testing.T) {
 	}
 }
 
+func TestLoadDataPropagatesReadErrors(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	defer func() { config.StateDir = oldState }()
+	conn, err := library.Connect(filepath.Join(config.StateDir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec("DROP TABLE track_popularity"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadData(conn, map[string][]string{}); err == nil {
+		t.Fatal("LoadData hid the popularity query error")
+	}
+}
+
 func TestStationGenreRulesUseCanonicalMappings(t *testing.T) {
 	oldState := config.StateDir
 	config.StateDir = t.TempDir()

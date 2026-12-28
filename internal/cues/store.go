@@ -2,6 +2,8 @@ package cues
 
 import (
 	"database/sql"
+	"fmt"
+	"log"
 	"math"
 	"os"
 	"sync"
@@ -30,16 +32,16 @@ func ResetStore() {
 	readerMu.Unlock()
 }
 
-func openReader() *sql.DB {
+func openReader() (*sql.DB, error) {
 	if !config.Analysis {
-		return nil
+		return nil, nil
 	}
 	path := features.StorePath()
 	readerMu.Lock()
 	if readerPath == path && readerConn != nil {
 		conn := readerConn
 		readerMu.Unlock()
-		return conn
+		return conn, nil
 	}
 	if readerConn != nil {
 		_ = readerConn.Close()
@@ -48,40 +50,62 @@ func openReader() *sql.DB {
 	}
 	readerMu.Unlock()
 	if _, err := os.Stat(path); err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
 	opened, err := features.Connect(path, false, true)
-	if err != nil || opened == nil {
-		return nil
+	if err != nil {
+		return nil, fmt.Errorf("open %s: %w", path, err)
+	}
+	if opened == nil {
+		return nil, nil
 	}
 	readerMu.Lock()
 	if readerConn != nil {
 		_ = opened.Close()
 		conn := readerConn
 		readerMu.Unlock()
-		return conn
+		return conn, nil
 	}
 	readerConn = opened
 	readerPath = path
 	readerMu.Unlock()
-	return opened
+	return opened, nil
 }
 
-// LoudnessFor returns the stored loudness scan for a track, or nil when it has
-// not been scanned (or was stored by an older scan version).
-func LoudnessFor(trackID string) *Loudness {
+// LoudnessForE returns the stored loudness scan for a track, or nil when it has
+// not been scanned (or was stored by an older scan version), and reports real
+// store read errors separately from absence.
+func LoudnessForE(trackID string) (*Loudness, error) {
 	if trackID == "" {
-		return nil
+		return nil, nil
 	}
-	conn := openReader()
+	conn, err := openReader()
+	if err != nil {
+		return nil, err
+	}
 	if conn == nil {
-		return nil
+		return nil, nil
 	}
 	row, err := store.LoudnessRowByTrack(conn, trackID)
 	if err != nil {
+		return nil, fmt.Errorf("loudness for %s: %w", trackID, err)
+	}
+	return FromRow(row), nil
+}
+
+// LoudnessFor returns the stored loudness scan for a track, or nil when it has
+// not been scanned (or was stored by an older scan version). Read errors are
+// logged so a broken store is not silently indistinguishable from no scan.
+func LoudnessFor(trackID string) *Loudness {
+	scan, err := LoudnessForE(trackID)
+	if err != nil {
+		log.Printf("cues: %v", err)
 		return nil
 	}
-	return FromRow(row)
+	return scan
 }
 
 // CueFor computes the cue points for a track under a station's policy.

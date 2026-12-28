@@ -11,8 +11,10 @@ package rules
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
 	"math"
+	"os"
 	"strings"
 
 	"github.com/rxavier/spica/internal/config"
@@ -465,7 +467,8 @@ func prefixReason(prefix, value string) string {
 }
 
 // LoadData builds the lookup tables for a station evaluation. When labels is
-// nil they are loaded from db; popularity and current tags are best effort.
+// nil they are loaded from db; popularity and current tag read failures are
+// returned instead of silently turning post-hoc filters into pass-all.
 func LoadData(db *sql.DB, labels map[string][]string) (Data, error) {
 	if labels == nil {
 		loaded, err := library.LabelsByTrack(db)
@@ -474,21 +477,34 @@ func LoadData(db *sql.DB, labels map[string][]string) (Data, error) {
 		}
 		labels = loaded
 	}
-	pops, _ := popularity.Profiles(db)
-	return Data{Labels: labels, Pops: pops, Tags: loadCurrentTags()}, nil
+	pops, err := popularity.Profiles(db)
+	if err != nil {
+		return Data{}, fmt.Errorf("load popularity profiles: %w", err)
+	}
+	tags, err := loadCurrentTags()
+	if err != nil {
+		return Data{}, fmt.Errorf("load current tags: %w", err)
+	}
+	return Data{Labels: labels, Pops: pops, Tags: tags}, nil
 }
 
 // loadCurrentTags returns the installed tagger's tag vectors through the shared
 // feature-store cache. The returned map is shared and must be read-only.
-func loadCurrentTags() map[string][]float32 {
+func loadCurrentTags() (map[string][]float32, error) {
 	if TaggerModelID == nil {
-		return nil
+		return nil, nil
 	}
 	id, err := TaggerModelID(config.TaggerDir)
-	if err != nil || id == "" {
-		return nil
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
 	}
-	return features.CurrentTags(id)
+	if id == "" {
+		return nil, nil
+	}
+	return features.CurrentTagsE(id)
 }
 
 // StationMatcherWith builds the station's predicate, returning an error when

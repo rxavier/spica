@@ -382,6 +382,26 @@ func TestURIsWithStoredLoudness(t *testing.T) {
 	}
 }
 
+func TestLoudnessStoreErrorIsReported(t *testing.T) {
+	oldState, oldAnalysis := config.StateDir, config.Analysis
+	config.StateDir = t.TempDir()
+	config.Analysis = true
+	ResetStore()
+	t.Cleanup(func() {
+		ResetStore()
+		config.StateDir, config.Analysis = oldState, oldAnalysis
+	})
+	if err := os.WriteFile(features.StorePath(), []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoudnessForE("track"); err == nil {
+		t.Fatal("LoudnessForE hid the store read error")
+	}
+	if scan := LoudnessFor("track"); scan != nil {
+		t.Fatalf("LoudnessFor returned %#v for a broken store", scan)
+	}
+}
+
 func TestExtractSkipsWhenFFmpegMissing(t *testing.T) {
 	// Available is host-dependent; only assert the error contract when missing.
 	if Available() {

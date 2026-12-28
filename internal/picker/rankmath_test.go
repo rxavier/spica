@@ -139,7 +139,9 @@ func (f fakeGuardSource) ArtistsByIDs(ids []string) (map[string]string, error) {
 	return f.artists, nil
 }
 func (f fakeGuardSource) AlbumOf(id string) (string, error) { return f.albums[id], nil }
-func (f fakeGuardSource) ShapeOf(*config.Station) Shape     { return f.shape }
+func (f fakeGuardSource) ShapeOf(*config.Station) (Shape, error) {
+	return f.shape, nil
+}
 
 func TestYearBudgetGuardrailAndLedgerHold(t *testing.T) {
 	rows := make([]*model.Track, 30)

@@ -1,6 +1,7 @@
 package picker
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 
@@ -16,11 +17,11 @@ type Scorer interface {
 
 // LibraryView is the source of index, feature and model data.
 type LibraryView interface {
-	StationRows(station *config.Station) []*model.Track
+	StationRows(station *config.Station) ([]*model.Track, error)
 	PlayableTracks() ([]*model.Track, error)
 	ReadRecent(station *config.Station, history []map[string]any, queued []string, need int) Recent
-	ShapeOf(station *config.Station) Shape
-	DurationCDF(station *config.Station) DurationCDF
+	ShapeOf(station *config.Station) (Shape, error)
+	DurationCDF(station *config.Station) (DurationCDF, error)
 	TransitionScale(station *config.Station) (TransitionScale, error)
 	Embeddings() (*EmbeddingsView, error)
 	Ranker() (Scorer, error)
@@ -84,7 +85,11 @@ func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape 
 	if shape != nil {
 		sh = *shape
 	} else {
-		sh = lib.ShapeOf(station)
+		var err error
+		sh, err = lib.ShapeOf(station)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if recent == nil {
 		need := sh.TrackWindow
@@ -94,9 +99,11 @@ func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape 
 		r := lib.ReadRecent(station, history, queued, need)
 		recent = &r
 	}
-	rows := lib.StationRows(station)
+	rows, err := lib.StationRows(station)
+	if err != nil {
+		return nil, err
+	}
 	if len(rows) == 0 {
-		var err error
 		rows, err = lib.PlayableTracks()
 		if err != nil {
 			return nil, err
@@ -204,7 +211,10 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if rng == nil {
 		rng = rand.New(rand.NewSource(1))
 	}
-	stationShape := lib.ShapeOf(station)
+	stationShape, err := lib.ShapeOf(station)
+	if err != nil {
+		return nil, err
+	}
 	need := stationShape.TrackWindow
 	if stationShape.ArtistWindow > need {
 		need = stationShape.ArtistWindow
@@ -238,7 +248,10 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if err != nil {
 		return nil, err
 	}
-	stationRows := lib.StationRows(station)
+	stationRows, err := lib.StationRows(station)
+	if err != nil {
+		return nil, err
+	}
 	if len(stationRows) == 0 {
 		stationRows, err = lib.PlayableTracks()
 		if err != nil {
@@ -396,10 +409,13 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	}
 	raw, err := ranker.Score(context, matrix, config.RankerChunk)
 	if err != nil {
-		return randomPick(analysed, "random", "Random"), nil
+		return nil, fmt.Errorf("ranker score: %w", err)
 	}
 	if len(raw) != len(analysed) || !finite(raw) {
-		return randomPick(analysed, "random", "Random"), nil
+		if logf != nil {
+			logf("picker: ranker returned unusable logits; using a random fallback")
+		}
+		return randomPick(analysed, "random-fallback", "Random fallback"), nil
 	}
 
 	ceiling := raw[0]
@@ -463,7 +479,10 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	chainActive := false
 	if latest := recent.LatestPlay(); chain && latest != nil {
 		lastID := entryID(latest)
-		cdf := lib.DurationCDF(station)
+		cdf, err := lib.DurationCDF(station)
+		if err != nil {
+			return nil, err
+		}
 		lastDuration, err := lib.DurationOf(lastID)
 		if err != nil {
 			return nil, err

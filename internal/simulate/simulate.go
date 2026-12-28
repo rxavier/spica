@@ -206,7 +206,10 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			return picker.DrawWithMinP(scores, top, st, rng, opts.minP)
 		}
 	}
-	shape := lib.ShapeOf(station)
+	shape, err := lib.ShapeOf(station)
+	if err != nil {
+		return nil, err
+	}
 	historyLimit := max(shape.TrackRepeatWindow, shape.RepeatWindow,
 		shape.TrackWindow, shape.ArtistWindow, 64)
 	rng := rand.New(rand.NewSource(opts.seed))
@@ -241,7 +244,10 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	if err != nil {
 		return nil, err
 	}
-	labels := lib.LabelsByTrack()
+	labels, err := lib.LabelsByTrack()
+	if err != nil {
+		return nil, err
+	}
 	tracksByID, err := lib.TracksByIDs(ids)
 	if err != nil {
 		return nil, err
@@ -250,7 +256,10 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	for id, row := range tracksByID {
 		durations[id] = row.Duration
 	}
-	cdf := lib.DurationCDF(station)
+	cdf, err := lib.DurationCDF(station)
+	if err != nil {
+		return nil, err
+	}
 	short := make([]bool, len(ids))
 	for i, id := range ids {
 		short[i] = cdf.Shortness(durations[id]) > 0
@@ -268,7 +277,11 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		}
 	}
 	stationLabels := map[string]int{}
-	for _, row := range lib.StationRows(station) {
+	stationRows, err := lib.StationRows(station)
+	if err != nil {
+		return nil, err
+	}
+	for _, row := range stationRows {
 		for _, label := range labels[row.ID] {
 			stationLabels[label]++
 		}
@@ -364,7 +377,10 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 	artistGap, artistRepeats := gaps(artistSeq)
 	trackGap, trackRepeats := gaps(ids)
 
-	buckets := lib.EraBuckets(station)
+	buckets, err := lib.EraBuckets(station)
+	if err != nil {
+		return nil, err
+	}
 	genres := map[string]int{}
 	eras := map[string]int{}
 	for _, id := range ids {

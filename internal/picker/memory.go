@@ -110,12 +110,15 @@ func (g Guards) Allows(row *model.Track) bool {
 type GuardSources interface {
 	ArtistsByIDs(ids []string) (map[string]string, error)
 	AlbumOf(trackID string) (string, error)
-	ShapeOf(station *config.Station) Shape
+	ShapeOf(station *config.Station) (Shape, error)
 }
 
 // GuardsFor builds the exclusion set from an already-read Recent.
 func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
-	shape := src.ShapeOf(station)
+	shape, err := src.ShapeOf(station)
+	if err != nil {
+		return Guards{}, err
+	}
 	tp, ap := shape.TrackWindow, shape.ArtistWindow
 	if trackPicks != nil {
 		tp = *trackPicks

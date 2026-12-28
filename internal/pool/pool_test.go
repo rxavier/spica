@@ -13,7 +13,9 @@ import (
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
@@ -129,6 +131,73 @@ func TestApplyCuesRebuildsStalePoolAnnotations(t *testing.T) {
 	if cues.HasCues(got[0]) || !strings.Contains(got[0], `liq_disable_autocue="1"`) ||
 		!strings.Contains(got[0], `liq_amplify="-2.0 dB"`) {
 		t.Fatalf("off-policy line = %q", got[0])
+	}
+}
+
+func TestLoudnessStoreErrorsDoNotStripPoolAnnotations(t *testing.T) {
+	oldState, oldAnalysis := config.StateDir, config.Analysis
+	config.StateDir = t.TempDir()
+	config.Analysis = true
+	defer func() {
+		cues.ResetStore()
+		config.StateDir, config.Analysis = oldState, oldAnalysis
+	}()
+	if err := os.WriteFile(features.StorePath(), []byte("not a sqlite database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	initial := `annotate:liq_amplify="-2.0 dB",liq_cue_in=8.7:http://n/rest/stream?id=one` + "\n"
+	if err := os.WriteFile(st.PoolFile(), []byte(initial), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyCues([]*config.Station{st}, nil); err == nil {
+		t.Fatal("ApplyCues hid the loudness-store read error")
+	}
+	after, err := os.ReadFile(st.PoolFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != initial {
+		t.Fatalf("failed loudness read rewrote the pool: %q", after)
+	}
+}
+
+func TestRecentContextReturnsArtistsOldestFirst(t *testing.T) {
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	defer func() { config.StateDir = oldState }()
+	conn, err := library.Connect(filepath.Join(config.StateDir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "t1", URI: "http://n/t1", Title: "One", Artist: "Alpha", AlbumArtist: "Alpha", AlbumID: "al1"},
+		{ID: "t2", URI: "http://n/t2", Title: "Two", Artist: "Beta", AlbumArtist: "Beta", AlbumID: "al2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	history := `{"t":"2026-01-01T00:00:00Z","id":"t1","title":"One","artist":"Alpha","source":"dj"}` + "\n" +
+		`{"t":"2026-01-01T00:03:00Z","id":"t2","title":"Two","artist":"Beta","source":"dj"}` + "\n"
+	if err := os.WriteFile(st.HistoryFile(), []byte(history), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	_, artists, album, err := recentContext(conn, st, picker.Shape{TrackWindow: 10, ArtistWindow: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(artists) != 2 || artists[0] != "Alpha" || artists[1] != "Beta" {
+		t.Fatalf("seed artists newest-first: %v", artists)
+	}
+	if album != "al2" {
+		t.Fatalf("last album = %q", album)
 	}
 }
 
