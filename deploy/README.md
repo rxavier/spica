@@ -60,8 +60,9 @@ The first run writes `config/icecast.xml`, `config/stations.json` and
 the whole library. Nothing else is required.
 
 Open `http://localhost:8030` for the radio and `http://localhost:8030/admin` for the
-console. The first visit asks you to create the admin username and password, then lands
-on the Subsonic server connection page. Enter the server URL and either an API key or
+console. The first visit asks for the setup token (printed by `docker compose logs init`,
+also in `state/setup-token`) and lets you create the admin username and password, then
+lands on the Subsonic server connection page. Enter the server URL and either an API key or
 username/password; saving tests the connection, re-indexes the library synchronously and
 starts the analysis jobs. Give `http://localhost:8030/listen/main` to VLC, Sonos or
 Music Assistant — that URL opens the stream on demand and survives a bitrate change.

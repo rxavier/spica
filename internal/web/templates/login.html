@@ -6,7 +6,10 @@
     {{if .setup}}
     <h1>Create admin account</h1>
     <p class="sub">You need to create an admin account on first use.</p>
+    <p class="sub">Use the setup token printed by <code>docker compose logs init</code> (or stored in <code>state/setup-token</code>).</p>
     <form method="post" action="/admin/setup" class="loginform">
+      <label for="setup_token">setup token</label>
+      <input type="text" id="setup_token" name="setup_token" autocomplete="off" required>
       <label for="username">username</label>
       <input type="text" id="username" name="username" value="{{.username}}" autocomplete="username" autofocus required>
       <label for="password">password</label>

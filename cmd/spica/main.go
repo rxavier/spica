@@ -27,7 +27,12 @@ func adminCLI(args []string) int {
 		fmt.Fprintln(os.Stderr, err)
 		return 1
 	}
-	fmt.Println("admin account cleared; open /admin/login to create a new one")
+	token, err := auth.EnsureSetupToken()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	fmt.Printf("admin account cleared; open /admin/login to create a new one\nfirst-run setup token: %s\n", token)
 	return 0
 }
 

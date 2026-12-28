@@ -86,6 +86,9 @@ func telnetAddress(raw string) (sessionAddress, error) {
 // Command sends one command and returns its reply without the END sentinel. One
 // persistent telnet connection is shared and reopened once if it drops.
 func Command(line string, timeouts ...float64) (string, error) {
+	if line == "" || strings.ContainsAny(line, "\r\n") {
+		return "", fmt.Errorf("invalid mixer command")
+	}
 	timeout := 3.0
 	if len(timeouts) > 0 {
 		timeout = timeouts[0]
@@ -127,12 +130,26 @@ func stationCodecs(station *config.Station) []string {
 }
 
 func switches(station *config.Station, codec, verb string) bool {
-	codecs := stationCodecs(station)
+	allowed := stationCodecs(station)
+	codecs := allowed
 	if codec != "" {
+		valid := false
+		for _, one := range allowed {
+			if one == codec {
+				valid = true
+				break
+			}
+		}
+		if !valid || codec == "" || strings.ContainsAny(codec, " \t\r\n") {
+			return false
+		}
 		codecs = []string{codec}
 	}
 	ok := true
 	for _, one := range codecs {
+		if one == "" || strings.ContainsAny(one, " \t\r\n") {
+			return false
+		}
 		reply, err := Command(fmt.Sprintf("out_%s_%s.%s", station.ID, one, verb))
 		if err != nil {
 			return false

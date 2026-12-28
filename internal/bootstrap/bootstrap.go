@@ -15,6 +15,7 @@ import (
 	"strings"
 
 	"github.com/rxavier/spica/internal/atomic"
+	"github.com/rxavier/spica/internal/auth"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/liqgen"
 )
@@ -278,6 +279,21 @@ func Ensure(verbose bool) ([]string, error) {
 	if len(made) > 0 && verbose {
 		fmt.Printf("spica: first-run setup wrote %s in %s\n",
 			strings.Join(made, ", "), config.ConfigDir)
+	}
+
+	hasAdmin, err := auth.HasAdmin()
+	if err != nil {
+		return nil, err
+	}
+	if !hasAdmin {
+		token, err := auth.EnsureSetupToken()
+		if err != nil {
+			return nil, err
+		}
+		if verbose {
+			fmt.Printf("spica: first-run setup token: %s\n"+
+				"       enter it at /admin/login to create the admin account\n", token)
+		}
 	}
 	return made, nil
 }

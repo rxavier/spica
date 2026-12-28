@@ -295,6 +295,10 @@ func handleStationStart(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	stream := strings.ToLower(strings.TrimSpace(queryFirst(r, "stream")))
+	if stream != "" && !st.HasCodec(stream) {
+		fastAPIError(w, http.StatusNotFound, st.Name+" does not publish "+stream)
+		return
+	}
 	started := synthetic.GoLive(st, stream)
 	codec := stream
 	if codec == "" {
@@ -311,6 +315,9 @@ func handleStationState(w http.ResponseWriter, r *http.Request) {
 	chosen := strings.ToLower(strings.TrimSpace(queryFirst(r, "stream")))
 	if chosen == "" {
 		chosen = st.StreamSet[0]
+	} else if !st.HasCodec(chosen) {
+		fastAPIError(w, http.StatusNotFound, st.Name+" does not publish "+chosen)
+		return
 	}
 	states := icecast.ListenStates()
 	if _, ok := states[st.MountFor(chosen)]; !ok {

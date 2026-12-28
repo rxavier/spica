@@ -24,8 +24,10 @@ listening page and its fragments.
 Everything under `/admin/` requires the admin session cookie from `/admin/login`.
 Unauthenticated API calls get a JSON `401`; console pages redirect to the login form
 (GET) or return `401` (writes). On a fresh install there is no admin account yet:
-`POST /admin/setup` with `username`, `password` and `password_confirm` creates the first
-one (once; after that it returns `409`). Sessions last 30 days and renew while in use.
+`POST /admin/setup` with `setup_token`, `username`, `password` and `password_confirm`
+creates the first one (once; after that it returns `409`). The one-time token is printed
+by `docker compose logs init` (and stored in `state/setup-token`); setup removes it.
+Sessions last 30 days and renew while in use.
 The JSON operator API lives at `/admin/api/`:
 
 | method | path | what |
@@ -58,7 +60,7 @@ stored stream URL uses the new connection, and returns the rebuild summary. Secr
 never returned by `GET`. The same settings are editable at `/admin/settings` in the
 console; the admin account can also be cleared from the CLI with
 `docker compose run --rm picker spica admin reset`, which brings back the first-run
-setup form and invalidates existing sessions.
+setup form (with a fresh setup token) and invalidates existing sessions.
 
 `POST /admin/api/directive/{station}` takes JSON: `{"kind":"energy","direction":"up"}`,
 `{"kind":"energy","direction":"down"}`, `{"kind":"style"}` or `{"kind":"clear"}`.
