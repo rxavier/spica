@@ -61,10 +61,6 @@ var (
 	StateDir  = filepath.Clean(env("SPICA_STATE", "./state"))
 	ConfigDir = filepath.Clean(env("SPICA_CONFIG", "./config"))
 
-	NavidromeURL  = strings.TrimRight(env("NAVIDROME_URL", "http://127.0.0.1:4533"), "/")
-	NavidromeUser = env("NAVIDROME_USER", "")
-	NavidromePass = env("NAVIDROME_PASS", "")
-
 	IcecastURL        = strings.TrimRight(env("ICECAST_URL", "http://127.0.0.1:8020"), "/")
 	IcecastOutputHost = env("ICECAST_OUTPUT_HOST", "icecast")
 	IcecastOutputPort = envInt("ICECAST_OUTPUT_PORT", 8000)
@@ -114,9 +110,8 @@ var (
 
 // Web UI and loop timings.
 var (
-	AdminPassword     = env("SPICA_ADMIN_PASSWORD", "")
 	SessionSecretFile = filepath.Join(StateDir, ".session-secret")
-	SessionHours      = 12
+	SessionHours      = 30 * 24
 	LiqTelnet         = env("LIQ_TELNET", "mixer:1234")
 	PollS             = 20
 	PickCooldown      = 240

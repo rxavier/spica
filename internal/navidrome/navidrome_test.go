@@ -14,24 +14,34 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
 
+func setNavidrome(t *testing.T, baseURL string) {
+	t.Helper()
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: baseURL, Auth: settings.AuthPassword, Username: "u", Password: "p",
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func setupSubsonicConfig(t *testing.T, baseURL string) {
 	t.Helper()
-	oldDir, oldURL := config.StateDir, config.NavidromeURL
-	oldUser, oldPass := config.NavidromeUser, config.NavidromePass
+	oldDir := config.StateDir
 	t.Cleanup(func() {
-		config.StateDir, config.NavidromeURL = oldDir, oldURL
-		config.NavidromeUser, config.NavidromePass = oldUser, oldPass
+		config.StateDir = oldDir
 		subsonic.ResetSalt()
 		genres.ResetCache()
+		settings.ResetCache()
 	})
 	config.StateDir = t.TempDir()
-	config.NavidromeURL = baseURL
-	config.NavidromeUser = "u"
-	config.NavidromePass = "p"
+	settings.ResetCache()
+	if baseURL != "" {
+		setNavidrome(t, baseURL)
+	}
 	subsonic.ResetSalt()
 	genres.ResetCache()
 }
@@ -423,7 +433,7 @@ func TestRebuildIndexEndToEnd(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	config.NavidromeURL = srv.URL
+	setNavidrome(t, srv.URL)
 
 	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {
@@ -572,7 +582,7 @@ func TestRebuildIndexPartialFailureKeepsOrphansThenCleanPassPrunes(t *testing.T)
 		}
 	}))
 	defer srv.Close()
-	config.NavidromeURL = srv.URL
+	setNavidrome(t, srv.URL)
 
 	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {

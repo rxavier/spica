@@ -14,6 +14,7 @@ import (
 	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/navidrome"
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
@@ -22,24 +23,27 @@ func TestRunLoudnessSkipsFailuresAndDoesNotRequeue(t *testing.T) {
 	if !cues.Available() {
 		t.Skip("ffmpeg is not installed")
 	}
-	oldState, oldURL := config.StateDir, config.NavidromeURL
-	oldUser, oldPass := config.NavidromeUser, config.NavidromePass
+	oldState := config.StateDir
 	oldAnalysis, oldSlice := config.Analysis, config.AnalysisSlice
 	oldWorkers := config.AnalysisWorkers
 	defer func() {
-		config.StateDir, config.NavidromeURL = oldState, oldURL
-		config.NavidromeUser, config.NavidromePass = oldUser, oldPass
+		config.StateDir = oldState
 		config.Analysis, config.AnalysisSlice = oldAnalysis, oldSlice
 		config.AnalysisWorkers = oldWorkers
 		subsonic.ResetSalt()
+		settings.ResetCache()
 	}()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "gone", http.StatusNotFound)
 	}))
 	defer srv.Close()
 	config.StateDir = t.TempDir()
-	config.NavidromeURL = srv.URL
-	config.NavidromeUser, config.NavidromePass = "u", "p"
+	settings.ResetCache()
+	if err := settings.SetNavidrome(settings.Navidrome{
+		URL: srv.URL, Auth: settings.AuthPassword, Username: "u", Password: "p",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	config.Analysis, config.AnalysisSlice, config.AnalysisWorkers = true, 100, 1
 	subsonic.ResetSalt()
 

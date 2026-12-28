@@ -1,4 +1,4 @@
-// Package auth implements the admin password cookie.
+// Package auth implements the admin account and signed session cookie.
 package auth
 
 import (
@@ -7,6 +7,8 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,8 +16,12 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/settings"
+	"golang.org/x/crypto/bcrypt"
 )
 
 const Cookie = "radio_admin"
@@ -109,10 +115,137 @@ func sign(payload string) (string, error) {
 	return hex.EncodeToString(mac.Sum(nil)), nil
 }
 
+func currentAdmin() (settings.Admin, bool, error) {
+	f, err := settings.Load()
+	if err != nil {
+		return settings.Admin{}, false, err
+	}
+	a := f.Admin
+	ok := a.Username != "" && a.PasswordHash != ""
+	return a, ok, nil
+}
+
+// HasAdmin reports whether the first-run admin account has been created.
+func HasAdmin() (bool, error) {
+	_, ok, err := currentAdmin()
+	return ok, err
+}
+
+// CurrentUsername returns the stored admin username, or "".
+func CurrentUsername() (string, error) {
+	a, ok, err := currentAdmin()
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", nil
+	}
+	return a.Username, nil
+}
+
+func validUsername(username string) error {
+	username = strings.TrimSpace(username)
+	if username == "" {
+		return errors.New("username is required")
+	}
+	if utf8.RuneCountInString(username) > 64 {
+		return errors.New("username must be 64 characters or fewer")
+	}
+	for _, r := range username {
+		if unicode.IsControl(r) {
+			return errors.New("username contains invalid characters")
+		}
+	}
+	return nil
+}
+
+func hashPassword(password string) (string, error) {
+	if password == "" {
+		return "", errors.New("password is required")
+	}
+	if len(password) > 72 {
+		return "", errors.New("password must be 72 bytes or fewer")
+	}
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return "", err
+	}
+	return string(hash), nil
+}
+
+// CreateAdmin creates the first admin account. It returns false when one
+// already exists.
+func CreateAdmin(username, password string) (bool, error) {
+	username = strings.TrimSpace(username)
+	if err := validUsername(username); err != nil {
+		return false, err
+	}
+	hash, err := hashPassword(password)
+	if err != nil {
+		return false, err
+	}
+	return settings.CreateAdmin(username, hash)
+}
+
+// ChangeAdmin verifies the current password and updates the username and/or
+// password. An empty newPassword keeps the current hash. The session epoch is
+// bumped, so callers should issue a fresh cookie.
+func ChangeAdmin(currentPassword, newUsername, newPassword string) (string, error) {
+	a, ok, err := currentAdmin()
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("no admin account")
+	}
+	if currentPassword == "" {
+		return "", errors.New("current password is required")
+	}
+	if bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(currentPassword)) != nil {
+		return "", errors.New("current password is wrong")
+	}
+	newUsername = strings.TrimSpace(newUsername)
+	if err := validUsername(newUsername); err != nil {
+		return "", err
+	}
+	hash := a.PasswordHash
+	if newPassword != "" {
+		hash, err = hashPassword(newPassword)
+		if err != nil {
+			return "", err
+		}
+	}
+	if newUsername == a.Username && hash == a.PasswordHash {
+		return "", errors.New("nothing changed")
+	}
+	if _, err := settings.SetAdmin(newUsername, hash); err != nil {
+		return "", err
+	}
+	return newUsername, nil
+}
+
+// ResetAdmin removes the admin account, so the next visit to /admin/login
+// creates a new one.
+func ResetAdmin() error {
+	return settings.ClearAdmin()
+}
+
+// RevokeSessions invalidates every issued admin cookie (used by logout).
+func RevokeSessions() error {
+	return settings.BumpSessionEpoch()
+}
+
 // Issue creates a new admin session token.
 func Issue() (string, error) {
+	a, ok, err := currentAdmin()
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "", errors.New("no admin account")
+	}
 	expiry := time.Now().Unix() + int64(config.SessionHours*3600)
-	payload := "admin|" + strconv.FormatInt(expiry, 10)
+	payload := fmt.Sprintf("admin|%d|%d", a.SessionEpoch, expiry)
 	sig, err := sign(payload)
 	if err != nil {
 		return "", err
@@ -120,36 +253,78 @@ func Issue() (string, error) {
 	return payload + "|" + sig, nil
 }
 
+type tokenParts struct {
+	epoch  int64
+	expiry int64
+	sig    string
+}
+
+func parseToken(token string) (tokenParts, bool) {
+	parts := strings.Split(token, "|")
+	if len(parts) != 4 || parts[0] != "admin" {
+		return tokenParts{}, false
+	}
+	epoch, err := strconv.ParseInt(parts[1], 10, 64)
+	if err != nil {
+		return tokenParts{}, false
+	}
+	expiry, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil {
+		return tokenParts{}, false
+	}
+	return tokenParts{epoch: epoch, expiry: expiry, sig: parts[3]}, true
+}
+
 // Valid checks a session token.
 func Valid(token string) bool {
 	if token == "" {
 		return false
 	}
-	parts := strings.Split(token, "|")
-	if len(parts) != 3 {
+	parts, ok := parseToken(token)
+	if !ok {
 		return false
 	}
-	kind, expiry, sig := parts[0], parts[1], parts[2]
-	if kind != "admin" {
+	expected, err := sign(fmt.Sprintf("admin|%d|%d", parts.epoch, parts.expiry))
+	if err != nil || subtle.ConstantTimeCompare([]byte(expected), []byte(parts.sig)) != 1 {
 		return false
 	}
-	expected, err := sign(kind + "|" + expiry)
-	if err != nil || subtle.ConstantTimeCompare([]byte(expected), []byte(sig)) != 1 {
+	a, hasAdmin, err := currentAdmin()
+	if err != nil || !hasAdmin || a.SessionEpoch != parts.epoch {
 		return false
 	}
-	exp, err := strconv.ParseInt(expiry, 10, 64)
-	if err != nil {
-		return false
-	}
-	return exp > time.Now().Unix()
+	return parts.expiry > time.Now().Unix()
 }
 
-func CheckPassword(candidate string) bool {
-	expected := config.AdminPassword
-	if expected == "" {
+// NeedsRenewal reports whether a valid session is old enough to refresh the
+// rolling 30-day cookie. A session used at least once a day stays alive.
+func NeedsRenewal(token string) bool {
+	parts, ok := parseToken(token)
+	if !ok {
 		return false
 	}
-	return subtle.ConstantTimeCompare([]byte(candidate), []byte(expected)) == 1
+	total := int64(config.SessionHours * 3600)
+	remaining := parts.expiry - time.Now().Unix()
+	renewAfter := total - 24*3600
+	if total <= 2*86400 {
+		renewAfter = total / 2
+	}
+	return remaining < renewAfter
+}
+
+// CheckPassword verifies the admin username and password. A settings read
+// error is returned separately from a wrong credential.
+func CheckPassword(username, password string) (bool, error) {
+	a, ok, err := currentAdmin()
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, nil
+	}
+	if subtle.ConstantTimeCompare([]byte(strings.TrimSpace(username)), []byte(a.Username)) != 1 {
+		return false, nil
+	}
+	return bcrypt.CompareHashAndPassword([]byte(a.PasswordHash), []byte(password)) == nil, nil
 }
 
 func IsAdmin(r *http.Request) bool {

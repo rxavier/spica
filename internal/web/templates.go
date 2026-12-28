@@ -49,6 +49,7 @@ var pageNames = []string{
 	"admin_genres.html",
 	"admin_jobs.html",
 	"admin_station.html",
+	"admin_settings.html",
 }
 
 var pages = loadPages()

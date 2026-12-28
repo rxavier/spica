@@ -1,0 +1,163 @@
+{{define "title"}}Settings{{end}}
+{{define "main_class"}}studio{{end}}
+{{define "body"}}
+<h1>Settings</h1>
+
+{{if .connected}}
+<div class="notice">
+  <h2>Navidrome connected</h2>
+  <p>Spica indexed {{if .library_tracks}}{{.library_tracks}}{{else}}your{{end}} tracks and is analyzing your library in the background — watch <a href="/admin/jobs">Jobs</a> for progress.</p>
+  <p class="sub">You can create your first station in <a href="/admin/stations">Stations</a> now, but wait for analysis to finish for better station definitions and picker behavior.</p>
+</div>
+{{end}}
+{{if .setup}}
+<div class="notice">
+  <p>Admin account created. Next, connect Navidrome so Spica can index your library.</p>
+</div>
+{{end}}
+{{if .error}}<p class="flash bad">{{.error}}</p>{{end}}
+{{if .notice}}<p class="flash">{{.notice}}</p>{{end}}
+{{if .saved_admin}}<p class="flash">Admin account updated.</p>{{end}}
+
+<section class="panel">
+  <h2>Navidrome connection</h2>
+  <p class="sub">Spica reads your library through Navidrome's Subsonic API.</p>
+  <form id="navidrome-form" method="post" action="/admin/settings/navidrome">
+    <div class="field">
+      <label for="navidrome_url">server URL</label>
+      <input type="url" id="navidrome_url" name="url" value="{{.navidrome.url}}"
+             placeholder="http://navidrome:4533" required>
+      <p class="hint">One address with http:// or https://, host and port. Leave off <code>/rest</code>.</p>
+    </div>
+    <div class="field">
+      <label for="navidrome_auth">authentication</label>
+      <select id="navidrome_auth" name="auth">
+        <option value="api_key"{{if eq .navidrome.auth "api_key"}} selected{{end}}>API key — recommended (Navidrome 0.65+)</option>
+        <option value="password"{{if eq .navidrome.auth "password"}} selected{{end}}>username and password</option>
+      </select>
+    </div>
+
+    <div data-auth-fields="api_key"{{if ne .navidrome.auth "api_key"}} hidden{{end}}>
+      <div class="field">
+        <label for="navidrome_api_key">API key</label>
+        <input type="password" id="navidrome_api_key" name="api_key"
+               placeholder="{{if .navidrome.has_api_key}}saved — leave blank to keep{{else}}nds_…{{end}}"
+               autocomplete="off">
+        <p class="hint">Create a key in Navidrome under your user menu → Players &amp; API keys. Give Spica its own key so it can be revoked without changing your password.</p>
+      </div>
+    </div>
+
+    <div data-auth-fields="password"{{if ne .navidrome.auth "password"}} hidden{{end}}>
+      <div class="grid2">
+        <div class="field">
+          <label for="navidrome_username">username</label>
+          <input type="text" id="navidrome_username" name="username" value="{{.navidrome.username}}"
+                 autocomplete="username">
+        </div>
+        <div class="field">
+          <label for="navidrome_password">password</label>
+          <input type="password" id="navidrome_password" name="password"
+                 placeholder="{{if .navidrome.has_password}}saved — leave blank to keep{{else}}password{{end}}"
+                 autocomplete="current-password">
+        </div>
+      </div>
+      <p class="hint">Used with Subsonic token auth (salted md5). An API key is better: revocable per player and never your main password.</p>
+    </div>
+
+    <p id="navidrome-test-result" class="hint bad" role="status" hidden></p>
+    <div class="form-actions">
+      <button class="primary" type="submit" name="action" value="save">Save, test and re-index library</button>
+      <button class="link" type="submit" name="action" value="test">Test connection</button>
+      <span class="sub">{{if .tested}}Connection test passed. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else if .configured}}Connected. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else}}Not connected yet.{{end}}</span>
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Admin account</h2>
+  <p class="sub">Signed in as {{.admin_username}}. Changing the username or password signs out other sessions; Sign out ends all sessions.</p>
+  <form method="post" action="/admin/settings/admin">
+    <div class="grid3">
+      <div class="field">
+        <label for="admin_username">username</label>
+        <input type="text" id="admin_username" name="username" value="{{.admin_username}}"
+               autocomplete="username" required>
+      </div>
+      <div class="field">
+        <label for="admin_current_password">current password</label>
+        <input type="password" id="admin_current_password" name="current_password"
+               autocomplete="current-password" required>
+      </div>
+      <div class="field">
+        <label for="admin_new_password">new password — optional</label>
+        <input type="password" id="admin_new_password" name="new_password"
+               autocomplete="new-password" placeholder="leave blank to keep">
+      </div>
+    </div>
+    <div class="form-actions">
+      <button class="primary" type="submit">Save account</button>
+    </div>
+  </form>
+</section>
+
+<script>
+(function () {
+  const sel = document.getElementById("navidrome_auth");
+  if (!sel) return;
+  function sync() {
+    document.querySelectorAll("[data-auth-fields]").forEach(function (el) {
+      el.hidden = el.getAttribute("data-auth-fields") !== sel.value;
+    });
+  }
+  sel.addEventListener("change", sync);
+  sync();
+})();
+</script>
+<script>
+(function () {
+  const form = document.getElementById("navidrome-form");
+  const out = document.getElementById("navidrome-test-result");
+  if (!form || !out) return;
+  function show(message, bad) {
+    out.textContent = message;
+    out.classList.toggle("bad", !!bad);
+    out.hidden = false;
+  }
+  form.addEventListener("submit", async function (event) {
+    const submitter = event.submitter;
+    if (!submitter || submitter.value !== "test") return;
+    event.preventDefault();
+    const data = new FormData(form);
+    const body = {
+      url: String(data.get("url") || ""),
+      auth: String(data.get("auth") || ""),
+      api_key: String(data.get("api_key") || ""),
+      username: String(data.get("username") || ""),
+      password: String(data.get("password") || ""),
+    };
+    show("Testing connection...", false);
+    try {
+      const resp = await fetch("/admin/api/settings/navidrome/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      const payload = await resp.json().catch(function () { return {}; });
+      if (!resp.ok) {
+        show(payload.detail || "Connection test failed.", true);
+        return;
+      }
+      const srv = payload.server || {};
+      const type = srv.type || "the server";
+      const name = type === "navidrome" ? "Navidrome" : type;
+      show(srv.server_version
+        ? "Connected to " + name + " " + srv.server_version + "."
+        : "Connection works.", false);
+    } catch (err) {
+      show("Connection test failed.", true);
+    }
+  });
+})();
+</script>
+{{end}}
+{{define "admin_settings.html"}}{{template "base.html" .}}{{end}}

@@ -72,6 +72,7 @@ func cacheControl(next http.Handler) http.Handler {
 func requireAdmin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if auth.IsAdmin(r) {
+			renewAdminCookie(w, r)
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -121,9 +122,10 @@ func Handler() http.Handler {
 	mux.HandleFunc("GET /api/nowplaying/{station_id}", handleNowPlayingStation)
 	mux.HandleFunc("GET /health", handleHealth)
 
-	// Login/logout are the only public admin paths.
+	// Login, first-run setup and logout are the only public admin paths.
 	mux.HandleFunc("GET /admin/login", handleLoginForm)
 	mux.HandleFunc("POST /admin/login", handleLogin)
+	mux.HandleFunc("POST /admin/setup", handleSetup)
 	mux.HandleFunc("POST /admin/logout", handleLogout)
 
 	// Operator console and process API: one fail-closed subtree.
@@ -133,6 +135,9 @@ func Handler() http.Handler {
 	adminMux.HandleFunc("POST /admin/jobs", handleAdminJobsCreate)
 	adminMux.HandleFunc("POST /admin/rebuild", handleAdminRebuild)
 	adminMux.HandleFunc("POST /admin/reload", handleAdminReload)
+	adminMux.HandleFunc("GET /admin/settings", handleAdminSettings)
+	adminMux.HandleFunc("POST /admin/settings/navidrome", handleAdminSettingsNavidrome)
+	adminMux.HandleFunc("POST /admin/settings/admin", handleAdminSettingsAdmin)
 	adminMux.HandleFunc("GET /admin/stations", handleAdminStations)
 	adminMux.HandleFunc("POST /admin/new-station", handleAdminStationCreate)
 	adminMux.HandleFunc("GET /admin/stations/{station_id}/library", handleAdminStationLibraryGet)
@@ -165,6 +170,11 @@ func Handler() http.Handler {
 	adminMux.HandleFunc("GET /admin/api/coverage", handleCoverage)
 	adminMux.HandleFunc("POST /admin/api/jobs", handleJobsCreate)
 	adminMux.HandleFunc("GET /admin/api/jobs", handleJobsList)
+	adminMux.HandleFunc("GET /admin/api/settings/navidrome", handleNavidromeSettingsGetAPI)
+	adminMux.HandleFunc("PUT /admin/api/settings/navidrome", handleNavidromeSettingsPutAPI)
+	adminMux.HandleFunc("POST /admin/api/settings/navidrome/test", handleNavidromeSettingsTestAPI)
+	adminMux.HandleFunc("GET /admin/api/settings/admin", handleAdminSettingsGetAPI)
+	adminMux.HandleFunc("PUT /admin/api/settings/admin", handleAdminSettingsPutAPI)
 
 	mux.Handle("GET /admin", requireAdmin(http.HandlerFunc(handleAdminHome)))
 	mux.Handle("/admin/", requireAdmin(adminMux))
