@@ -7,7 +7,7 @@ import (
 )
 
 func cliUsage(w io.Writer) {
-	fmt.Fprintln(w, "usage: spica models status|sync|rollback <ranker|tagger>")
+	fmt.Fprintln(w, "usage: spica models status|sync [ranker|tagger]|rollback <ranker|tagger>")
 }
 
 // CLI implements the operator-facing `models status|sync|rollback <kind>`
@@ -39,23 +39,24 @@ func CLI(args []string, out, errOut io.Writer) int {
 		}
 		return 0
 	case "sync":
-		if len(args) != 1 {
+		kinds := []string{KindRanker, KindTagger}
+		if len(args) == 2 {
+			if args[1] != KindRanker && args[1] != KindTagger {
+				cliUsage(errOut)
+				return 2
+			}
+			kinds = []string{args[1]}
+		} else if len(args) != 1 {
 			cliUsage(errOut)
 			return 2
 		}
 		m := DefaultManager()
 		log := func(s string) { fmt.Fprintln(out, s) }
-		if _, err := m.Sync(KindRanker, m.Current(KindRanker), SyncOptions{
-			Repo: RankerBaseRepo, Files: RankerFiles, Log: log,
-		}); err != nil {
-			fmt.Fprintln(errOut, err)
-			return 1
-		}
-		if _, err := m.Sync(KindTagger, m.Current(KindTagger), SyncOptions{
-			Repo: TaggerBaseRepo, Files: TaggerFiles, Log: log,
-		}); err != nil {
-			fmt.Fprintln(errOut, err)
-			return 1
+		for _, kind := range kinds {
+			if _, err := m.syncKind(kind, log); err != nil {
+				fmt.Fprintln(errOut, err)
+				return 1
+			}
 		}
 		return 0
 	case "rollback":

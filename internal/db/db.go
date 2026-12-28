@@ -80,12 +80,16 @@ var (
 
 func fileKey(path string, info os.FileInfo) string {
 	inode := uint64(0)
+	size := int64(0)
+	var mtime int64
 	if info != nil {
+		size = info.Size()
+		mtime = info.ModTime().UnixNano()
 		if st, ok := info.Sys().(*syscall.Stat_t); ok {
 			inode = st.Ino
 		}
 	}
-	return fmt.Sprintf("%s:%d", path, inode)
+	return fmt.Sprintf("%s:%d:%d:%d", path, inode, size, mtime)
 }
 
 // OpenStore opens an optional store: nil when it does not exist and create is

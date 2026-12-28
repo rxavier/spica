@@ -31,19 +31,19 @@ func MBGenresByArtist(conn *sql.DB) (map[string][]GenreVote, error) {
 	if err != nil {
 		return nil, err
 	}
-	return parseMBGenreRows(rows), nil
+	return parseMBGenreRows(rows)
 }
 
-func parseMBGenreRows(rows []store.MBGenreRow) map[string][]GenreVote {
+func parseMBGenreRows(rows []store.MBGenreRow) (map[string][]GenreVote, error) {
 	out := map[string][]GenreVote{}
 	for _, row := range rows {
-		text := row.Genres
-		if strings.TrimSpace(text) == "" {
-			text = "[]"
+		text := strings.TrimSpace(row.Genres)
+		if text == "" || text == "null" || text[0] != '[' {
+			return nil, fmt.Errorf("mb_artist_genres %s: expected a JSON array", row.ArtistKey)
 		}
 		var entries []any
 		if err := json.Unmarshal([]byte(text), &entries); err != nil {
-			continue
+			return nil, fmt.Errorf("mb_artist_genres %s: %w", row.ArtistKey, err)
 		}
 		list := make([]GenreVote, 0, len(entries))
 		for _, entry := range entries {
@@ -64,7 +64,7 @@ func parseMBGenreRows(rows []store.MBGenreRow) map[string][]GenreVote {
 			out[row.ArtistKey] = list
 		}
 	}
-	return out
+	return out, nil
 }
 
 // SelectMB returns the artist's genre, singular: whatever MusicBrainz votes for
@@ -144,7 +144,10 @@ func ApplyGenrePrecedenceTx(tx *sql.Tx, logf func(string)) (map[string]int, erro
 	if err != nil {
 		return nil, err
 	}
-	rawMB := parseMBGenreRows(rawRows)
+	rawMB, err := parseMBGenreRows(rawRows)
+	if err != nil {
+		return nil, err
+	}
 	mb := map[string][]string{}
 	for key, vals := range rawMB {
 		names := SelectMB(canonicalEntries(vals))

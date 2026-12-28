@@ -252,6 +252,15 @@ Traefik all work. Two things to know:
 
 Audio at `:8000` is what players use; the web UI only needs `:8030`.
 
+Spica itself serves plain HTTP. If the console is reachable beyond a trusted LAN,
+terminate TLS in the reverse proxy and do not publish `:8030` directly, so admin
+credentials and session cookies never cross the wire unencrypted. Set
+`SPICA_PUBLIC_URL=https://…` to match the public origin; generated stream links and
+the first-run Icecast hostname use it, and cookies are marked `Secure` only when the
+request is HTTPS (directly or via a trusted proxy's `X-Forwarded-Proto`). The
+Liquidsoap telnet port (`1234` inside the mixer container) is unauthenticated: keep
+it off published ports and on the private compose network.
+
 ## Configuration
 
 The `.env` next to `compose.yaml` is the whole surface; `config/stations.json` holds the

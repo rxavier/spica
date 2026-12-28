@@ -233,6 +233,31 @@ func TestApplyGenrePrecedenceAndVetoes(t *testing.T) {
 	}
 }
 
+func TestCorruptCachedGenresFailVisibly(t *testing.T) {
+	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.Exec(
+		"INSERT INTO mb_artist_genres (artist_key, mbid, genres, fetched_at) VALUES ('bad', '', 'notjson', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MBGenresByArtist(conn); err == nil || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("MBGenresByArtist corrupt row error = %v", err)
+	}
+	if _, err := ApplyGenrePrecedence(conn, nil); err == nil || !strings.Contains(err.Error(), "bad") {
+		t.Fatalf("ApplyGenrePrecedence corrupt row error = %v", err)
+	}
+	if _, err := conn.Exec(
+		"UPDATE mb_artist_genres SET genres = 'null' WHERE artist_key = 'bad'"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := MBGenresByArtist(conn); err == nil {
+		t.Fatal("MBGenresByArtist accepted null payload")
+	}
+}
+
 func TestGenreReportShapes(t *testing.T) {
 	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
 	if err != nil {

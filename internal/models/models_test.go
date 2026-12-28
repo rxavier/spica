@@ -752,6 +752,12 @@ func TestStatusAndCLIStatus(t *testing.T) {
 	if code := CLI([]string{"rollback", "bogus"}, &out, &errOut); code != 2 {
 		t.Fatalf("CLI rollback bogus exit = %d, want 2", code)
 	}
+	if code := CLI([]string{"sync", "bogus"}, &out, &errOut); code != 2 {
+		t.Fatalf("CLI sync bogus exit = %d, want 2", code)
+	}
+	if code := CLI([]string{"sync", "ranker", "extra"}, &out, &errOut); code != 2 {
+		t.Fatalf("CLI sync extra arg exit = %d, want 2", code)
+	}
 	if code := CLI([]string{"unknown"}, &out, &errOut); code != 2 {
 		t.Fatalf("CLI unknown exit = %d, want 2", code)
 	}

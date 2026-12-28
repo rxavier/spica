@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/auth"
@@ -172,6 +173,9 @@ func publicHostname(publicURL string) string {
 }
 
 // Ensure creates the missing pieces of a first install and returns what it wrote.
+// Picker and worker can start together, so a state-dir lock serializes first-run
+// creation across processes and ensures only one sender generates and writes the
+// matching icecast.xml/spica.liq passwords.
 func Ensure(verbose bool) ([]string, error) {
 	if err := config.EnsureDirs(); err != nil {
 		return nil, err
@@ -182,6 +186,20 @@ func Ensure(verbose bool) ([]string, error) {
 	if err := os.MkdirAll(config.StateDir, 0o755); err != nil {
 		return nil, err
 	}
+	lockPath := filepath.Join(config.StateDir, ".bootstrap.lock")
+	lock, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		return nil, err
+	}
+	defer syscall.Flock(int(lock.Fd()), syscall.LOCK_UN)
+	return ensureLocked(verbose)
+}
+
+func ensureLocked(verbose bool) ([]string, error) {
 	made := make([]string, 0)
 
 	icecast := filepath.Join(config.ConfigDir, "icecast.xml")

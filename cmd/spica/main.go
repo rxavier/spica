@@ -47,6 +47,11 @@ func main() {
 	case "serve", "app":
 		ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 		defer stop()
+		go func() {
+			<-ctx.Done()
+			// Restore default handling so a second signal terminates immediately.
+			stop()
+		}()
 		if err := app.Run(ctx); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)

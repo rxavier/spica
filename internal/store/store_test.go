@@ -3,6 +3,7 @@ package store
 import (
 	"database/sql"
 	"math"
+	"os"
 	"path/filepath"
 	"testing"
 
@@ -200,6 +201,45 @@ func TestEnsureIndexSchemaAndMigrations(t *testing.T) {
 	}
 	if !tableExists(t, conn3, "tracks") {
 		t.Fatal("fresh schema missing tracks")
+	}
+}
+
+func TestEnsureIndexSchemaRecreatedFileIsMigrated(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "recreated.db")
+	conn, err := db.OpenDB(path, false, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureIndexSchema(conn, path); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		_ = os.Remove(path + suffix)
+	}
+
+	recreated, err := db.OpenDB(path, false, 30)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer recreated.Close()
+	if _, err := recreated.Exec(`CREATE TABLE tracks (
+		id TEXT PRIMARY KEY, uri TEXT NOT NULL, title TEXT, artist TEXT, album TEXT,
+		album_id TEXT, track_no INTEGER DEFAULT 0, year INTEGER DEFAULT 0,
+		genre TEXT DEFAULT '', duration INTEGER DEFAULT 0, fetched_at INTEGER,
+		mbz_album TEXT DEFAULT '', mbz_recording TEXT DEFAULT '')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureIndexSchema(recreated, path); err != nil {
+		t.Fatal(err)
+	}
+	cols := tableColumns(t, recreated, "tracks")
+	for _, want := range []string{"suffix", "replaygain_gain", "artist_id"} {
+		if !cols[want] {
+			t.Errorf("recreated database was not migrated: missing %q", want)
+		}
 	}
 }
 
@@ -1070,20 +1110,25 @@ func TestEnrichment(t *testing.T) {
 	if err := RememberReleaseGenres(conn, "rel2", `[{"name":"jazz","votes":2}]`, 1000); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.Exec(
-		"INSERT INTO mb_release_genres (release_id, genres, fetched_at) VALUES ('rel3', 'notjson', 1)"); err != nil {
-		t.Fatal(err)
-	}
 	rel2, err := CachedReleaseGenres(conn, "rel2")
 	if err != nil || len(rel2) != 1 || rel2[0]["name"] != "jazz" {
 		t.Fatalf("release genres = %v, %v", rel2, err)
 	}
-	if _, err := CachedReleaseGenres(conn, "rel3"); err == nil {
-		t.Fatal("invalid cached JSON should error")
-	}
 	byID, err := ReleaseGenresByID(conn)
-	if err != nil || len(byID) != 3 || len(byID["rel3"]) != 0 || len(byID["rel1"]) != 0 {
+	if err != nil || len(byID) != 2 || len(byID["rel1"]) != 0 || len(byID["rel2"]) != 1 {
 		t.Fatalf("release genres by id = %v, %v", byID, err)
+	}
+	if _, err := conn.Exec(
+		"INSERT INTO mb_release_genres (release_id, genres, fetched_at) VALUES ('rel3', 'notjson', 1), ('rel4', 'null', 1)"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"rel3", "rel4"} {
+		if _, err := CachedReleaseGenres(conn, id); err == nil {
+			t.Fatalf("invalid cached JSON %s should error", id)
+		}
+	}
+	if _, err := ReleaseGenresByID(conn); err == nil {
+		t.Fatal("corrupt cached release row should fail the batch read")
 	}
 	freshReleases, err := FreshReleaseGenreIDs(conn, 1000)
 	if err != nil || len(freshReleases) != 2 {
