@@ -30,6 +30,9 @@ func oneLine(value string) string {
 func writeMedia(w http.ResponseWriter, contentType, cacheControl, body string) {
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Cache-Control", cacheControl)
+	if config.PublicURL == "" {
+		w.Header().Add("Vary", "Host")
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte(body))
 }
@@ -264,12 +267,19 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 		}
 		px = n
 	}
+	cover := state.CoverForKnown(albumID)
+	if cover == "" {
+		fastAPIErrorHeaders(w, http.StatusNotFound, "no cover",
+			map[string]string{"Cache-Control": "no-store"})
+		return
+	}
 	dir := artDir()
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		apiServerError(w, r, "could not serve cover art", err)
 		return
 	}
-	cached := filepath.Join(dir, fmt.Sprintf("%s-%d.jpg", albumID, px))
+	coverHash := md5.Sum([]byte(cover))
+	cached := filepath.Join(dir, fmt.Sprintf("%s-%x-%d.jpg", albumID, coverHash[:4], px))
 	if info, err := os.Stat(cached); err == nil && info.Size() > 0 {
 		if data, err := os.ReadFile(cached); err == nil {
 			if !bytes.HasPrefix(bytes.TrimLeft(data, " \t\n\r\v\f"), []byte("{")) {
@@ -280,7 +290,7 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	missing := filepath.Join(dir, albumID+".none")
+	missing := filepath.Join(dir, fmt.Sprintf("%s-%x.none", albumID, coverHash[:4]))
 	if info, err := os.Stat(missing); err == nil {
 		stale := time.Since(info.ModTime()) > time.Duration(missingTTLS)*time.Second
 		if !stale {
@@ -291,7 +301,6 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 		_ = os.Remove(missing)
 	}
 
-	cover := state.CoverFor(albumID)
 	data, err := subsonic.CoverArt(r.Context(), cover, px)
 	if err != nil {
 		fastAPIErrorHeaders(w, http.StatusServiceUnavailable, "cover art unavailable",
@@ -307,7 +316,7 @@ func handleArt(w http.ResponseWriter, r *http.Request) {
 			map[string]string{"Cache-Control": "public, max-age=86400"})
 		return
 	}
-	if err := os.WriteFile(cached, data, 0o644); err != nil {
+	if err := atomic.WriteBytes(cached, data, nil); err != nil {
 		apiServerError(w, r, "could not cache cover art", err)
 		return
 	}

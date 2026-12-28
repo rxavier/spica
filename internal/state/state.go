@@ -193,6 +193,23 @@ func CoverFor(albumID string) string {
 	return *cover
 }
 
+// CoverForKnown returns the stored cover id for an indexed album, or "" when the
+// album is unknown or the index could not be read.
+func CoverForKnown(albumID string) string {
+	if albumID == "" {
+		return ""
+	}
+	conn, err := Conn()
+	if err != nil {
+		return ""
+	}
+	cover, err := store.AlbumCover(conn, albumID)
+	if err != nil || cover == nil {
+		return ""
+	}
+	return *cover
+}
+
 func CoverTag(albumID string) string {
 	cover := CoverFor(albumID)
 	if idx := strings.LastIndex(cover, "_"); idx >= 0 {

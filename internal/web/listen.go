@@ -153,6 +153,9 @@ func handleStationStreamInfo(w http.ResponseWriter, r *http.Request) {
 		body["icy-country-code"] = st.Country
 	}
 	w.Header().Set("Cache-Control", "public, max-age=60")
+	if config.PublicURL == "" {
+		w.Header().Add("Vary", "Host")
+	}
 	writeJSON(w, http.StatusOK, body)
 }
 

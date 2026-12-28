@@ -382,6 +382,7 @@ func Run(ctx context.Context) error {
 		Addr:              addr,
 		Handler:           web.Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
 	errc := make(chan error, 1)

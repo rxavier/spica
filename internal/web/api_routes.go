@@ -333,6 +333,7 @@ func handleCoverage(w http.ResponseWriter, r *http.Request) {
 
 func handleJobsCreate(w http.ResponseWriter, r *http.Request) {
 	var body map[string]any
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	dec := json.NewDecoder(r.Body)
 	if err := dec.Decode(&body); err != nil {
 		log.Printf("web: decode job request failed: %v", err)

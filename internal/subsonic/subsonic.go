@@ -400,6 +400,23 @@ func readAllAndClose(resp *response) ([]byte, error) {
 	return data, nil
 }
 
+const maxCoverBytes = 8 << 20
+
+func readAllAndCloseLimit(resp *response, max int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Response.Body, max+1))
+	cerr := resp.Close()
+	if err != nil {
+		return nil, err
+	}
+	if cerr != nil {
+		return nil, cerr
+	}
+	if int64(len(data)) > max {
+		return nil, fmt.Errorf("response exceeds %d bytes", max)
+	}
+	return data, nil
+}
+
 // ---------------------------------------------------------------- JSON helpers
 
 // parseObject decodes a JSON object with numbers as float64 (Python's json
@@ -723,7 +740,7 @@ func CoverArt(ctx context.Context, coverID string, size int) ([]byte, error) {
 		}
 		return nil, fmt.Errorf("%w: %v", ErrCoverUnavailable, err)
 	}
-	data, err := readAllAndClose(resp)
+	data, err := readAllAndCloseLimit(resp, maxCoverBytes)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrCoverUnavailable, err)
 	}

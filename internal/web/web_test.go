@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/md5"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -272,6 +273,22 @@ const twoStations = `{"stations":[
  {"id":"example","name":"Example"},
  {"id":"library","name":"Everything"}
 ]}`
+
+func TestPublicBaseUsesProxySchemeAndValidatesHost(t *testing.T) {
+	old := config.PublicURL
+	config.PublicURL = ""
+	defer func() { config.PublicURL = old }()
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.Host = "radio.example"
+	req.Header.Set("X-Forwarded-Proto", "https")
+	if got := PublicBase(req); got != "https://radio.example" {
+		t.Fatalf("PublicBase with proxy TLS = %q", got)
+	}
+	req.Host = "bad host"
+	if got := PublicBase(req); got != "" {
+		t.Fatalf("PublicBase accepted an invalid host: %q", got)
+	}
+}
 
 func TestPagesTemplatesAndAuth(t *testing.T) {
 	e := setupWeb(t, twoStations)
@@ -2001,7 +2018,8 @@ func TestEnrichReportsProviderLookupErrors(t *testing.T) {
 func TestArtCacheAndMissingMarker(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	conn := e.conn(t)
-	if _, err := conn.Exec("INSERT OR REPLACE INTO album_art (album_id, cover_id) VALUES ('alb1','cover_1')"); err != nil {
+	if _, err := conn.Exec(`INSERT OR REPLACE INTO album_art (album_id, cover_id) VALUES
+		('alb1','cover_1'),('alb2','cover_missing'),('alb3','cover_missing3')`); err != nil {
 		t.Fatal(err)
 	}
 	var mu sync.Mutex
@@ -2031,7 +2049,8 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 	if rec.Header().Get("Cache-Control") != "public, max-age=300" {
 		t.Fatalf("art cache=%q", rec.Header().Get("Cache-Control"))
 	}
-	if _, err := os.Stat(filepath.Join(e.state, "art", "alb1-96.jpg")); err != nil {
+	coverTag := md5.Sum([]byte("cover_1"))
+	if _, err := os.Stat(filepath.Join(e.state, "art", fmt.Sprintf("alb1-%x-96.jpg", coverTag[:4]))); err != nil {
 		t.Fatalf("cached art missing: %v", err)
 	}
 	rec = e.do(http.MethodGet, "/art/alb1?size=96", "", "")
@@ -2048,7 +2067,9 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 	if rec.Code != 404 || rec.Header().Get("Cache-Control") != "public, max-age=86400" {
 		t.Fatalf("missing art => %d %q", rec.Code, rec.Header().Get("Cache-Control"))
 	}
-	if _, err := os.Stat(filepath.Join(e.state, "art", "alb2.none")); err != nil {
+	missingHash := md5.Sum([]byte("cover_missing"))
+	missing2 := fmt.Sprintf("alb2-%x.none", missingHash[:4])
+	if _, err := os.Stat(filepath.Join(e.state, "art", missing2)); err != nil {
 		t.Fatalf("missing marker absent: %v", err)
 	}
 	mu.Lock()
@@ -2065,7 +2086,8 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 	mu.Unlock()
 	// A failed missing-marker write is logged and still returns 404. A
 	// non-empty stale directory at the marker path makes the final rename fail.
-	blocker := filepath.Join(e.state, "art", "alb3.none")
+	blockerHash := md5.Sum([]byte("cover_missing3"))
+	blocker := filepath.Join(e.state, "art", fmt.Sprintf("alb3-%x.none", blockerHash[:4]))
 	if err := os.MkdirAll(blocker, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -2093,6 +2115,21 @@ func TestArtCacheAndMissingMarker(t *testing.T) {
 	rec = e.do(http.MethodGet, "/art/bad%24id", "", "")
 	if rec.Code != 404 {
 		t.Fatalf("bad album id => %d", rec.Code)
+	}
+	mu.Lock()
+	beforeUnknown := len(hits)
+	mu.Unlock()
+	rec = e.do(http.MethodGet, "/art/ghost", "", "")
+	if rec.Code != 404 {
+		t.Fatalf("unknown album => %d", rec.Code)
+	}
+	mu.Lock()
+	if len(hits) != beforeUnknown {
+		t.Fatalf("unknown album reached Subsonic: %v", hits)
+	}
+	mu.Unlock()
+	if matches, _ := filepath.Glob(filepath.Join(e.state, "art", "ghost*")); len(matches) != 0 {
+		t.Fatalf("unknown album created art files: %v", matches)
 	}
 }
 
