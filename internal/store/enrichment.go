@@ -32,20 +32,51 @@ type PopularityEntry struct {
 	FetchedAt int64
 }
 
+// Artist popularity denominators: the artist's top recording listen count
+// (requires a ListenBrainz token) or the artist's total listen count
+// (anonymous).
+const (
+	ArtistDenominatorPeak  = "peak"
+	ArtistDenominatorTotal = "total"
+
+	// PopularityRefreshMeta asks the worker to queue a popularity job when the
+	// mode changes while a job is already running.
+	PopularityRefreshMeta = "popularity_refresh_requested"
+)
+
 // ArtistPopularityEntry is one artist_popularity write. Playcount is the
-// artist's top recording listen count; zero is a checked miss.
+// denominator listen count for Denominator; zero is a checked miss.
 type ArtistPopularityEntry struct {
-	Artist    string
-	MBID      string
-	Playcount int
-	Source    string
-	FetchedAt int64
+	Artist      string
+	MBID        string
+	Denominator string
+	Playcount   int
+	Source      string
+	FetchedAt   int64
 }
 
-// ArtistPeak is one artist's stored global peak listen count.
-type ArtistPeak struct {
-	Artist    string
-	Playcount int
+// ArtistDenominator is one artist's stored popularity denominator.
+type ArtistDenominator struct {
+	Artist      string
+	Playcount   int
+	Denominator string
+}
+
+func normalizeArtistDenominator(value string) string {
+	if value == ArtistDenominatorPeak {
+		return ArtistDenominatorPeak
+	}
+	return ArtistDenominatorTotal
+}
+
+func validateArtistDenominator(value string) (string, error) {
+	switch value {
+	case "", ArtistDenominatorTotal:
+		return ArtistDenominatorTotal, nil
+	case ArtistDenominatorPeak:
+		return ArtistDenominatorPeak, nil
+	}
+	return "", fmt.Errorf("unknown artist popularity denominator %q", value)
 }
 
 // EnsureEnrichmentSchema creates the enrichment side tables if absent.
@@ -74,13 +105,16 @@ func EnsureEnrichmentSchema(conn *sql.DB) error {
     year INTEGER NOT NULL DEFAULT 0,
     fetched_at INTEGER NOT NULL DEFAULT 0
 )`,
-			// The artist's global peak recording listen count, keyed by the same
-			// record-artist name the popularity profiles group by. A zero peak is
-			// a checked miss and falls back to the owned-track percentile.
+			// The artist's popularity denominator, keyed by the same record-artist
+			// name the popularity profiles group by. denominator says whether
+			// playcount is the artist's top recording (peak) or total listens
+			// (total). A zero count is a checked miss and falls back to the
+			// owned-track percentile.
 			`CREATE TABLE IF NOT EXISTS artist_popularity (
     artist TEXT PRIMARY KEY,
     mbid TEXT NOT NULL DEFAULT '',
     playcount INTEGER NOT NULL DEFAULT 0,
+    denominator TEXT NOT NULL DEFAULT 'total',
     source TEXT NOT NULL DEFAULT 'listenbrainz',
     fetched_at INTEGER
 )`,
@@ -295,29 +329,34 @@ func ReplacePopularity(conn *sql.DB, rows []PopularityEntry) error {
 	})
 }
 
-// ArtistPopularity returns the stored ListenBrainz peak by artist name.
-func ArtistPopularity(conn *sql.DB) (map[string]int, error) {
+// ArtistPopularity returns the stored ListenBrainz denominator by artist name
+// for one mode only; rows from the other mode are never returned.
+func ArtistPopularity(conn *sql.DB, desired string) (map[string]ArtistDenominator, error) {
 	rows, err := queryRows(conn,
-		"SELECT artist, playcount FROM artist_popularity WHERE source = 'listenbrainz'",
-		func(rows *sql.Rows) (ArtistPeak, error) {
-			var artist sql.NullString
+		"SELECT artist, playcount, denominator FROM artist_popularity"+
+			" WHERE source = 'listenbrainz' AND denominator = ?",
+		func(rows *sql.Rows) (ArtistDenominator, error) {
+			var artist, denominator sql.NullString
 			var playcount sql.NullInt64
-			if err := rows.Scan(&artist, &playcount); err != nil {
-				return ArtistPeak{}, err
+			if err := rows.Scan(&artist, &playcount, &denominator); err != nil {
+				return ArtistDenominator{}, err
 			}
-			return ArtistPeak{Artist: textValue(artist), Playcount: intValue(playcount)}, nil
-		})
+			return ArtistDenominator{
+				Artist: textValue(artist), Playcount: intValue(playcount),
+				Denominator: textValue(denominator),
+			}, nil
+		}, normalizeArtistDenominator(desired))
 	if err != nil {
 		return nil, err
 	}
-	out := make(map[string]int, len(rows))
+	out := make(map[string]ArtistDenominator, len(rows))
 	for _, row := range rows {
-		out[row.Artist] = row.Playcount
+		out[row.Artist] = row
 	}
 	return out, nil
 }
 
-// ReplaceArtistPopularity writes artist peak rows in one transaction.
+// ReplaceArtistPopularity writes artist denominator rows in one transaction.
 func ReplaceArtistPopularity(conn *sql.DB, rows []ArtistPopularityEntry) error {
 	if len(rows) == 0 {
 		return nil
@@ -325,14 +364,19 @@ func ReplaceArtistPopularity(conn *sql.DB, rows []ArtistPopularityEntry) error {
 	return withTx(conn, func(tx *sql.Tx) error {
 		stmt, err := tx.Prepare(
 			"INSERT OR REPLACE INTO artist_popularity" +
-				" (artist, mbid, playcount, source, fetched_at) VALUES (?,?,?,?,?)")
+				" (artist, mbid, playcount, denominator, source, fetched_at) VALUES (?,?,?,?,?,?)")
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for _, row := range rows {
+			denominator, err := validateArtistDenominator(row.Denominator)
+			if err != nil {
+				return err
+			}
 			if _, err := stmt.Exec(
-				row.Artist, row.MBID, row.Playcount, row.Source, row.FetchedAt,
+				row.Artist, row.MBID, row.Playcount,
+				denominator, row.Source, row.FetchedAt,
 			); err != nil {
 				return err
 			}
@@ -341,10 +385,24 @@ func ReplaceArtistPopularity(conn *sql.DB, rows []ArtistPopularityEntry) error {
 	})
 }
 
+// ResetArtistPopularity drops rows from the other denominator mode and marks a
+// refresh request so the popularity job reruns with the new mode.
+func ResetArtistPopularity(conn *sql.DB, desired string) error {
+	desired = normalizeArtistDenominator(desired)
+	return withTx(conn, func(tx *sql.Tx) error {
+		if _, err := tx.Exec(
+			"DELETE FROM artist_popularity WHERE source = 'listenbrainz' AND denominator != ?",
+			desired); err != nil {
+			return err
+		}
+		return SetMetaTx(tx, PopularityRefreshMeta, "1")
+	})
+}
+
 // MissingPopularity counts playable tracks with a recording MBID and no
-// ListenBrainz figure yet, plus artists with ListenBrainz tracks but no peak
-// (nor a checked miss) yet.
-func MissingPopularity(conn *sql.DB) (int, error) {
+// ListenBrainz figure yet, plus artists with ListenBrainz tracks but no
+// denominator matching desired (nor a checked miss) yet.
+func MissingPopularity(conn *sql.DB, desired string) (int, error) {
 	var tracks, artists int
 	err := conn.QueryRow(
 		"SELECT count(*) FROM tracks t" +
@@ -354,21 +412,23 @@ func MissingPopularity(conn *sql.DB) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	from, args := missingArtistPopularityFrom(desired)
 	err = conn.QueryRow(
-		"SELECT COUNT(DISTINCT " + db.ArtistExpr("t") + ")" + missingArtistPopularityFrom()).Scan(&artists)
+		"SELECT COUNT(DISTINCT "+db.ArtistExpr("t")+")"+from, args...).Scan(&artists)
 	return tracks + artists, err
 }
 
 // ArtistPopularityNeed is an artist that has ListenBrainz track figures but no
-// stored artist peak yet.
+// stored denominator yet.
 type ArtistPopularityNeed struct {
 	Artist   string
 	ArtistID string
 	MBID     string
 }
 
-func missingArtistPopularityFrom() string {
+func missingArtistPopularityFrom(desired string) (string, []any) {
 	artist := db.ArtistExpr("t")
+	desired = normalizeArtistDenominator(desired)
 	return fmt.Sprintf(` FROM tracks t
 		LEFT JOIN artist_mbids a ON a.name = %s
 		WHERE t.%s
@@ -376,20 +436,22 @@ func missingArtistPopularityFrom() string {
 		  AND EXISTS (SELECT 1 FROM track_popularity p
 		              WHERE p.track_id = t.id AND p.source = 'listenbrainz')
 		  AND NOT EXISTS (SELECT 1 FROM artist_popularity ap
-		                  WHERE ap.artist = %s AND ap.source = 'listenbrainz')`,
-		artist, db.Playable, artist, artist)
+		                  WHERE ap.artist = %s AND ap.source = 'listenbrainz'
+		                    AND ap.denominator = ?)`,
+		artist, db.Playable, artist, artist), []any{desired}
 }
 
 // ArtistsMissingPopularity returns artists with ListenBrainz track figures and
-// no stored peak yet, with their best available MusicBrainz id or Subsonic
-// artist id.
-func ArtistsMissingPopularity(conn *sql.DB) ([]ArtistPopularityNeed, error) {
+// no stored denominator matching desired yet, with their best available
+// MusicBrainz id or Subsonic artist id.
+func ArtistsMissingPopularity(conn *sql.DB, desired string) ([]ArtistPopularityNeed, error) {
 	artist := db.ArtistExpr("t")
+	from, args := missingArtistPopularityFrom(desired)
 	return queryRows(conn,
 		"SELECT "+artist+fmt.Sprintf(` AS artist,
 			MIN(COALESCE(NULLIF(t.album_artist_id, ''), t.artist_id)) AS artist_id,
 			COALESCE(MAX(a.mbid), '') AS mbid`)+
-			missingArtistPopularityFrom()+" GROUP BY artist ORDER BY artist",
+			from+" GROUP BY 1 ORDER BY 1",
 		func(rows *sql.Rows) (ArtistPopularityNeed, error) {
 			var artistName, artistID, mbid sql.NullString
 			if err := rows.Scan(&artistName, &artistID, &mbid); err != nil {
@@ -400,5 +462,5 @@ func ArtistsMissingPopularity(conn *sql.DB) ([]ArtistPopularityNeed, error) {
 				ArtistID: textValue(artistID),
 				MBID:     textValue(mbid),
 			}, nil
-		})
+		}, args...)
 }

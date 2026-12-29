@@ -8,10 +8,23 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/store"
 )
+
+func isolatePopularitySettings(t *testing.T) {
+	t.Helper()
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	settings.ResetCache()
+	t.Cleanup(func() {
+		config.StateDir = oldState
+		settings.ResetCache()
+	})
+}
 
 func newPopularityDB(t *testing.T, tracks []model.Track, rows []store.PopularityEntry) *sql.DB {
 	t.Helper()
@@ -81,6 +94,7 @@ func TestPercentiles(t *testing.T) {
 }
 
 func TestProfilesInsideArtistAndTies(t *testing.T) {
+	isolatePopularitySettings(t)
 	tracks, rows := seed("Band", []int{0, 100, 200, 300, 400}, "listenbrainz")
 	conn := newPopularityDB(t, tracks, rows)
 	rank, err := Profiles(conn)
@@ -102,10 +116,15 @@ func TestProfilesInsideArtistAndTies(t *testing.T) {
 }
 
 func TestProfilesRelativeToArtistPeak(t *testing.T) {
+	isolatePopularitySettings(t)
+	if _, err := settings.SetListenBrainzToken("lb-token"); err != nil {
+		t.Fatal(err)
+	}
 	tracks, rows := seed("Band", []int{0, 100, 200, 300, 400}, "listenbrainz")
 	conn := newPopularityDB(t, tracks, rows)
 	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
-		Artist: "Band", MBID: "band-mbid", Playcount: 1000, Source: "listenbrainz", FetchedAt: 1,
+		Artist: "Band", MBID: "band-mbid", Denominator: store.ArtistDenominatorPeak,
+		Playcount: 1000, Source: "listenbrainz", FetchedAt: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +143,8 @@ func TestProfilesRelativeToArtistPeak(t *testing.T) {
 	hitsTracks, hitsRows := seed("Hits", []int{500000, 250000, 100000}, "listenbrainz")
 	conn = newPopularityDB(t, hitsTracks, hitsRows)
 	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
-		Artist: "Hits", MBID: "hits-mbid", Playcount: 1000000, Source: "listenbrainz", FetchedAt: 1,
+		Artist: "Hits", MBID: "hits-mbid", Denominator: store.ArtistDenominatorPeak,
+		Playcount: 1000000, Source: "listenbrainz", FetchedAt: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +160,8 @@ func TestProfilesRelativeToArtistPeak(t *testing.T) {
 	clampTracks, clampRows := seed("Clamp", []int{1500, 500}, "listenbrainz")
 	conn = newPopularityDB(t, clampTracks, clampRows)
 	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
-		Artist: "Clamp", MBID: "clamp-mbid", Playcount: 1000, Source: "listenbrainz", FetchedAt: 1,
+		Artist: "Clamp", MBID: "clamp-mbid", Denominator: store.ArtistDenominatorPeak,
+		Playcount: 1000, Source: "listenbrainz", FetchedAt: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
@@ -152,19 +173,41 @@ func TestProfilesRelativeToArtistPeak(t *testing.T) {
 		t.Fatalf("Clamp1 = %v, want 50", got)
 	}
 
+	// Total-denominator scores use the same percentage formula without
+	// collapsing into a within-owned percentile, and peak rows are ignored.
+	if _, err := settings.SetListenBrainzToken(""); err != nil {
+		t.Fatal(err)
+	}
+	totalTracks, totalRows := seed("Total", []int{0, 100, 200}, "listenbrainz")
+	conn = newPopularityDB(t, totalTracks, totalRows)
+	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
+		Artist: "Total", MBID: "total-mbid", Denominator: store.ArtistDenominatorTotal,
+		Playcount: 2000, Source: "listenbrainz", FetchedAt: 1,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	rank, _ = Profiles(conn)
+	for i, want := range []float64{0, 5, 10} {
+		if got := rank[fmt.Sprintf("Total%d", i)]; !approx(got, want) {
+			t.Fatalf("Total%d = %v, want %v", i, got, want)
+		}
+	}
+
 	missTracks, missRows := seed("Miss", []int{0, 100, 200}, "listenbrainz")
 	conn = newPopularityDB(t, missTracks, missRows)
 	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
-		Artist: "Miss", MBID: "", Playcount: 0, Source: "listenbrainz", FetchedAt: 1,
+		Artist: "Miss", MBID: "", Denominator: store.ArtistDenominatorPeak,
+		Playcount: 0, Source: "listenbrainz", FetchedAt: 1,
 	}}); err != nil {
 		t.Fatal(err)
 	}
 	if rank, err := Profiles(conn); err != nil || len(rank) != 0 {
-		t.Fatalf("missed peak fallback = %v, %v", rank, err)
+		t.Fatalf("missed denominator fallback = %v, %v", rank, err)
 	}
 }
 
 func TestProfilesGuards(t *testing.T) {
+	isolatePopularitySettings(t)
 	t.Run("too few figures", func(t *testing.T) {
 		tracks, rows := seed("Band", []int{0, 100, 200, 300}, "listenbrainz")
 		conn := newPopularityDB(t, tracks, rows)

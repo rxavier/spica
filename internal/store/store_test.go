@@ -412,8 +412,8 @@ func TestReplaceProjectionsAndMeta(t *testing.T) {
 			t.Errorf("%s orphan count = %d, want 1", table, counts[table])
 		}
 	}
-	peaks, _ := ArtistPopularity(conn)
-	if len(peaks) != 1 || peaks["Artist t1"] != 3 {
+	peaks, _ := ArtistPopularity(conn, ArtistDenominatorTotal)
+	if len(peaks) != 1 || peaks["Artist t1"].Playcount != 3 || peaks["Artist t1"].Denominator != ArtistDenominatorTotal {
 		t.Fatalf("artist peaks after prune = %v", peaks)
 	}
 	vetoes, _ := Vetoes(conn)
@@ -1178,16 +1178,17 @@ func TestEnrichment(t *testing.T) {
 	if err != nil || len(pop) != 2 {
 		t.Fatalf("popularity = %+v, %v", pop, err)
 	}
-	missing, err := MissingPopularity(conn)
+	missing, err := MissingPopularity(conn, ArtistDenominatorTotal)
 	if err != nil || missing != 1 {
 		t.Fatalf("missing popularity = %d, %v", missing, err)
 	}
 
-	// Artist peaks are stored by record-artist name; a checked miss still
-	// clears the artist from the missing list.
+	// Artist denominators are stored by record-artist name; a checked miss still
+	// clears the artist from the missing list. Tracks credit different artists
+	// under the same album artist and must group into one denominator row.
 	if err := ReplaceTracks(conn, []model.Track{
-		{ID: "a1", URI: "u1", Title: "One", Artist: "Band", AlbumArtist: "Band", AlbumArtistID: "art-1"},
-		{ID: "a2", URI: "u2", Title: "Two", Artist: "Band", AlbumArtist: "Band", AlbumArtistID: "art-1"},
+		{ID: "a1", URI: "u1", Title: "One", Artist: "Credit One", AlbumArtist: "Band", AlbumArtistID: "art-1"},
+		{ID: "a2", URI: "u2", Title: "Two", Artist: "Credit Two", AlbumArtist: "Band", AlbumArtistID: "art-1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -1196,47 +1197,84 @@ func TestEnrichment(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	need, err := ArtistsMissingPopularity(conn)
+	need, err := ArtistsMissingPopularity(conn, ArtistDenominatorTotal)
 	if err != nil || len(need) != 1 || need[0].Artist != "Band" || need[0].ArtistID != "art-1" {
 		t.Fatalf("missing artist popularity = %+v, %v", need, err)
 	}
-	if missing, err := MissingPopularity(conn); err != nil || missing != 1 {
+	if missing, err := MissingPopularity(conn, ArtistDenominatorTotal); err != nil || missing != 1 {
 		t.Fatalf("missing popularity with artist = %d, %v", missing, err)
 	}
 	// A checked miss clears the artist until a real MBID arrives; learning the
 	// MBID invalidates the miss so the next popularity pass asks again.
 	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{{
-		Artist: "Band", MBID: "", Playcount: 0, Source: "listenbrainz", FetchedAt: 51,
+		Artist: "Band", MBID: "", Denominator: ArtistDenominatorTotal,
+		Playcount: 0, Source: "listenbrainz", FetchedAt: 51,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	if missing, err := MissingPopularity(conn); err != nil || missing != 0 {
+	if missing, err := MissingPopularity(conn, ArtistDenominatorTotal); err != nil || missing != 0 {
 		t.Fatalf("missing popularity after checked miss = %d, %v", missing, err)
 	}
 	if err := RememberMBID(conn, "Band", "band-mbid", "subsonic", 52); err != nil {
 		t.Fatal(err)
 	}
-	need, err = ArtistsMissingPopularity(conn)
+	need, err = ArtistsMissingPopularity(conn, ArtistDenominatorTotal)
 	if err != nil || len(need) != 1 || need[0].MBID != "band-mbid" {
 		t.Fatalf("missing after new mbid = %+v, %v", need, err)
 	}
-	if missing, err := MissingPopularity(conn); err != nil || missing != 1 {
+	if missing, err := MissingPopularity(conn, ArtistDenominatorTotal); err != nil || missing != 1 {
 		t.Fatalf("missing popularity after new mbid = %d, %v", missing, err)
 	}
 	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{{
-		Artist: "Band", MBID: "band-mbid", Playcount: 1000, Source: "listenbrainz", FetchedAt: 53,
+		Artist: "Band", MBID: "band-mbid", Denominator: ArtistDenominatorTotal,
+		Playcount: 1000, Source: "listenbrainz", FetchedAt: 53,
 	}}); err != nil {
 		t.Fatal(err)
 	}
-	peaks, err := ArtistPopularity(conn)
-	if err != nil || peaks["Band"] != 1000 {
+	peaks, err := ArtistPopularity(conn, ArtistDenominatorTotal)
+	if err != nil || peaks["Band"].Playcount != 1000 || peaks["Band"].Denominator != ArtistDenominatorTotal {
 		t.Fatalf("artist popularity = %v, %v", peaks, err)
 	}
-	if need, err := ArtistsMissingPopularity(conn); err != nil || len(need) != 0 {
+	if need, err := ArtistsMissingPopularity(conn, ArtistDenominatorTotal); err != nil || len(need) != 0 {
+		t.Fatalf("artist missing after total = %+v, %v", need, err)
+	}
+	// Strict modes: a peak request treats total rows as missing and never
+	// returns them from ArtistPopularity.
+	if need, err := ArtistsMissingPopularity(conn, ArtistDenominatorPeak); err != nil || len(need) != 1 || need[0].Artist != "Band" {
+		t.Fatalf("missing peak after total = %+v, %v", need, err)
+	}
+	if missing, err := MissingPopularity(conn, ArtistDenominatorPeak); err != nil || missing != 1 {
+		t.Fatalf("missing peak count after total = %d, %v", missing, err)
+	}
+	if peaks, err := ArtistPopularity(conn, ArtistDenominatorPeak); err != nil || len(peaks) != 0 {
+		t.Fatalf("peak mode returned total row: %v, %v", peaks, err)
+	}
+	if err := ResetArtistPopularity(conn, ArtistDenominatorPeak); err != nil {
+		t.Fatal(err)
+	}
+	if peaks, err := ArtistPopularity(conn, ArtistDenominatorTotal); err != nil || len(peaks) != 0 {
+		t.Fatalf("artist popularity after reset = %v, %v", peaks, err)
+	}
+	if requested, err := Meta(conn, PopularityRefreshMeta, ""); err != nil || requested != "1" {
+		t.Fatalf("refresh request = %q, %v", requested, err)
+	}
+	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{{
+		Artist: "Band", MBID: "band-mbid", Denominator: ArtistDenominatorPeak,
+		Playcount: 500, Source: "listenbrainz", FetchedAt: 54,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if need, err := ArtistsMissingPopularity(conn, ArtistDenominatorPeak); err != nil || len(need) != 0 {
 		t.Fatalf("artist still missing after peak = %+v, %v", need, err)
 	}
-	if missing, err := MissingPopularity(conn); err != nil || missing != 0 {
+	if need, err := ArtistsMissingPopularity(conn, ArtistDenominatorTotal); err != nil || len(need) != 1 {
+		t.Fatalf("total mode must treat peak rows as missing = %+v, %v", need, err)
+	}
+	if missing, err := MissingPopularity(conn, ArtistDenominatorPeak); err != nil || missing != 0 {
 		t.Fatalf("missing popularity after peak = %d, %v", missing, err)
+	}
+	if missing, err := MissingPopularity(conn, ArtistDenominatorTotal); err != nil || missing != 1 {
+		t.Fatalf("missing total count after peak = %d, %v", missing, err)
 	}
 }
 

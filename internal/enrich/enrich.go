@@ -51,9 +51,10 @@ const (
 
 // Mutable endpoints for tests.
 var (
-	MBBaseURL                 = MB
-	ListenBrainzPopularityURL = "https://api.listenbrainz.org/1/popularity/recording"
-	ListenBrainzArtistTopURL  = "https://api.listenbrainz.org/1/popularity/top-recordings-for-artist"
+	MBBaseURL                  = MB
+	ListenBrainzPopularityURL  = "https://api.listenbrainz.org/1/popularity/recording"
+	ListenBrainzArtistTopURL   = "https://api.listenbrainz.org/1/popularity/top-recordings-for-artist"
+	ListenBrainzArtistTotalURL = "https://api.listenbrainz.org/1/popularity/artist"
 )
 
 // Seams for tests: replace Client/Sleep/Now/MBGet to keep tests hermetic.
@@ -660,7 +661,7 @@ func SubsonicArtistMBIDContext(ctx context.Context, artistID string) (string, er
 	return strOrEmpty(artist["musicBrainzId"]), nil
 }
 
-// ListenCount is one recording's ListenBrainz popularity figures.
+// ListenCount is one recording's or artist's ListenBrainz popularity figures.
 type ListenCount struct {
 	Playcount int    `json:"playcount"`
 	Users     int    `json:"users"`
@@ -696,15 +697,76 @@ func LBPopularityContext(ctx context.Context, mbids []string) (map[string]Listen
 	return out, nil
 }
 
+// LBArtistTotalsContext returns ListenBrainz total listen counts for a batch of
+// artists, keyed by artist MBID. The endpoint is anonymous; null counts are
+// returned as zero misses and malformed payloads are errors.
+func LBArtistTotalsContext(ctx context.Context, mbids []string) (map[string]ListenCount, error) {
+	out := map[string]ListenCount{}
+	if len(mbids) == 0 {
+		return out, nil
+	}
+	raw, err := postJSONContext(ctx, ListenBrainzArtistTotalURL,
+		map[string]any{"artist_mbids": mbids}, nil, 40*time.Second)
+	if err != nil {
+		return out, err
+	}
+	items, ok := raw.([]any)
+	if !ok {
+		return out, fmt.Errorf("listenbrainz artist totals: expected array, got %T", raw)
+	}
+	for _, item := range items {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return out, fmt.Errorf("listenbrainz artist totals: expected object, got %T", item)
+		}
+		mbid := strOrEmpty(row["artist_mbid"])
+		if mbid == "" {
+			continue
+		}
+		count, users := 0, 0
+		if v := row["total_listen_count"]; v != nil {
+			n, ok := jsonInt(v)
+			if !ok {
+				return out, fmt.Errorf("listenbrainz artist totals for %s: invalid total_listen_count %v", mbid, v)
+			}
+			count = n
+		}
+		if v := row["total_user_count"]; v != nil {
+			n, ok := jsonInt(v)
+			if !ok {
+				return out, fmt.Errorf("listenbrainz artist totals for %s: invalid total_user_count %v", mbid, v)
+			}
+			users = n
+		}
+		out[mbid] = ListenCount{
+			Playcount: count,
+			Users:     users,
+			Source:    "listenbrainz",
+		}
+	}
+	return out, nil
+}
+
 // LBArtistTopContext returns the listen count of the artist's most played
-// recording across the whole ListenBrainz catalogue. Zero means the provider
-// has no top-recordings entry for the artist.
-func LBArtistTopContext(ctx context.Context, artistMBID string) (int, error) {
+// recording across the whole ListenBrainz catalogue. ListenBrainz requires an
+// auth token for this endpoint. Zero means the provider has no top-recordings
+// entry for the artist.
+func LBArtistTopContext(ctx context.Context, artistMBID, token string) (int, error) {
 	if artistMBID == "" {
 		return 0, nil
 	}
+	if token == "" {
+		return 0, errors.New("listenbrainz top recordings requires a token")
+	}
+	if err := throttleContext(ctx, "lb-top", 400*time.Millisecond); err != nil {
+		return 0, err
+	}
 	rawURL := strings.TrimRight(ListenBrainzArtistTopURL, "/") + "/" + url.PathEscape(artistMBID)
-	raw, err := HTTPJSONContext(ctx, rawURL, RequestOptions{Timeout: 40 * time.Second, Attempts: 1})
+	raw, err := HTTPJSONContext(ctx, rawURL, RequestOptions{
+		Headers:  map[string]string{"Authorization": "Token " + token},
+		Timeout:  40 * time.Second,
+		Attempts: 3,
+	})
 	if err != nil {
 		return 0, err
 	}

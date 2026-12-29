@@ -41,6 +41,10 @@ openssl rand -hex 16   # ICECAST_ADMIN_PASSWORD
   password. In Navidrome, create the key under your user menu → **Players & API keys**
   and give Spica its own key.
 - `MB_USER_AGENT` — optional contact string for MusicBrainz.
+- The optional ListenBrainz user token is entered in the console's **Settings**
+  page after connecting the Subsonic server. With a token, popularity is relative
+  to each artist's most played recording; without one, it uses the artist's total
+  listens. Adding a token later refreshes the popularity figures.
 
 In password mode, the radio's Subsonic token is derived from a salt kept in `state/` and
 never expires, so treat a leaked stream URL like a leaked password. `state/` holds the
@@ -343,8 +347,9 @@ credit on the recording, and `album_artist`, the identity everything groups by �
 rules, the guards, counts and genres.
 
 Popularity comes from ListenBrainz and is kept in the index: each track's listen count
-plus its artist's catalogue peak (the artist's most played recording). The ranker does
-not read it as a model input; stations use it as a post-hoc band and the table as a filter (see
+plus the artist's popularity figure: either the artist's most played recording (with a
+token) or total listens. The ranker does not read it as a model input; stations use it
+as a post-hoc band and the table as a filter (see
 [`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md)).
 
 ## State and backups

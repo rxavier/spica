@@ -180,6 +180,7 @@ func Handler() http.Handler {
 	adminMux.HandleFunc("POST /admin/reload", handleAdminReload)
 	adminMux.HandleFunc("GET /admin/settings", handleAdminSettings)
 	adminMux.HandleFunc("POST /admin/settings/subsonic", handleAdminSettingsSubsonic)
+	adminMux.HandleFunc("POST /admin/settings/listenbrainz", handleAdminSettingsListenBrainz)
 	adminMux.HandleFunc("POST /admin/settings/admin", handleAdminSettingsAdmin)
 	adminMux.HandleFunc("GET /admin/stations", handleAdminStations)
 	adminMux.HandleFunc("POST /admin/new-station", handleAdminStationCreate)

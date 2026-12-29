@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/rxavier/spica/internal/auth"
@@ -116,6 +117,10 @@ func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map
 	// into the form that failed validation.
 	view["has_api_key"] = nav.APIKey != ""
 	view["has_password"] = nav.Password != ""
+	lbToken, err := settings.ListenBrainzToken()
+	if err != nil {
+		return nil, err
+	}
 	username, err := auth.CurrentUsername()
 	if err != nil {
 		return nil, err
@@ -130,6 +135,7 @@ func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map
 	}
 	data := map[string]any{
 		"subsonic":       view,
+		"listenbrainz":   map[string]any{"token_set": lbToken != ""},
 		"admin_username": username,
 		"configured":     configured,
 		"tested":         override != nil && errorMsg == "" && notice != "",
@@ -156,6 +162,12 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, over
 		}
 		if q["saved"] == "admin" {
 			data["saved_admin"] = true
+		}
+		if q["saved"] == "listenbrainz" {
+			data["saved_listenbrainz"] = true
+		}
+		if q["saved"] == "listenbrainz_removed" {
+			data["saved_listenbrainz_removed"] = true
 		}
 	}
 	renderPage(w, r, status, "admin_settings.html", data)
@@ -203,6 +215,63 @@ func handleAdminSettingsSubsonic(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("web: Subsonic server connection saved: %s", rebuildMessage(indexed, counts, pruned))
 	redirectTo(w, "/admin/settings?connected=1", http.StatusSeeOther)
+}
+
+func handleAdminSettingsListenBrainz(w http.ResponseWriter, r *http.Request) {
+	if !parseURLFormOK(w, r) {
+		return
+	}
+	current, err := settings.ListenBrainzToken()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	token := strings.TrimSpace(postValue(r, "token"))
+	if postValue(r, "action") == "clear" {
+		token = ""
+	} else if token == "" {
+		token = current
+	}
+	changed, err := settings.SetListenBrainzToken(token)
+	if err != nil {
+		renderSettingsPage(w, r, http.StatusOK, nil, err.Error(), "")
+		return
+	}
+	if changed {
+		conn, err := state.Conn()
+		if err != nil {
+			serverError(w, r, "could not load index", err)
+			return
+		}
+		tracks, err := store.LibrarySize(conn, true)
+		if err != nil {
+			serverError(w, r, "could not count the library", err)
+			return
+		}
+		if tracks > 0 {
+			denominator := store.ArtistDenominatorTotal
+			if token != "" {
+				denominator = store.ArtistDenominatorPeak
+			}
+			if err := store.ResetArtistPopularity(conn, denominator); err != nil {
+				serverError(w, r, "could not reset popularity figures", err)
+				return
+			}
+			if _, err := jobs.Create(conn, "popularity"); err != nil {
+				serverError(w, r, "could not queue the popularity refresh", err)
+				return
+			}
+		}
+	}
+	saved := "listenbrainz"
+	if token == "" {
+		saved = "listenbrainz_removed"
+	}
+	q := url.Values{"saved": {saved}}
+	if postValue(r, "setup") == "1" {
+		q.Set("setup", "1")
+	}
+	redirectTo(w, "/admin/settings?"+q.Encode(), http.StatusSeeOther)
 }
 
 func testSubsonicForm(w http.ResponseWriter, r *http.Request) {

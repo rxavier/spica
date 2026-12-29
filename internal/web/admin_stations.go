@@ -22,6 +22,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/rules"
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
 )
@@ -402,6 +403,27 @@ func stationListItems() ([]map[string]any, error) {
 	return items, nil
 }
 
+func popularityMeasure() (map[string]any, error) {
+	token, err := settings.ListenBrainzToken()
+	if err != nil {
+		return nil, err
+	}
+	if token != "" {
+		return map[string]any{
+			"mode":    "peak",
+			"short":   "the artist's top recording",
+			"summary": "Track ListenBrainz plays as a percentage of the artist's most played recording across the catalogue (100% = the artist's biggest song).",
+			"note":    "Using your ListenBrainz token.",
+		}, nil
+	}
+	return map[string]any{
+		"mode":    "total",
+		"short":   "the artist's total listens",
+		"summary": "Track ListenBrainz plays as a percentage of the artist's total ListenBrainz listens across the catalogue (100% = every listen for the artist went to this track).",
+		"note":    "Using artist totals because no ListenBrainz token is set; add one to measure against each artist's top recording instead.",
+	}, nil
+}
+
 func stationFormContext(item map[string]any, st *config.Station) (map[string]any, error) {
 	copied := make(map[string]any, len(item)+2)
 	for k, v := range item {
@@ -430,18 +452,23 @@ func stationFormContext(item map[string]any, st *config.Station) (map[string]any
 	if err != nil {
 		return nil, err
 	}
+	measure, err := popularityMeasure()
+	if err != nil {
+		return nil, err
+	}
 	return map[string]any{
-		"item":       itemWith,
-		"station":    stationToMap(st),
-		"preview":    preview,
-		"lineup":     lineupSummaryFor(sets),
-		"library":    view,
-		"all_labels": allLabels,
-		"tag_rules":  stationTagRuleViews(st),
-		"codecs":     config.Codecs,
-		"labels":     config.CodecLabel,
-		"extensions": config.CodecExt,
-		"queue":      stationQueueView(st),
+		"item":               itemWith,
+		"station":            stationToMap(st),
+		"preview":            preview,
+		"lineup":             lineupSummaryFor(sets),
+		"library":            view,
+		"all_labels":         allLabels,
+		"tag_rules":          stationTagRuleViews(st),
+		"popularity_measure": measure,
+		"codecs":             config.Codecs,
+		"labels":             config.CodecLabel,
+		"extensions":         config.CodecExt,
+		"queue":              stationQueueView(st),
 	}, nil
 }
 

@@ -46,9 +46,10 @@ Applied to tracks that passed raw membership (and not to track overrides):
 - `min_duration` / `max_duration` — inclusive duration bounds in seconds.
 - `min_popularity` / `max_popularity` — relative popularity band (0–100): a
   track's ListenBrainz play count as a percentage of its artist's most played
-  recording across the whole catalogue. Artists without a stored catalogue peak
-  fall back to a percentile inside their owned tracks; artists with too few
-  figures, a low ceiling or mostly zero plays have no profile.
+  recording when a ListenBrainz token is configured, or of the artist's total
+  ListenBrainz listens otherwise. Artists without a stored popularity figure fall back
+  to a percentile inside their owned tracks; artists with too few figures, a low
+  ceiling or mostly zero plays have no profile.
 - `tag_ranges` — inclusive min/max bounds for the reliable tagger outputs:
   valence, energy, danceability, instrumentalness, acousticness and loudness.
 

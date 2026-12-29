@@ -1,6 +1,7 @@
 // Package settings stores the operator's settings in state/settings.json:
-// the admin account and the Subsonic server connection. index.db is disposable,
-// so nothing that must survive a rebuild lives there.
+// the admin account, the Subsonic server connection and the optional
+// ListenBrainz token. index.db is disposable, so nothing that must survive a
+// rebuild lives there.
 package settings
 
 import (
@@ -42,10 +43,17 @@ type Subsonic struct {
 	Password string `json:"password,omitempty"`
 }
 
+// ListenBrainz holds the optional personal user token for artist popularity
+// lookups. Empty means use anonymous artist totals instead of top recordings.
+type ListenBrainz struct {
+	Token string `json:"token,omitempty"`
+}
+
 // File is the whole settings document.
 type File struct {
-	Admin    Admin    `json:"admin"`
-	Subsonic Subsonic `json:"subsonic"`
+	Admin        Admin        `json:"admin"`
+	Subsonic     Subsonic     `json:"subsonic"`
+	ListenBrainz ListenBrainz `json:"listenbrainz"`
 }
 
 // Path is state/settings.json for the current state directory.
@@ -274,6 +282,34 @@ func SetSubsonic(n Subsonic) error {
 		f.Subsonic = n
 		return nil
 	})
+}
+
+// ListenBrainzToken returns the saved ListenBrainz user token, if any.
+func ListenBrainzToken() (string, error) {
+	f, err := Load()
+	if err != nil {
+		return "", err
+	}
+	return f.ListenBrainz.Token, nil
+}
+
+// SetListenBrainzToken validates and saves the optional ListenBrainz token,
+// reporting whether it changed. An empty token clears it.
+func SetListenBrainzToken(token string) (bool, error) {
+	token = strings.TrimSpace(token)
+	if strings.ContainsAny(token, " \t\r\n") {
+		return false, errors.New("ListenBrainz token must be a single value with no spaces")
+	}
+	changed := false
+	err := Update(func(f *File) error {
+		if f.ListenBrainz.Token == token {
+			return nil
+		}
+		f.ListenBrainz.Token = token
+		changed = true
+		return nil
+	})
+	return changed, err
 }
 
 // CreateAdmin stores the first admin account, failing if one already exists.

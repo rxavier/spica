@@ -12,12 +12,14 @@
 {{end}}
 {{if .setup}}
 <div class="notice">
-  <p>Admin account created. Next, connect your Subsonic server so Spica can index your library.</p>
+  <p>Admin account created. Next, connect your Subsonic server so Spica can index your library. You can also add an optional ListenBrainz token below.</p>
 </div>
 {{end}}
 {{if .error}}<p class="flash bad">{{.error}}</p>{{end}}
 {{if .notice}}<p class="flash">{{.notice}}</p>{{end}}
 {{if .saved_admin}}<p class="flash">Admin account updated.</p>{{end}}
+{{if .saved_listenbrainz}}<p class="flash">ListenBrainz token saved. Popularity will refresh with artist peaks.</p>{{end}}
+{{if .saved_listenbrainz_removed}}<p class="flash">ListenBrainz token removed. Popularity will refresh with artist totals.</p>{{end}}
 
 <section class="panel">
   <h2>Subsonic server connection</h2>
@@ -69,6 +71,26 @@
       <button class="primary" type="submit" name="action" value="save">Save, test and re-index library</button>
       <button class="link" type="submit" name="action" value="test">Test connection</button>
       <span class="sub">{{if .tested}}Connection test passed. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else if .configured}}Connected. Saving runs a synchronous library re-index so stream URLs use the new connection.{{else}}Not connected yet.{{end}}</span>
+    </div>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>ListenBrainz <span class="sub">optional</span></h2>
+  <p class="sub">Popularity comes from ListenBrainz. With a free user token, each track is scored as a percentage of the artist's most played recording; without one, it is scored as a percentage of the artist's total listens.</p>
+  <form method="post" action="/admin/settings/listenbrainz">
+    {{if .setup}}<input type="hidden" name="setup" value="1">{{end}}
+    <div class="field">
+      <label for="listenbrainz_token">user token</label>
+      <input type="password" id="listenbrainz_token" name="token"
+             placeholder="{{if .listenbrainz.token_set}}saved — leave blank to keep{{else}}optional — leave blank to use artist totals{{end}}"
+             autocomplete="off">
+      <p class="hint">Found in your ListenBrainz account settings. Saving or removing a token resets popularity figures and queues a refresh when a library is present.</p>
+    </div>
+    <div class="form-actions">
+      <button class="primary" type="submit" name="action" value="save">Save token</button>
+      {{if .listenbrainz.token_set}}<button class="link" type="submit" name="action" value="clear">Remove token</button>{{end}}
+      <span class="sub">{{if .listenbrainz.token_set}}Token saved — scores are relative to each artist's top recording.{{else}}No token — scores are relative to each artist's total listens.{{end}}</span>
     </div>
   </form>
 </section>

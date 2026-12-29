@@ -92,7 +92,7 @@ type followup struct {
 var Followups = []followup{
 	{"years", MissingYears, "release year check(s) waiting"},
 	{"musicbrainz", MissingMusicbrainz, "artist(s) and release(s) without genres"},
-	{"popularity", MissingPopularity, "track(s) without a listen count or artist(s) without a peak"},
+	{"popularity", MissingPopularity, "track(s) without a listen count or artist(s) without a popularity figure"},
 }
 
 func due(conn *sql.DB, kind string, enabled bool, backlog func() (int, error)) bool {
@@ -492,6 +492,19 @@ func QueueFollowups(conn *sql.DB, seen map[string]int) bool {
 				queued = true
 			}
 			break
+		}
+	}
+	if requested, err := store.Meta(conn, store.PopularityRefreshMeta, ""); err != nil {
+		fmt.Printf("popularity: could not read refresh request: %v\n", err)
+	} else if requested == "1" {
+		if pending, err := store.PendingJob(conn, "popularity"); err != nil {
+			fmt.Printf("popularity: could not check pending job: %v\n", err)
+		} else if pending == nil {
+			if _, err := jobs.Create(conn, "popularity"); err != nil {
+				fmt.Printf("could not queue popularity refresh: %v\n", err)
+			} else {
+				queued = true
+			}
 		}
 	}
 	if analysisDue(conn) {
