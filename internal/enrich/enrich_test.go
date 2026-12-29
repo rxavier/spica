@@ -30,6 +30,7 @@ func isolate(t *testing.T) {
 	t.Helper()
 	oldMB := MBBaseURL
 	oldLB := ListenBrainzPopularityURL
+	oldLBTop := ListenBrainzArtistTopURL
 	oldClient := HTTPClient
 	oldSleep := Sleep
 	oldNow := Now
@@ -48,6 +49,7 @@ func isolate(t *testing.T) {
 	t.Cleanup(func() {
 		MBBaseURL = oldMB
 		ListenBrainzPopularityURL = oldLB
+		ListenBrainzArtistTopURL = oldLBTop
 		HTTPClient = oldClient
 		Sleep = oldSleep
 		Now = oldNow
@@ -68,6 +70,7 @@ func fakeMB(t *testing.T, handler http.HandlerFunc) *httptest.Server {
 	t.Cleanup(srv.Close)
 	MBBaseURL = srv.URL
 	ListenBrainzPopularityURL = srv.URL + "/1/popularity/recording"
+	ListenBrainzArtistTopURL = srv.URL + "/1/popularity/top-recordings-for-artist"
 	return srv
 }
 
@@ -750,6 +753,53 @@ func TestLBPopularity(t *testing.T) {
 	ListenBrainzPopularityURL = fail.URL
 	if got, err := LBPopularityContext(context.Background(), []string{"a"}); err == nil || len(got) != 0 {
 		t.Fatalf("failure = %#v, %v", got, err)
+	}
+}
+
+func TestLBArtistTop(t *testing.T) {
+	calls := 0
+	fakeMB(t, func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		if r.URL.Path != "/1/popularity/top-recordings-for-artist/artist-1" || r.Method != http.MethodGet {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		_, _ = w.Write([]byte(`[
+			{"recording_mbid":"a","total_listen_count":40},
+			{"recording_mbid":"b","total_listen_count":120},
+			{"recording_mbid":"c","total_listen_count":80}
+		]`))
+	})
+	got, err := LBArtistTopContext(context.Background(), "artist-1")
+	if err != nil || got != 120 {
+		t.Fatalf("LBArtistTop = %d, %v; want 120", got, err)
+	}
+	empty, err := LBArtistTopContext(context.Background(), "")
+	if err != nil || empty != 0 || calls != 1 {
+		t.Fatalf("empty mbid = %d, %v calls=%d", empty, err, calls)
+	}
+
+	// A malformed 200 must be an error, not a cached zero peak.
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"error":"bad shape"}`))
+	}))
+	defer bad.Close()
+	ListenBrainzArtistTopURL = bad.URL
+	if got, err := LBArtistTopContext(context.Background(), "artist-1"); err == nil || got != 0 {
+		t.Fatalf("object payload = %d, %v", got, err)
+	}
+	badItem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"recording_mbid":"a"}]`))
+	}))
+	defer badItem.Close()
+	ListenBrainzArtistTopURL = badItem.URL
+	if got, err := LBArtistTopContext(context.Background(), "artist-1"); err == nil || got != 0 {
+		t.Fatalf("missing count = %d, %v", got, err)
+	}
+
+	ListenBrainzArtistTopURL = "http://127.0.0.1:1/unreachable"
+	if got, err := LBArtistTopContext(context.Background(), "artist-1"); err == nil || got != 0 {
+		t.Fatalf("failure = %d, %v", got, err)
 	}
 }
 

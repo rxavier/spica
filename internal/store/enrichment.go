@@ -32,6 +32,22 @@ type PopularityEntry struct {
 	FetchedAt int64
 }
 
+// ArtistPopularityEntry is one artist_popularity write. Playcount is the
+// artist's top recording listen count; zero is a checked miss.
+type ArtistPopularityEntry struct {
+	Artist    string
+	MBID      string
+	Playcount int
+	Source    string
+	FetchedAt int64
+}
+
+// ArtistPeak is one artist's stored global peak listen count.
+type ArtistPeak struct {
+	Artist    string
+	Playcount int
+}
+
 // EnsureEnrichmentSchema creates the enrichment side tables if absent.
 func EnsureEnrichmentSchema(conn *sql.DB) error {
 	return withTx(conn, func(tx *sql.Tx) error {
@@ -58,6 +74,16 @@ func EnsureEnrichmentSchema(conn *sql.DB) error {
     year INTEGER NOT NULL DEFAULT 0,
     fetched_at INTEGER NOT NULL DEFAULT 0
 )`,
+			// The artist's global peak recording listen count, keyed by the same
+			// record-artist name the popularity profiles group by. A zero peak is
+			// a checked miss and falls back to the owned-track percentile.
+			`CREATE TABLE IF NOT EXISTS artist_popularity (
+    artist TEXT PRIMARY KEY,
+    mbid TEXT NOT NULL DEFAULT '',
+    playcount INTEGER NOT NULL DEFAULT 0,
+    source TEXT NOT NULL DEFAULT 'listenbrainz',
+    fetched_at INTEGER
+)`,
 		} {
 			if _, err := tx.Exec(stmt); err != nil {
 				return err
@@ -81,14 +107,27 @@ func CachedMBID(conn *sql.DB, name string) (*string, error) {
 	return &mbid, nil
 }
 
-// RememberMBID caches a MusicBrainz artist id for a name.
+// RememberMBID caches a MusicBrainz artist id for a name. A new id invalidates
+// a stored popularity miss (or peak from a different id) so the next popularity
+// pass asks ListenBrainz again.
 func RememberMBID(conn *sql.DB, name, mbid, source string, fetchedAt int64) error {
-	_, err := conn.Exec(
-		"INSERT INTO artist_mbids (name, mbid, source, fetched_at) VALUES (?,?,?,?)"+
-			" ON CONFLICT(name) DO UPDATE SET mbid=excluded.mbid, source=excluded.source,"+
-			" fetched_at=excluded.fetched_at",
-		name, mbid, source, fetchedAt)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			"INSERT INTO artist_mbids (name, mbid, source, fetched_at) VALUES (?,?,?,?)"+
+				" ON CONFLICT(name) DO UPDATE SET mbid=excluded.mbid, source=excluded.source,"+
+				" fetched_at=excluded.fetched_at",
+			name, mbid, source, fetchedAt)
+		if err != nil {
+			return err
+		}
+		if mbid == "" {
+			return nil
+		}
+		_, err = tx.Exec(
+			"DELETE FROM artist_popularity WHERE artist = ? AND source = 'listenbrainz' AND mbid != ?",
+			name, mbid)
+		return err
+	})
 }
 
 // MBGenreRows returns every cached artist genre payload.
@@ -256,14 +295,110 @@ func ReplacePopularity(conn *sql.DB, rows []PopularityEntry) error {
 	})
 }
 
+// ArtistPopularity returns the stored ListenBrainz peak by artist name.
+func ArtistPopularity(conn *sql.DB) (map[string]int, error) {
+	rows, err := queryRows(conn,
+		"SELECT artist, playcount FROM artist_popularity WHERE source = 'listenbrainz'",
+		func(rows *sql.Rows) (ArtistPeak, error) {
+			var artist sql.NullString
+			var playcount sql.NullInt64
+			if err := rows.Scan(&artist, &playcount); err != nil {
+				return ArtistPeak{}, err
+			}
+			return ArtistPeak{Artist: textValue(artist), Playcount: intValue(playcount)}, nil
+		})
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]int, len(rows))
+	for _, row := range rows {
+		out[row.Artist] = row.Playcount
+	}
+	return out, nil
+}
+
+// ReplaceArtistPopularity writes artist peak rows in one transaction.
+func ReplaceArtistPopularity(conn *sql.DB, rows []ArtistPopularityEntry) error {
+	if len(rows) == 0 {
+		return nil
+	}
+	return withTx(conn, func(tx *sql.Tx) error {
+		stmt, err := tx.Prepare(
+			"INSERT OR REPLACE INTO artist_popularity" +
+				" (artist, mbid, playcount, source, fetched_at) VALUES (?,?,?,?,?)")
+		if err != nil {
+			return err
+		}
+		defer stmt.Close()
+		for _, row := range rows {
+			if _, err := stmt.Exec(
+				row.Artist, row.MBID, row.Playcount, row.Source, row.FetchedAt,
+			); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
 // MissingPopularity counts playable tracks with a recording MBID and no
-// ListenBrainz figure yet.
+// ListenBrainz figure yet, plus artists with ListenBrainz tracks but no peak
+// (nor a checked miss) yet.
 func MissingPopularity(conn *sql.DB) (int, error) {
-	var count int
+	var tracks, artists int
 	err := conn.QueryRow(
 		"SELECT count(*) FROM tracks t" +
 			" WHERE t." + db.Playable + " AND t.mbz_recording != '' AND NOT EXISTS" +
 			" (SELECT 1 FROM track_popularity p WHERE p.track_id = t.id" +
-			"  AND p.source = 'listenbrainz')").Scan(&count)
-	return count, err
+			"  AND p.source = 'listenbrainz')").Scan(&tracks)
+	if err != nil {
+		return 0, err
+	}
+	err = conn.QueryRow(
+		"SELECT COUNT(DISTINCT " + db.ArtistExpr("t") + ")" + missingArtistPopularityFrom()).Scan(&artists)
+	return tracks + artists, err
+}
+
+// ArtistPopularityNeed is an artist that has ListenBrainz track figures but no
+// stored artist peak yet.
+type ArtistPopularityNeed struct {
+	Artist   string
+	ArtistID string
+	MBID     string
+}
+
+func missingArtistPopularityFrom() string {
+	artist := db.ArtistExpr("t")
+	return fmt.Sprintf(` FROM tracks t
+		LEFT JOIN artist_mbids a ON a.name = %s
+		WHERE t.%s
+		  AND %s != ''
+		  AND EXISTS (SELECT 1 FROM track_popularity p
+		              WHERE p.track_id = t.id AND p.source = 'listenbrainz')
+		  AND NOT EXISTS (SELECT 1 FROM artist_popularity ap
+		                  WHERE ap.artist = %s AND ap.source = 'listenbrainz')`,
+		artist, db.Playable, artist, artist)
+}
+
+// ArtistsMissingPopularity returns artists with ListenBrainz track figures and
+// no stored peak yet, with their best available MusicBrainz id or Subsonic
+// artist id.
+func ArtistsMissingPopularity(conn *sql.DB) ([]ArtistPopularityNeed, error) {
+	artist := db.ArtistExpr("t")
+	return queryRows(conn,
+		"SELECT "+artist+fmt.Sprintf(` AS artist,
+			MIN(COALESCE(NULLIF(t.album_artist_id, ''), t.artist_id)) AS artist_id,
+			COALESCE(MAX(a.mbid), '') AS mbid`)+
+			missingArtistPopularityFrom()+" GROUP BY artist ORDER BY artist",
+		func(rows *sql.Rows) (ArtistPopularityNeed, error) {
+			var artistName, artistID, mbid sql.NullString
+			if err := rows.Scan(&artistName, &artistID, &mbid); err != nil {
+				return ArtistPopularityNeed{}, err
+			}
+			return ArtistPopularityNeed{
+				Artist:   textValue(artistName),
+				ArtistID: textValue(artistID),
+				MBID:     textValue(mbid),
+			}, nil
+		})
 }

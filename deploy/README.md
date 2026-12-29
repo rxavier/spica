@@ -342,8 +342,9 @@ index, which is a disposable projection. Every track keeps two names: `artist`, 
 credit on the recording, and `album_artist`, the identity everything groups by — the
 rules, the guards, counts and genres.
 
-Popularity comes from ListenBrainz and is kept in the index. The ranker does not read it
-as a model input; stations use it as a post-hoc band and the table as a filter (see
+Popularity comes from ListenBrainz and is kept in the index: each track's listen count
+plus its artist's catalogue peak (the artist's most played recording). The ranker does
+not read it as a model input; stations use it as a post-hoc band and the table as a filter (see
 [`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md)).
 
 ## State and backups
