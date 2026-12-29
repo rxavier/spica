@@ -576,6 +576,9 @@ func GoLive(st *config.Station, codec string) bool {
 	if e.Mode != "synth" {
 		started := mixer.Start(st, codec)
 		if started {
+			e.Mode = "live"
+			e.LiveAt = now()
+			storeState(st.ID, e)
 			signalWake()
 		}
 		return started
