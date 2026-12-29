@@ -3033,6 +3033,11 @@ func TestListenBrainzTokenSettings(t *testing.T) {
 		!strings.Contains(rec.Body.String(), "No token") {
 		t.Fatalf("settings page => %d %s", rec.Code, rec.Body.String())
 	}
+	rec = e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "How this is measured:") ||
+		!strings.Contains(rec.Body.String(), "of the artist&#39;s total listens") {
+		t.Fatalf("station popularity measure (total) => %d %s", rec.Code, rec.Body.String())
+	}
 	rec = e.do(http.MethodPost, "/admin/settings/listenbrainz",
 		url.Values{"token": {"bad token"}, "action": {"save"}}.Encode(),
 		"application/x-www-form-urlencoded", cookie)
@@ -3059,6 +3064,11 @@ func TestListenBrainzTokenSettings(t *testing.T) {
 	if rec.Code != 200 || !strings.Contains(page, "Token saved") ||
 		!strings.Contains(page, "saved — leave blank to keep") || strings.Contains(page, "lb-secret") {
 		t.Fatalf("settings page after token => %d %s", rec.Code, page)
+	}
+	rec = e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "How this is measured:") ||
+		!strings.Contains(rec.Body.String(), "of the artist&#39;s top recording") {
+		t.Fatalf("station popularity measure (peak) => %d %s", rec.Code, rec.Body.String())
 	}
 	// A blank token keeps the saved value; remove clears it.
 	rec = e.do(http.MethodPost, "/admin/settings/listenbrainz",

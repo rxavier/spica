@@ -81,25 +81,26 @@
 
 <section class="panel">
   <h2>Popularity</h2>
+  <p class="hint" data-popularity-mode="{{.popularity_measure.mode}}">
+    <strong>How this is measured:</strong> {{.popularity_measure.summary}}
+    {{.popularity_measure.note}} <a href="/admin/settings">Change in Settings</a>.</p>
   <div class="grid2">
     <div class="field">
-      <label for="min_popularity">min popularity (%)</label>
+      <label for="min_popularity">min popularity (%) · {{.popularity_measure.short}}</label>
       <input type="number" id="min_popularity" name="min_popularity" min="0" max="100" step="1"
              value="{{if ne .item.min_popularity nil}}{{.item.min_popularity}}{{end}}">
     </div>
     <div class="field">
-      <label for="max_popularity">max popularity (%)</label>
+      <label for="max_popularity">max popularity (%) · {{.popularity_measure.short}}</label>
       <input type="number" id="max_popularity" name="max_popularity" min="0" max="100" step="1"
              value="{{if ne .item.max_popularity nil}}{{.item.max_popularity}}{{end}}">
     </div>
   </div>
   <p class="hint">Post-hoc filter applied after the rules above, like year, length
-    and tag ranges. A track's ListenBrainz plays as a percentage of its artist's
-    most played recording (with a ListenBrainz token) or total listens (without
-    one), clamped to 100. Empty means no bound. Tracks with no popularity profile
-    pass; artists without a denominator fall back to a percentile inside their own
-    tracks, and artists with too few figures, a low ceiling or mostly zero plays
-    are left alone.</p>
+    and tag ranges. Empty means no bound. Tracks with no popularity profile pass;
+    artists without a denominator fall back to a percentile inside their own tracks,
+    and artists with too few figures, a low ceiling or mostly zero plays are left
+    alone.</p>
 </section>
 
 <section class="panel">
