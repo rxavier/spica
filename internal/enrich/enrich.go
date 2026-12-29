@@ -708,13 +708,50 @@ func LBArtistTopContext(ctx context.Context, artistMBID string) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	items, ok := raw.([]any)
+	if !ok {
+		return 0, fmt.Errorf("listenbrainz top recordings for %s: expected array, got %T", artistMBID, raw)
+	}
 	peak := 0
-	for _, item := range asSlice(raw) {
-		if n := intVal(asMap(item)["total_listen_count"]); n > peak {
+	for _, item := range items {
+		row, ok := item.(map[string]any)
+		if !ok {
+			return 0, fmt.Errorf("listenbrainz top recordings for %s: expected object, got %T", artistMBID, item)
+		}
+		n, ok := jsonInt(row["total_listen_count"])
+		if !ok {
+			return 0, fmt.Errorf("listenbrainz top recordings for %s: invalid total_listen_count %v", artistMBID, row["total_listen_count"])
+		}
+		if n > peak {
 			peak = n
 		}
 	}
 	return peak, nil
+}
+
+// jsonInt accepts only an integer JSON number or its decimal string form.
+func jsonInt(v any) (int, bool) {
+	switch x := v.(type) {
+	case json.Number:
+		n, err := x.Int64()
+		if err != nil {
+			return 0, false
+		}
+		return int(n), true
+	case float64:
+		return int(x), true
+	case int:
+		return x, true
+	case int64:
+		return int(x), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		if err != nil {
+			return 0, false
+		}
+		return n, true
+	}
+	return 0, false
 }
 
 // ArtistGenres is one MusicBrainz artist answer. Genres is sorted most-voted

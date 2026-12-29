@@ -394,6 +394,12 @@ func TestReplaceProjectionsAndMeta(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{
+		{Artist: "Gone Artist", Playcount: 2, Source: "listenbrainz", FetchedAt: 1},
+		{Artist: "Artist t1", Playcount: 3, Source: "listenbrainz", FetchedAt: 1},
+	}); err != nil {
+		t.Fatal(err)
+	}
 	if err := VetoLabels(conn, []LabelPair{{"gone", "Rock"}, {"t1", "Jazz"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -401,10 +407,14 @@ func TestReplaceProjectionsAndMeta(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range []string{"track_genres", "track_raw_genres", "track_popularity", "track_genre_veto"} {
+	for _, table := range []string{"track_genres", "track_raw_genres", "track_popularity", "track_genre_veto", "artist_popularity"} {
 		if counts[table] != 1 {
 			t.Errorf("%s orphan count = %d, want 1", table, counts[table])
 		}
+	}
+	peaks, _ := ArtistPopularity(conn)
+	if len(peaks) != 1 || peaks["Artist t1"] != 3 {
+		t.Fatalf("artist peaks after prune = %v", peaks)
 	}
 	vetoes, _ := Vetoes(conn)
 	if len(vetoes) != 1 || vetoes[0].TrackID != "t1" {
@@ -1193,8 +1203,28 @@ func TestEnrichment(t *testing.T) {
 	if missing, err := MissingPopularity(conn); err != nil || missing != 1 {
 		t.Fatalf("missing popularity with artist = %d, %v", missing, err)
 	}
+	// A checked miss clears the artist until a real MBID arrives; learning the
+	// MBID invalidates the miss so the next popularity pass asks again.
 	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{{
-		Artist: "Band", MBID: "band-mbid", Playcount: 1000, Source: "listenbrainz", FetchedAt: 51,
+		Artist: "Band", MBID: "", Playcount: 0, Source: "listenbrainz", FetchedAt: 51,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err := MissingPopularity(conn); err != nil || missing != 0 {
+		t.Fatalf("missing popularity after checked miss = %d, %v", missing, err)
+	}
+	if err := RememberMBID(conn, "Band", "band-mbid", "subsonic", 52); err != nil {
+		t.Fatal(err)
+	}
+	need, err = ArtistsMissingPopularity(conn)
+	if err != nil || len(need) != 1 || need[0].MBID != "band-mbid" {
+		t.Fatalf("missing after new mbid = %+v, %v", need, err)
+	}
+	if missing, err := MissingPopularity(conn); err != nil || missing != 1 {
+		t.Fatalf("missing popularity after new mbid = %d, %v", missing, err)
+	}
+	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{{
+		Artist: "Band", MBID: "band-mbid", Playcount: 1000, Source: "listenbrainz", FetchedAt: 53,
 	}}); err != nil {
 		t.Fatal(err)
 	}

@@ -60,18 +60,15 @@ func Percentiles(items []Item) map[string]float64 {
 	return out
 }
 
-// RelativeToPeak returns track id -> play count as a percentage of the
-// artist's catalogue peak, clamped to 0..100.
-func RelativeToPeak(items []Item, peak int) map[string]float64 {
+// relativeToPeak returns track id -> play count as a percentage of the
+// artist's catalogue peak, clamped at 100.
+func relativeToPeak(items []Item, peak int) map[string]float64 {
 	out := make(map[string]float64, len(items))
 	if peak <= 0 {
 		return out
 	}
 	for _, item := range items {
 		score := 100.0 * float64(item.Playcount) / float64(peak)
-		if score < 0 {
-			score = 0
-		}
 		if score > 100 {
 			score = 100
 		}
@@ -102,7 +99,7 @@ func Profiles(db *sql.DB) (map[string]float64, error) {
 	out := map[string]float64{}
 	for artist, items := range byArtist {
 		if peak := peaks[artist]; peak > 0 {
-			for id, score := range RelativeToPeak(items, peak) {
+			for id, score := range relativeToPeak(items, peak) {
 				out[id] = score
 			}
 			continue

@@ -174,4 +174,23 @@ func TestRunPopularityMissingMBIDStoresCheckedMiss(t *testing.T) {
 	if missing, err := MissingPopularity(conn); err != nil || missing != 0 {
 		t.Fatalf("missing after checked miss = %d, %v", missing, err)
 	}
+
+	// Learning an MBID later invalidates the miss; the next pass fetches the peak.
+	if err := store.RememberMBID(conn, "Band", "band-mbid", "subsonic", 2); err != nil {
+		t.Fatal(err)
+	}
+	need, err := store.ArtistsMissingPopularity(conn)
+	if err != nil || len(need) != 1 || need[0].MBID != "band-mbid" {
+		t.Fatalf("missing after new mbid = %+v, %v", need, err)
+	}
+	if _, err := RunPopularity(context.Background(), conn, job.ID, nil); err != nil {
+		t.Fatalf("RunPopularity retry: %v", err)
+	}
+	peaks, err = store.ArtistPopularity(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if peak, ok := peaks["Band"]; !ok || peak != 100 {
+		t.Fatalf("peak after new mbid = %v", peaks)
+	}
 }

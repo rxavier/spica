@@ -107,14 +107,27 @@ func CachedMBID(conn *sql.DB, name string) (*string, error) {
 	return &mbid, nil
 }
 
-// RememberMBID caches a MusicBrainz artist id for a name.
+// RememberMBID caches a MusicBrainz artist id for a name. A new id invalidates
+// a stored popularity miss (or peak from a different id) so the next popularity
+// pass asks ListenBrainz again.
 func RememberMBID(conn *sql.DB, name, mbid, source string, fetchedAt int64) error {
-	_, err := conn.Exec(
-		"INSERT INTO artist_mbids (name, mbid, source, fetched_at) VALUES (?,?,?,?)"+
-			" ON CONFLICT(name) DO UPDATE SET mbid=excluded.mbid, source=excluded.source,"+
-			" fetched_at=excluded.fetched_at",
-		name, mbid, source, fetchedAt)
-	return err
+	return withTx(conn, func(tx *sql.Tx) error {
+		_, err := tx.Exec(
+			"INSERT INTO artist_mbids (name, mbid, source, fetched_at) VALUES (?,?,?,?)"+
+				" ON CONFLICT(name) DO UPDATE SET mbid=excluded.mbid, source=excluded.source,"+
+				" fetched_at=excluded.fetched_at",
+			name, mbid, source, fetchedAt)
+		if err != nil {
+			return err
+		}
+		if mbid == "" {
+			return nil
+		}
+		_, err = tx.Exec(
+			"DELETE FROM artist_popularity WHERE artist = ? AND source = 'listenbrainz' AND mbid != ?",
+			name, mbid)
+		return err
+	})
 }
 
 // MBGenreRows returns every cached artist genre payload.

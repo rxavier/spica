@@ -779,6 +779,24 @@ func TestLBArtistTop(t *testing.T) {
 		t.Fatalf("empty mbid = %d, %v calls=%d", empty, err, calls)
 	}
 
+	// A malformed 200 must be an error, not a cached zero peak.
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"error":"bad shape"}`))
+	}))
+	defer bad.Close()
+	ListenBrainzArtistTopURL = bad.URL
+	if got, err := LBArtistTopContext(context.Background(), "artist-1"); err == nil || got != 0 {
+		t.Fatalf("object payload = %d, %v", got, err)
+	}
+	badItem := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"recording_mbid":"a"}]`))
+	}))
+	defer badItem.Close()
+	ListenBrainzArtistTopURL = badItem.URL
+	if got, err := LBArtistTopContext(context.Background(), "artist-1"); err == nil || got != 0 {
+		t.Fatalf("missing count = %d, %v", got, err)
+	}
+
 	ListenBrainzArtistTopURL = "http://127.0.0.1:1/unreachable"
 	if got, err := LBArtistTopContext(context.Background(), "artist-1"); err == nil || got != 0 {
 		t.Fatalf("failure = %d, %v", got, err)

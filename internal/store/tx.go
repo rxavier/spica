@@ -155,6 +155,20 @@ func DeleteOrphanTrackRowsTx(tx *sql.Tx) (map[string]int, error) {
 		}
 		counts[table] = int(n)
 	}
+	res, err := tx.Exec(
+		"DELETE FROM artist_popularity WHERE artist NOT IN" +
+			" (SELECT DISTINCT " + db.ArtistExpr("") + " FROM tracks)")
+	if err != nil {
+		return nil, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return nil, err
+	}
+	if n < 0 {
+		n = 0
+	}
+	counts["artist_popularity"] = int(n)
 	return counts, nil
 }
 
