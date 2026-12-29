@@ -92,7 +92,7 @@ type followup struct {
 var Followups = []followup{
 	{"years", MissingYears, "release year check(s) waiting"},
 	{"musicbrainz", MissingMusicbrainz, "artist(s) and release(s) without genres"},
-	{"popularity", MissingPopularity, "track(s) without a listen count"},
+	{"popularity", MissingPopularity, "track(s) without a listen count or artist(s) without a peak"},
 }
 
 func due(conn *sql.DB, kind string, enabled bool, backlog func() (int, error)) bool {

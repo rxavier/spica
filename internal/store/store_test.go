@@ -1172,6 +1172,42 @@ func TestEnrichment(t *testing.T) {
 	if err != nil || missing != 1 {
 		t.Fatalf("missing popularity = %d, %v", missing, err)
 	}
+
+	// Artist peaks are stored by record-artist name; a checked miss still
+	// clears the artist from the missing list.
+	if err := ReplaceTracks(conn, []model.Track{
+		{ID: "a1", URI: "u1", Title: "One", Artist: "Band", AlbumArtist: "Band", AlbumArtistID: "art-1"},
+		{ID: "a2", URI: "u2", Title: "Two", Artist: "Band", AlbumArtist: "Band", AlbumArtistID: "art-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReplacePopularity(conn, []PopularityEntry{
+		{TrackID: "a1", Playcount: 100, Users: 2, Source: "listenbrainz", FetchedAt: 50},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	need, err := ArtistsMissingPopularity(conn)
+	if err != nil || len(need) != 1 || need[0].Artist != "Band" || need[0].ArtistID != "art-1" {
+		t.Fatalf("missing artist popularity = %+v, %v", need, err)
+	}
+	if missing, err := MissingPopularity(conn); err != nil || missing != 1 {
+		t.Fatalf("missing popularity with artist = %d, %v", missing, err)
+	}
+	if err := ReplaceArtistPopularity(conn, []ArtistPopularityEntry{{
+		Artist: "Band", MBID: "band-mbid", Playcount: 1000, Source: "listenbrainz", FetchedAt: 51,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	peaks, err := ArtistPopularity(conn)
+	if err != nil || peaks["Band"] != 1000 {
+		t.Fatalf("artist popularity = %v, %v", peaks, err)
+	}
+	if need, err := ArtistsMissingPopularity(conn); err != nil || len(need) != 0 {
+		t.Fatalf("artist still missing after peak = %+v, %v", need, err)
+	}
+	if missing, err := MissingPopularity(conn); err != nil || missing != 0 {
+		t.Fatalf("missing popularity after peak = %d, %v", missing, err)
+	}
 }
 
 func TestLabels(t *testing.T) {

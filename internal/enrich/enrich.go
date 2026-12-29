@@ -53,6 +53,7 @@ const (
 var (
 	MBBaseURL                 = MB
 	ListenBrainzPopularityURL = "https://api.listenbrainz.org/1/popularity/recording"
+	ListenBrainzArtistTopURL  = "https://api.listenbrainz.org/1/popularity/top-recordings-for-artist"
 )
 
 // Seams for tests: replace Client/Sleep/Now/MBGet to keep tests hermetic.
@@ -693,6 +694,27 @@ func LBPopularityContext(ctx context.Context, mbids []string) (map[string]Listen
 		}
 	}
 	return out, nil
+}
+
+// LBArtistTopContext returns the listen count of the artist's most played
+// recording across the whole ListenBrainz catalogue. Zero means the provider
+// has no top-recordings entry for the artist.
+func LBArtistTopContext(ctx context.Context, artistMBID string) (int, error) {
+	if artistMBID == "" {
+		return 0, nil
+	}
+	rawURL := strings.TrimRight(ListenBrainzArtistTopURL, "/") + "/" + url.PathEscape(artistMBID)
+	raw, err := HTTPJSONContext(ctx, rawURL, RequestOptions{Timeout: 40 * time.Second, Attempts: 1})
+	if err != nil {
+		return 0, err
+	}
+	peak := 0
+	for _, item := range asSlice(raw) {
+		if n := intVal(asMap(item)["total_listen_count"]); n > peak {
+			peak = n
+		}
+	}
+	return peak, nil
 }
 
 // ArtistGenres is one MusicBrainz artist answer. Genres is sorted most-voted
