@@ -398,7 +398,7 @@ func TestLiveSkipPromotesQueuedTrackWithoutPicking(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
-	if pyStr(body["id"]) != "tqueued" || pyStr(body["why"]) != "Queued" || body["cut"] != true {
+	if pyStr(body["id"]) != "tqueued" || pyStr(body["why"]) != "Queued" || body["cut"] != true || body["queued"] != true {
 		t.Fatalf("skip response = %v (%s)", body, rec.Body.String())
 	}
 	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
@@ -442,7 +442,7 @@ func TestDirectiveWithSkipCutsToItsFirstPick(t *testing.T) {
 			if uri == "" {
 				return `initial_uri=""`
 			}
-			return `initial_uri="` + uri + `"`
+			return `initial_uri="` + strings.ReplaceAll(uri, `"`, `\"`) + `"`
 		case "q_example.remove 42":
 			return "Done"
 		case "out_example_mp3.status":
@@ -524,6 +524,87 @@ func TestDirectiveWithSkipCutsToItsFirstPick(t *testing.T) {
 	dir, err := directive.Load(st)
 	if err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 || dir.ReferenceID != "tprev" {
 		t.Fatalf("directive after skip = %+v, %v", dir, err)
+	}
+}
+
+func TestDirectiveWithSkipAPIReportsPostSkipDirective(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	queuePath := filepath.Join(e.state, "queue", "example.txt")
+	addr := startTelnetFunc(t, func(line string) string {
+		uri := ""
+		if data, err := os.ReadFile(queuePath); err == nil {
+			uri = strings.TrimSpace(string(data))
+		}
+		switch line {
+		case "q_example.queue":
+			if uri == "" {
+				return " "
+			}
+			return "42"
+		case "request.metadata 42":
+			if uri == "" {
+				return `initial_uri=""`
+			}
+			return `initial_uri="` + strings.ReplaceAll(uri, `"`, `\"`) + `"`
+		case "q_example.remove 42":
+			return "Done"
+		case "out_example_mp3.status":
+			return "on"
+		case "out_example_mp3.skip":
+			return "Done"
+		}
+		return "ERROR unknown"
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	ids := []string{"tprev", "t0"}
+	energies := []float32{0.5, 0.10}
+	seedTrack(t, conn, "tprev", "Before", "P", "Record", 2014, 200)
+	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
+	for i := 0; i < 20; i++ {
+		id := "cand" + string(rune('a'+i))
+		ids = append(ids, id)
+		energies = append(energies, float32(i+1)/21)
+		seedTrack(t, conn, id, "Song "+id, "Artist "+id, "Record", 2014, 200)
+	}
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	version := features.TagVersion("test")
+	for i, id := range ids {
+		var values [tags.TargetCount]float32
+		values[tags.TargetEnergy] = energies[i]
+		values[tags.TargetValence] = 0.5
+		values[tags.TargetDanceability] = 0.5
+		if err := features.SaveTags(featConn, id, values, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:00:00Z", "id": "tprev", "title": "Before", "artist": "P", "source": "picker", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "picker", "why": "Ranker"},
+	})
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up","skip":true}`, "application/json", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("directive+skip API => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := body["directive"].(map[string]any)
+	if body["cut"] != true || pyStr(body["why"]) != "Energy up" || pyStr(body["id"]) == "" {
+		t.Fatalf("directive+skip API response = %v", body)
+	}
+	if dir == nil || pyStr(dir["reference_id"]) != "tprev" || dir["remaining"] != float64(picker.ContextSize-1) {
+		t.Fatalf("directive+skip API directive = %v (want reference tprev, remaining %d)", body["directive"], picker.ContextSize-1)
 	}
 }
 

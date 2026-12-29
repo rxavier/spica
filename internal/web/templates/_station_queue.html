@@ -18,7 +18,7 @@
   <div class="queue-actions">
     <button type="button" class="danger" hx-post="/admin/stations/{{$view.station.id}}/control"
             hx-vals='{"action":"skip"}' hx-target="#queue-view" hx-swap="innerHTML">Skip now</button>
-    <label class="inline-check"><input type="checkbox" id="directive-skip" name="skip" value="1"> also skip current</label>
+    <label class="inline-check"><input type="checkbox" id="directive-skip" name="skip" value="1"> also skip current (Energy/Style)</label>
     <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
             hx-vals='{"action":"energy","direction":"up"}' hx-include="#directive-skip"
             hx-target="#queue-view" hx-swap="innerHTML">Energy up</button>
