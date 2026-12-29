@@ -38,22 +38,17 @@ func isolatePopularityProviders(t *testing.T, srvURL string) func() {
 	oldTopURL := enrich.ListenBrainzArtistTopURL
 	oldTotalURL := enrich.ListenBrainzArtistTotalURL
 	oldClient := enrich.HTTPClient
-	oldSleep := enrich.Sleep
 	oldGetArtist := enrich.SubsonicGetArtist
 	enrich.ListenBrainzPopularityURL = srvURL + "/1/popularity/recording"
 	enrich.ListenBrainzArtistTopURL = srvURL + "/1/popularity/top-recordings-for-artist"
 	enrich.ListenBrainzArtistTotalURL = srvURL + "/1/popularity/artist"
 	enrich.HTTPClient = &http.Client{Timeout: 5 * time.Second}
-	enrich.Sleep = func(time.Duration) {}
-	enrich.ResetThrottle()
 	return func() {
 		enrich.ListenBrainzPopularityURL = oldRecURL
 		enrich.ListenBrainzArtistTopURL = oldTopURL
 		enrich.ListenBrainzArtistTotalURL = oldTotalURL
 		enrich.HTTPClient = oldClient
-		enrich.Sleep = oldSleep
 		enrich.SubsonicGetArtist = oldGetArtist
-		enrich.ResetThrottle()
 	}
 }
 
