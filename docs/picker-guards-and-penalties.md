@@ -381,12 +381,17 @@ station in `state/directives/<station>.json` and apply to the next `ContextSize 
 picks; their reference is the track on air when the admin pressed the button.
 
 - **Skip now** cuts the current track (`mixer.Skip` live, or the synthetic clock
-  off air) and queues a fresh normal picker choice. The skipped play is marked
+  off air) and moves to the track already queued next. If nothing is queued, it
+  picks a fresh normal picker choice and cuts to it. The skipped play is marked
   `skipped` in the history ledger: it stays for guards and audit, but is excluded
   from ranker context, ranking picks, year/style budgets and soft penalties, and
   is explicitly excluded from candidates for that pick. A skipped style anchor or
   directive reference is re-anchored to the previous unskipped play, or the
   directive is cleared if there is none.
+- **Also skip current** (optional, under Energy/Style): applies the directive,
+  queues its first pick and cuts the current track to it in one action instead
+  of waiting for the current track to end. It keeps its pick and directive step
+  to one; only that first pick is made.
 - **Energy up / down** is a hard candidate-pool filter using the station-relative
   distribution of the analysed rows' `energy` tag. The current track's percentile
   `p` sets the target `p ± 0.20`; candidates must be at or above (up) or at or

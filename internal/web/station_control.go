@@ -273,6 +273,21 @@ func waitQueued(st *config.Station, trackID string, timeout time.Duration) bool 
 	}
 }
 
+func queuedTrackPick(st *config.Station, id string) *picker.Pick {
+	if id == "" {
+		return nil
+	}
+	conn, err := state.Conn()
+	if err != nil {
+		return nil
+	}
+	row, err := store.TrackByID(conn, id)
+	if err != nil || row == nil {
+		return nil
+	}
+	return &picker.Pick{Track: row, Reason: "Queued"}
+}
+
 func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
 	if synthetic.IsSynthetic(st) {
 		pick, err := synthetic.SkipNow(st)
@@ -290,6 +305,46 @@ func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
 	if dir != nil && skipped != "" {
 		previous = queue.LatestUnskippedID(st, skipped)
 	}
+
+	localURI, localLabel := localQueueSnapshot(st)
+	waitingBefore := mixer.PendingURIs(st)
+	if waitingBefore == nil {
+		return nil, false, errors.New("could not read the waiting mixer queue")
+	}
+	queuedURI := ""
+	if len(waitingBefore) > 0 {
+		queuedURI = waitingBefore[0]
+	} else if localURI != "" {
+		id := subsonic.SongID(localURI)
+		if id == "" {
+			queuedURI = localURI
+		} else if waitQueued(st, id, time.Second) {
+			if waiting := mixer.PendingURIs(st); len(waiting) > 0 {
+				queuedURI = waiting[0]
+			}
+		}
+		if queuedURI == "" {
+			return nil, false, errors.New("queued track was not confirmed ready in the mixer")
+		}
+	}
+	if queuedURI != "" {
+		if skipped != "" {
+			if err := queue.MarkSkipped(st, skipped); err != nil {
+				log.Printf("[%s] skip: mark %s skipped: %v", st.ID, skipped, err)
+			}
+		}
+		if dir != nil && skipped != "" {
+			if _, rerr := directive.ReanchorOnSkip(st, skipped, previous, dir.Generation); rerr != nil {
+				log.Printf("[%s] skip: reanchor directive: %v", st.ID, rerr)
+			}
+		}
+		cut := mixer.Skip(st)
+		if !cut {
+			log.Printf("[%s] skip: mixer did not confirm the skip", st.ID)
+		}
+		return queuedTrackPick(st, subsonic.SongID(queuedURI)), cut, nil
+	}
+
 	pickDir := inMemoryReanchor(dir, skipped, previous)
 	opts := &picker.PickOptions{Directive: pickDir}
 	if skipped != "" {
@@ -308,8 +363,6 @@ func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
 	if pick == nil {
 		return nil, false, &controlError{"nothing playable"}
 	}
-	localURI, localLabel := localQueueSnapshot(st)
-	waitingBefore := mixer.PendingURIs(st)
 	if !mixer.ClearWaiting(st) {
 		return nil, false, errors.New("could not clear the waiting mixer queue")
 	}
@@ -349,6 +402,18 @@ func skipCurrent(st *config.Station) (*picker.Pick, bool, error) {
 		log.Printf("[%s] skip: mixer did not confirm the skip", st.ID)
 	}
 	return pick, cut, nil
+}
+
+func applyDirectiveControl(st *config.Station, kind, direction string, skip bool) (*directive.State, *picker.Pick, bool, error) {
+	dir, err := controlDirective(st, kind, direction)
+	if err != nil {
+		return nil, nil, false, err
+	}
+	if !skip {
+		return dir, nil, false, nil
+	}
+	pick, cut, err := skipCurrent(st)
+	return dir, pick, cut, err
 }
 
 func trackLabel(st *config.Station, trackID string) string {
@@ -409,6 +474,7 @@ func handleSetDirective(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		Kind      string `json:"kind"`
 		Direction string `json:"direction"`
+		Skip      bool   `json:"skip"`
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -426,12 +492,22 @@ func handleSetDirective(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]any{"station": st.ID, "directive": nil})
 		return
 	}
-	dir, err := controlDirective(st, body.Kind, body.Direction)
+	dir, pick, cut, err := applyDirectiveControl(st, body.Kind, body.Direction, body.Skip)
 	if err != nil {
 		controlAPIError(w, r, "could not set directive", err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"station": st.ID, "directive": directiveStatus(st, dir)})
+	out := map[string]any{"station": st.ID, "directive": directiveStatus(st, dir)}
+	if body.Skip {
+		out["skip"] = true
+		out["cut"] = cut
+		if pick != nil {
+			out["id"] = pick.Track.ID
+			out["track"] = pick.Track.AsLine()
+			out["why"] = pick.Reason
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func handleSkipNow(w http.ResponseWriter, r *http.Request) {
@@ -470,19 +546,36 @@ func handleStationControl(w http.ResponseWriter, r *http.Request) {
 	var err error
 	switch action {
 	case "skip":
-		_, cut, skipErr := skipCurrent(st)
+		pick, cut, skipErr := skipCurrent(st)
 		err = skipErr
 		if err == nil {
+			queued := pick != nil && pick.Reason == "Queued"
 			if cut {
-				message = "Skipped to a fresh picker choice."
+				if queued {
+					message = "Skipped to the queued track."
+				} else {
+					message = "Skipped to a fresh picker choice."
+				}
+			} else if queued {
+				message = "Queued track kept; the mixer did not confirm cutting the current track."
 			} else {
 				message = "Fresh picker choice queued; the mixer did not confirm cutting the current track."
 			}
 		}
 	case directive.KindEnergy, directive.KindStyle:
-		_, err = controlDirective(st, action, postValue(r, "direction"))
+		skip := postValue(r, "skip") != ""
+		_, _, cut, dirErr := applyDirectiveControl(st, action, postValue(r, "direction"), skip)
+		err = dirErr
 		if err == nil {
-			message = "Pick directive set for the next " + fmt.Sprint(picker.ContextSize) + " picks."
+			if skip {
+				if cut {
+					message = "Pick directive set and current track skipped."
+				} else {
+					message = "Pick directive set; the mixer did not confirm cutting the current track."
+				}
+			} else {
+				message = "Pick directive set for the next " + fmt.Sprint(picker.ContextSize) + " picks."
+			}
 		}
 	case "clear":
 		unlock := state.LockStation(st.ID)

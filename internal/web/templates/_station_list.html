@@ -42,12 +42,16 @@
         <div class="station-control-buttons">
           <button type="button" class="danger small" hx-post="/admin/stations/{{.id}}/control"
                   hx-vals='{"action":"skip","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Skip now</button>
+          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1"> also skip current</label>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
-                  hx-vals='{"action":"energy","direction":"up","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Energy up</button>
+                  hx-vals='{"action":"energy","direction":"up","surface":"list"}' hx-include="#skip-{{.id}}"
+                  hx-target="#station-list" hx-swap="outerHTML">Energy up</button>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
-                  hx-vals='{"action":"energy","direction":"down","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Energy down</button>
+                  hx-vals='{"action":"energy","direction":"down","surface":"list"}' hx-include="#skip-{{.id}}"
+                  hx-target="#station-list" hx-swap="outerHTML">Energy down</button>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
-                  hx-vals='{"action":"style","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Change style</button>
+                  hx-vals='{"action":"style","surface":"list"}' hx-include="#skip-{{.id}}"
+                  hx-target="#station-list" hx-swap="outerHTML">Change style</button>
           {{if .directive}}
             <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
                     hx-vals='{"action":"clear","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Clear directive</button>
