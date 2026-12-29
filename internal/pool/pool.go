@@ -17,9 +17,6 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/cues"
-	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
@@ -366,105 +363,6 @@ func RewindTo(st *config.Station, trackID string, log func(string)) bool {
 	return false
 }
 
-func loadLoudnessRows() (map[string]store.LoudnessRow, error) {
-	if !config.Analysis {
-		return nil, nil
-	}
-	storeConn, err := features.Connect("", false, true)
-	if err != nil {
-		return nil, fmt.Errorf("open feature store: %w", err)
-	}
-	if storeConn == nil {
-		return nil, nil
-	}
-	defer storeConn.Close()
-	rows, err := store.LoudnessRows(storeConn, cues.LoudnessVersion)
-	if err != nil {
-		return nil, fmt.Errorf("load loudness rows: %w", err)
-	}
-	return rows, nil
-}
-
-func rawPoolURL(line string) string {
-	line = strings.TrimSpace(line)
-	if !strings.HasPrefix(line, "annotate:") {
-		return line
-	}
-	for _, scheme := range []string{"http://", "https://"} {
-		if idx := strings.Index(line, scheme); idx >= 0 {
-			return line[idx:]
-		}
-	}
-	return ""
-}
-
-func poolLine(st *config.Station, raw string, row *store.LoudnessRow) string {
-	var measure *gain.Measurement
-	if row != nil {
-		measure = &gain.Measurement{IntegratedLUFS: row.Integrated, TruePeakDBTP: row.TruePeak}
-	}
-	return cues.ForPoolURIWithRow(st, gain.Annotate(raw, measure), row)
-}
-
-// ApplyCues rebuilds every fallback rotation line from its raw track URI and
-// the current loudness scan, gain and station cue policy, dropping any stale
-// annotations from an older build or policy. Unscanned tracks stay on the
-// fixed crossfade with no gain.
-func ApplyCues(stations []*config.Station, log func(string)) error {
-	rows, err := loadLoudnessRows()
-	if err != nil {
-		return fmt.Errorf("pool: %w", err)
-	}
-	var errs []error
-	for _, st := range stations {
-		if err := func() error {
-			unlock, err := lockPool(st)
-			if err != nil {
-				return fmt.Errorf("pool %s: %w", st.ID, err)
-			}
-			defer unlock()
-			lines, err := readPool(st)
-			if err != nil {
-				return fmt.Errorf("pool %s: read: %w", st.ID, err)
-			}
-			if len(lines) == 0 {
-				return nil
-			}
-			changed := false
-			for i, line := range lines {
-				id := subsonic.SongID(line)
-				raw := rawPoolURL(line)
-				if id == "" || raw == "" {
-					continue
-				}
-				var row *store.LoudnessRow
-				if r, ok := rows[id]; ok {
-					copyRow := r
-					row = &copyRow
-				}
-				marked := poolLine(st, raw, row)
-				if marked != line {
-					lines[i] = marked
-					changed = true
-				}
-			}
-			if !changed {
-				return nil
-			}
-			if err := rewrite(st, lines); err != nil {
-				return fmt.Errorf("pool %s: write: %w", st.ID, err)
-			}
-			if log != nil {
-				log("pool " + st.ID + ": rebuilt cue annotations")
-			}
-			return nil
-		}(); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
 // ResumeAfterNowPlaying rotates each pool so its head follows the track on air.
 func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(string)) error {
 	var errs []error
@@ -568,10 +466,6 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 	}
 	counts := map[string]int{}
 	var errs []error
-	loudness, err := loadLoudnessRows()
-	if err != nil {
-		return counts, fmt.Errorf("pool: %w", err)
-	}
 	for _, st := range stations {
 		count, err := func() (int, error) {
 			unlock, err := lockPool(st)
@@ -605,39 +499,32 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 				}
 			}
 			ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape.ArtistWindow)
-			pairs := make([][2]string, 0, len(ordered))
+			entries := make([]*model.Track, 0, len(ordered))
 			seen := map[string]bool{}
 			for _, r := range ordered {
-				var row *store.LoudnessRow
-				if v, ok := loudness[r.ID]; ok {
-					copyRow := v
-					row = &copyRow
-				}
-				uri := poolLine(st, r.URI, row)
 				if seen[r.ID] {
 					continue
 				}
 				seen[r.ID] = true
-				pairs = append(pairs, [2]string{r.ID, uri})
+				entries = append(entries, r)
 			}
-			current := onAirID(st, known)
-			if current != "" {
-				for i, pair := range pairs {
-					if pair[0] == current {
-						pairs = append(append([][2]string{}, pairs[i+1:]...), pairs[:i+1]...)
+			if current := onAirID(st, known); current != "" {
+				for i, r := range entries {
+					if r.ID == current {
+						entries = append(append([]*model.Track{}, entries[i+1:]...), entries[:i+1]...)
 						break
 					}
 				}
 			}
-			uris := make([]string, len(pairs))
-			for i, p := range pairs {
-				uris[i] = p[1]
+			uris := make([]string, len(entries))
+			for i, r := range entries {
+				uris[i] = r.URI
 			}
 			if err := rewrite(st, uris); err != nil {
 				return 0, fmt.Errorf("pool %s: write: %w", st.ID, err)
 			}
-			log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(pairs)))
-			return len(pairs), nil
+			log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(entries)))
+			return len(entries), nil
 		}()
 		if err != nil {
 			log(err.Error())

@@ -173,8 +173,9 @@ component).
 
 Fallback rotation selection reuses the same guard ladder and pool order: it scans
 the rotation pool in order for the first track the rotation guards allow, then
-relaxes the windows when nothing remains. The Liquidsoap fallback playlist stays
-only as the last-resort emergency when the picker process cannot supply a track.
+relaxes the windows when nothing remains. Rotation tracks are queued by the picker
+like any other pick; the mixer has no library source of its own, so a picker that
+cannot supply a track leaves the station silent until it recovers.
 
 ### Guard relaxation ladder
 

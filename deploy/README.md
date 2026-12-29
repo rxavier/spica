@@ -355,7 +355,7 @@ state/
   analysis.db               the 443 scalars, the 133 vector means and the 256-d embeddings
   analysis.db.bak           one copy taken before a large prune
   models/                   the extractor, the ranker and the tagger weights
-  pools/<station>.m3u       the fallback rotation
+  pools/<station>.m3u       the fallback rotation order (picker only)
   queue/<station>.txt       the one track waiting for the mixer
   now/<station>.txt         what the mixer has on air
   history/<station>.jsonl   plays; .picks.jsonl is what the picker chose and why

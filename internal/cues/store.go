@@ -135,31 +135,6 @@ func ForQueueURI(st *config.Station, trackID, uri string) string {
 	return gain.WithAnnotations(uri, c.Metadata())
 }
 
-// ForPoolURIWithRow annotates a fallback-rotation request using an already
-// loaded loudness row, avoiding a per-track query during pool rebuilds.
-func ForPoolURIWithRow(st *config.Station, uri string, row *store.LoudnessRow) string {
-	if uri == "" {
-		return uri
-	}
-	policy := PolicyFor(st)
-	if policy.Disabled() {
-		return gain.WithoutAutocue(uri)
-	}
-	scan := FromRow(row)
-	if scan == nil {
-		return gain.WithoutAutocue(uri)
-	}
-	if c, ok := Compute(scan, policy); ok {
-		return gain.WithAnnotations(uri, c.Metadata())
-	}
-	return gain.WithoutAutocue(uri)
-}
-
-// ForPoolURI annotates a fallback-rotation request using a single lookup.
-func ForPoolURI(st *config.Station, trackID, uri string) string {
-	return ForQueueURI(st, trackID, uri)
-}
-
 // ForHandoffURI builds a synthetic off-air handoff request. With a loudness
 // scan, elapsed is measured from the track's effective start, so the request
 // cue-in lands on the matching raw position and keeps the cue-out and fades.

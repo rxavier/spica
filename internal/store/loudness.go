@@ -99,28 +99,6 @@ func scanLoudnessRow(scanner interface{ Scan(...any) error }) (*LoudnessRow, err
 	}, nil
 }
 
-// LoudnessRows returns every stored loudness row for the given version.
-func LoudnessRows(conn *sql.DB, version string) (map[string]LoudnessRow, error) {
-	found, err := queryRows(conn,
-		"SELECT track_id, audio_md5, version, duration, integrated, true_peak,"+
-			" step_ms, momentary, timestamps, updated_at FROM track_loudness WHERE version = ?",
-		func(rows *sql.Rows) (LoudnessRow, error) {
-			row, err := scanLoudnessRow(rows)
-			if err != nil {
-				return LoudnessRow{}, err
-			}
-			return *row, nil
-		}, version)
-	if err != nil {
-		return nil, err
-	}
-	out := map[string]LoudnessRow{}
-	for _, row := range found {
-		out[row.TrackID] = row
-	}
-	return out, nil
-}
-
 // LoudnessStates returns every track's stored loudness version and audio md5,
 // so the backfill can find missing, stale or replaced scans without reading
 // the curves.

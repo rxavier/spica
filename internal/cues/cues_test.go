@@ -263,6 +263,10 @@ func TestGainFromParsedLoudness(t *testing.T) {
 	}
 }
 
+func hasCues(uri string) bool {
+	return strings.Contains(uri, "liq_cue_in=")
+}
+
 func TestMetadataFormatting(t *testing.T) {
 	c := Cue{CueIn: 6.4, CueOut: 261.5, FadeIn: 0.2, FadeOut: 6, MaxStart: 249.1}
 	want := `liq_autocue="picker",liq_cue_in=6.4,liq_cue_out=261.5,liq_cross_start_duration=0.2,` +
@@ -277,7 +281,7 @@ func TestMetadataFormatting(t *testing.T) {
 		!strings.Contains(handoff, `liq_disable_autocue="1"`) {
 		t.Fatalf("handoff metadata = %s", handoff)
 	}
-	if !HasCues(c.Metadata()) || HasCues("http://subsonic/rest/stream?id=x") {
+	if !hasCues(c.Metadata()) || hasCues("http://subsonic/rest/stream?id=x") {
 		t.Fatal("HasCues wrong")
 	}
 }
@@ -324,27 +328,16 @@ func TestURIsWithStoredLoudness(t *testing.T) {
 	if !strings.Contains(got, `liq_autocue="picker"`) {
 		t.Fatalf("queue URI missing autocue marker: %s", got)
 	}
-	// Unknown track on the queue and fallback rotation opts out of live autocue
-	// so the mixer does not decode it and the synthetic timeline stays raw.
+	// Unknown track on the queue opts out of live autocue so the mixer does
+	// not decode it and the synthetic timeline stays raw.
 	queueUnknown := ForQueueURI(st, "unknown", base)
-	if !strings.Contains(queueUnknown, `liq_disable_autocue="1"`) || HasCues(queueUnknown) {
+	if !strings.Contains(queueUnknown, `liq_disable_autocue="1"`) || hasCues(queueUnknown) {
 		t.Fatalf("unknown queue URI = %s", queueUnknown)
-	}
-	poolUnknown := ForPoolURI(st, "unknown", base)
-	if !strings.Contains(poolUnknown, `liq_disable_autocue="1"`) {
-		t.Fatalf("unknown pool URI = %s", poolUnknown)
 	}
 	// Disabled station explicitly opts out on the picker queue too.
 	off := &config.Station{ID: "s", Name: "S", CuePreset: PresetOff}
 	if got := ForQueueURI(off, "night-owl", base); !strings.Contains(got, `liq_disable_autocue="1"`) {
 		t.Fatalf("off queue URI = %s", got)
-	}
-	poolRow := ToRow("night-owl", "", nightOwl, time.Now().Unix())
-	if gotPool := ForPoolURIWithRow(st, base, &poolRow); gotPool != got {
-		t.Fatalf("pool row URI = %s, want queue URI %s", gotPool, got)
-	}
-	if gotOff := ForPoolURIWithRow(off, base, &poolRow); !strings.Contains(gotOff, `liq_disable_autocue="1"`) || HasCues(gotOff) {
-		t.Fatalf("off pool row URI = %s", gotOff)
 	}
 	// Handoff starts at cue_in+elapsed, keeps cue-out, and marks the handoff.
 	ho := ForHandoffURI(st, "night-owl", base, 10)

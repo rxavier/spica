@@ -404,9 +404,6 @@ func Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := pool.ApplyCues(stations, func(s string) { log.Print(s) }); err != nil {
-		log.Printf("pool: %v", err)
-	}
 	if err := pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) }); err != nil {
 		log.Printf("pool: %v", err)
 	}

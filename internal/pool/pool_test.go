@@ -10,9 +10,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
-	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/db"
-	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/picker"
@@ -50,118 +48,6 @@ func TestOrderKeepsAlbumAndArtistSpacing(t *testing.T) {
 		if got[i].ID != again[i].ID {
 			t.Fatalf("order not deterministic for salt")
 		}
-	}
-}
-
-func TestApplyCuesRebuildsStalePoolAnnotations(t *testing.T) {
-	oldState, oldAnalysis := config.StateDir, config.Analysis
-	config.StateDir = t.TempDir()
-	config.Analysis = true
-	defer func() {
-		cues.ResetStore()
-		config.StateDir, config.Analysis = oldState, oldAnalysis
-	}()
-	cues.ResetStore()
-	conn, err := features.Connect("", true, false)
-	if err != nil || conn == nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	scan := &cues.Loudness{
-		Duration: 100, Integrated: -12, TruePeak: -1, StepMS: 100,
-		Momentary: []float32{-10, -10},
-	}
-	if err := store.InsertLoudness(conn, cues.ToRow("one", "md5", scan, time.Now().Unix())); err != nil {
-		t.Fatal(err)
-	}
-	st := &config.Station{ID: "s", Name: "S"}
-	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	lines := []string{
-		`annotate:liq_amplify="-5.0 dB",liq_cue_in=99:http://n/rest/stream?id=one`,
-		`annotate:liq_disable_autocue="1":http://n/rest/stream?id=two`,
-	}
-	if err := os.WriteFile(st.PoolFile(), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ApplyCues([]*config.Station{st}, nil); err != nil {
-		t.Fatal(err)
-	}
-	data, err := os.ReadFile(st.PoolFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	got := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(got) != 2 {
-		t.Fatalf("got %d lines: %v", len(got), got)
-	}
-	if subsonic.SongID(got[0]) != "one" || subsonic.SongID(got[1]) != "two" {
-		t.Fatalf("ids changed: %v", got)
-	}
-	if !strings.Contains(got[0], `liq_autocue="picker"`) ||
-		!strings.Contains(got[0], "liq_cue_out=6") ||
-		!strings.Contains(got[0], `liq_amplify="-2.0 dB"`) ||
-		strings.Contains(got[0], `"-5.0 dB"`) ||
-		strings.Contains(got[0], "liq_cue_in=99") {
-		t.Fatalf("scanned line not rebuilt: %q", got[0])
-	}
-	if !strings.HasSuffix(got[0], ":http://n/rest/stream?id=one") {
-		t.Fatalf("raw uri changed: %q", got[0])
-	}
-	if !strings.Contains(got[1], `liq_disable_autocue="1"`) ||
-		strings.Contains(got[1], "liq_amplify") || cues.HasCues(got[1]) {
-		t.Fatalf("unscanned line = %q", got[1])
-	}
-	before := string(data)
-	if err := ApplyCues([]*config.Station{st}, nil); err != nil {
-		t.Fatal(err)
-	}
-	after, _ := os.ReadFile(st.PoolFile())
-	if string(after) != before {
-		t.Fatalf("second pass changed the pool:\n%s", after)
-	}
-	// A policy change made outside the admin save path takes effect on restart.
-	st.CuePreset = cues.PresetOff
-	if err := ApplyCues([]*config.Station{st}, nil); err != nil {
-		t.Fatal(err)
-	}
-	after, _ = os.ReadFile(st.PoolFile())
-	got = strings.Split(strings.TrimSpace(string(after)), "\n")
-	if cues.HasCues(got[0]) || !strings.Contains(got[0], `liq_disable_autocue="1"`) ||
-		!strings.Contains(got[0], `liq_amplify="-2.0 dB"`) {
-		t.Fatalf("off-policy line = %q", got[0])
-	}
-}
-
-func TestLoudnessStoreErrorsDoNotStripPoolAnnotations(t *testing.T) {
-	oldState, oldAnalysis := config.StateDir, config.Analysis
-	config.StateDir = t.TempDir()
-	config.Analysis = true
-	defer func() {
-		cues.ResetStore()
-		config.StateDir, config.Analysis = oldState, oldAnalysis
-	}()
-	if err := os.WriteFile(features.StorePath(), []byte("not a sqlite database"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	st := &config.Station{ID: "s", Name: "S"}
-	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	initial := `annotate:liq_amplify="-2.0 dB",liq_cue_in=8.7:http://n/rest/stream?id=one` + "\n"
-	if err := os.WriteFile(st.PoolFile(), []byte(initial), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := ApplyCues([]*config.Station{st}, nil); err == nil {
-		t.Fatal("ApplyCues hid the loudness-store read error")
-	}
-	after, err := os.ReadFile(st.PoolFile())
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != initial {
-		t.Fatalf("failed loudness read rewrote the pool: %q", after)
 	}
 }
 
@@ -240,9 +126,6 @@ func TestPoolWriteErrorsAreReturned(t *testing.T) {
 	}
 	if RewindTo(st, "two", logf) {
 		t.Fatal("RewindTo reported success after a failed write")
-	}
-	if err := ApplyCues([]*config.Station{st}, logf); err == nil {
-		t.Fatal("ApplyCues swallowed the write error")
 	}
 	for _, line := range logs {
 		if strings.Contains(line, "skipped past") || strings.Contains(line, "back at the head") {
@@ -390,7 +273,6 @@ func TestConcurrentPoolMutationsSerialize(t *testing.T) {
 	config.StateDir = t.TempDir()
 	config.Analysis = false
 	defer func() {
-		cues.ResetStore()
 		config.StateDir, config.Analysis = oldState, oldAnalysis
 	}()
 	st := &config.Station{ID: "s", Name: "S"}
@@ -414,7 +296,7 @@ func TestConcurrentPoolMutationsSerialize(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			<-start
-			switch i % 4 {
+			switch i % 3 {
 			case 0:
 				if _, err := rotateAfter(st, "one"); err != nil {
 					errCh <- err
@@ -424,10 +306,6 @@ func TestConcurrentPoolMutationsSerialize(t *testing.T) {
 					errCh <- err
 				}
 			case 2:
-				if err := ApplyCues([]*config.Station{st}, nil); err != nil {
-					errCh <- err
-				}
-			case 3:
 				if err := SkipPast([]*config.Station{st}, "three", nil); err != nil {
 					errCh <- err
 				}
