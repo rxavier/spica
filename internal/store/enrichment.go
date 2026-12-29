@@ -426,7 +426,7 @@ func ArtistsMissingPopularity(conn *sql.DB, desired string) ([]ArtistPopularityN
 		"SELECT "+artist+fmt.Sprintf(` AS artist,
 			MIN(COALESCE(NULLIF(t.album_artist_id, ''), t.artist_id)) AS artist_id,
 			COALESCE(MAX(a.mbid), '') AS mbid`)+
-			from+" GROUP BY artist ORDER BY artist",
+			from+" GROUP BY 1 ORDER BY 1",
 		func(rows *sql.Rows) (ArtistPopularityNeed, error) {
 			var artistName, artistID, mbid sql.NullString
 			if err := rows.Scan(&artistName, &artistID, &mbid); err != nil {

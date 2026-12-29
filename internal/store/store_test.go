@@ -1184,10 +1184,11 @@ func TestEnrichment(t *testing.T) {
 	}
 
 	// Artist denominators are stored by record-artist name; a checked miss still
-	// clears the artist from the missing list.
+	// clears the artist from the missing list. Tracks credit different artists
+	// under the same album artist and must group into one denominator row.
 	if err := ReplaceTracks(conn, []model.Track{
-		{ID: "a1", URI: "u1", Title: "One", Artist: "Band", AlbumArtist: "Band", AlbumArtistID: "art-1"},
-		{ID: "a2", URI: "u2", Title: "Two", Artist: "Band", AlbumArtist: "Band", AlbumArtistID: "art-1"},
+		{ID: "a1", URI: "u1", Title: "One", Artist: "Credit One", AlbumArtist: "Band", AlbumArtistID: "art-1"},
+		{ID: "a2", URI: "u2", Title: "Two", Artist: "Credit Two", AlbumArtist: "Band", AlbumArtistID: "art-1"},
 	}); err != nil {
 		t.Fatal(err)
 	}
