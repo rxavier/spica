@@ -1,13 +1,17 @@
 package synthetic
 
 import (
+	"bufio"
+	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/library"
+	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
@@ -103,6 +107,63 @@ func TestWakeSignalBroadcasts(t *testing.T) {
 	case <-Wake():
 	default:
 		t.Fatal("signalWake did not wake")
+	}
+}
+
+func TestGoLiveMarksARunningStationRecentlyLive(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					if strings.TrimSpace(line) == "" {
+						return
+					}
+					_, _ = c.Write([]byte("Done\r\nEND\r\n"))
+				}
+			}(conn)
+		}
+	}()
+
+	oldTelnet := config.LiqTelnet
+	config.LiqTelnet = ln.Addr().String()
+	oldNow := nowFn
+	nowFn = func() time.Time { return time.Unix(1000, 0) }
+	t.Cleanup(func() {
+		mixer.CloseSession()
+		config.LiqTelnet = oldTelnet
+		nowFn = oldNow
+		Reset()
+	})
+	Reset()
+	select {
+	case <-Wake():
+	default:
+	}
+	ensureLiveState("s")
+	st := &config.Station{ID: "s", Name: "S", StreamSet: []string{"mp3"}}
+	if !GoLive(st, "mp3") {
+		t.Fatal("GoLive did not start the encoder")
+	}
+	if !RecentlyLive(st, 5.0) {
+		t.Fatal("a station GoLive just started is not marked recently live")
+	}
+	if e := entryFor(st); e.Mode != "live" || e.LiveAt != 1000 {
+		t.Fatalf("state after GoLive = %+v", e)
 	}
 }
 
