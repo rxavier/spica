@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"math"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/rxavier/spica/internal/config"
@@ -261,11 +262,11 @@ func filterReason(st *config.Station, row *model.Track, data Data) string {
 	}
 	if st.MinPopularity != nil || st.MaxPopularity != nil {
 		if p, ok := data.Pops[row.ID]; ok {
-			if st.MinPopularity != nil && p < float64(*st.MinPopularity) {
-				return fmt.Sprintf("popularity %.0f below %d", p, *st.MinPopularity)
+			if st.MinPopularity != nil && p < *st.MinPopularity {
+				return fmt.Sprintf("popularity %s below %s", popularityText(p), popularityText(*st.MinPopularity))
 			}
-			if st.MaxPopularity != nil && p > float64(*st.MaxPopularity) {
-				return fmt.Sprintf("popularity %.0f above %d", p, *st.MaxPopularity)
+			if st.MaxPopularity != nil && p > *st.MaxPopularity {
+				return fmt.Sprintf("popularity %s above %s", popularityText(p), popularityText(*st.MaxPopularity))
 			}
 		}
 	}
@@ -295,6 +296,15 @@ func filterReason(st *config.Station, row *model.Track, data Data) string {
 		}
 	}
 	return ""
+}
+
+func popularityText(value float64) string {
+	text := strconv.FormatFloat(value, 'f', 2, 64)
+	text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+	if text == "" || text == "-0" {
+		return "0"
+	}
+	return text
 }
 
 func lengthText(seconds int) string {

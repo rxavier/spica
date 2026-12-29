@@ -168,8 +168,8 @@ type Station struct {
 	YearTo                *int                `json:"year_to,omitempty"`
 	MinDuration           *int                `json:"min_duration,omitempty"`
 	MaxDuration           *int                `json:"max_duration,omitempty"`
-	MinPopularity         *int                `json:"min_popularity,omitempty"`
-	MaxPopularity         *int                `json:"max_popularity,omitempty"`
+	MinPopularity         *float64            `json:"min_popularity,omitempty"`
+	MaxPopularity         *float64            `json:"max_popularity,omitempty"`
 	TagRanges             map[string]TagRange `json:"tag_ranges,omitempty"`
 	IncludeTracks         []string            `json:"include_tracks,omitempty"`
 	ExcludeTracks         []string            `json:"exclude_tracks,omitempty"`
@@ -221,10 +221,10 @@ func (s *Station) Validate() error {
 		return fmt.Errorf("min_duration %d > max_duration %d", *s.MinDuration, *s.MaxDuration)
 	}
 	if s.MinPopularity != nil && (*s.MinPopularity < 0 || *s.MinPopularity > 100) {
-		return fmt.Errorf("min_popularity must be 0..100, got %d", *s.MinPopularity)
+		return fmt.Errorf("min_popularity must be 0..100, got %g", *s.MinPopularity)
 	}
 	if s.MaxPopularity != nil && (*s.MaxPopularity < 0 || *s.MaxPopularity > 100) {
-		return fmt.Errorf("max_popularity must be 0..100, got %d", *s.MaxPopularity)
+		return fmt.Errorf("max_popularity must be 0..100, got %g", *s.MaxPopularity)
 	}
 	switch s.CuePreset {
 	case "", "off", "gentle", "standard", "aggressive":
@@ -241,7 +241,7 @@ func (s *Station) Validate() error {
 		return fmt.Errorf("cue_max_overlap must be 0..60 seconds, got %g", s.CueMaxOverlap)
 	}
 	if s.MinPopularity != nil && s.MaxPopularity != nil && *s.MinPopularity > *s.MaxPopularity {
-		return fmt.Errorf("min_popularity %d > max_popularity %d", *s.MinPopularity, *s.MaxPopularity)
+		return fmt.Errorf("min_popularity %g > max_popularity %g", *s.MinPopularity, *s.MaxPopularity)
 	}
 	for name, rng := range s.TagRanges {
 		if _, ok := tags.Target[name]; !ok {
@@ -455,6 +455,16 @@ func asIntPtr(v any) *int {
 	return nil
 }
 
+func asFloatPtr(v any) *float64 {
+	if v == nil {
+		return nil
+	}
+	if f, ok := numberFloat(v); ok {
+		return &f
+	}
+	return nil
+}
+
 func pyTruthy(v any) bool {
 	switch x := v.(type) {
 	case nil:
@@ -572,8 +582,8 @@ func StationFromMap(item map[string]any) (*Station, error) {
 		YearTo:             asIntPtr(item["year_to"]),
 		MinDuration:        asIntPtr(item["min_duration"]),
 		MaxDuration:        asIntPtr(item["max_duration"]),
-		MinPopularity:      asIntPtr(item["min_popularity"]),
-		MaxPopularity:      asIntPtr(item["max_popularity"]),
+		MinPopularity:      asFloatPtr(item["min_popularity"]),
+		MaxPopularity:      asFloatPtr(item["max_popularity"]),
 		TagRanges:          parseTagRanges(item["tag_ranges"]),
 		Streams:            ParseCodecs(item["streams"]),
 		PickMode:           strings.ToLower(jsonval.String(item["pick_mode"])),

@@ -135,7 +135,7 @@ func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 		ID: "s", IncludeGenres: []string{"Rock"},
 		YearFrom: ptrInt(1990), YearTo: ptrInt(1999),
 		MinDuration: ptrInt(100), MaxDuration: ptrInt(300),
-		MinPopularity: ptrInt(50),
+		MinPopularity: ptrFloat(20.5),
 		TagRanges: map[string]config.TagRange{
 			"energy": {Min: ptrFloat(0.5)},
 		},
@@ -146,7 +146,7 @@ func TestPostHocFiltersAndTrackOverrides(t *testing.T) {
 	if d := evaluate(st, t2, data); d.Plays || d.Winner != "filter" || d.Reason != "year 2010 above 1999" {
 		t.Fatalf("t2 year filter: %+v", d)
 	}
-	if d := evaluate(st, t3, data); d.Plays || d.Winner != "filter" || d.Reason != "popularity 20 below 50" {
+	if d := evaluate(st, t3, data); d.Plays || d.Winner != "filter" || d.Reason != "popularity 20 below 20.5" {
 		t.Fatalf("t3 popularity filter: %+v", d)
 	}
 	if d := evaluate(st, t4, data); !d.Plays {

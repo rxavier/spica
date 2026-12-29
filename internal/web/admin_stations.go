@@ -667,9 +667,9 @@ func durationsForm(minimum, maximum string) (*int, *int) {
 	return low, high
 }
 
-func percentileBand(minimum, maximum string) (*int, *int) {
-	low, high := intOrNone(minimum), intOrNone(maximum)
-	clamp := func(v *int) *int {
+func popularityBand(minimum, maximum string) (*float64, *float64) {
+	low, high := parseOptionalFloat(minimum), parseOptionalFloat(maximum)
+	clamp := func(v *float64) *float64 {
 		if v == nil {
 			return nil
 		}
@@ -692,6 +692,13 @@ func percentileBand(minimum, maximum string) (*int, *int) {
 }
 
 func intValueOrNil(v *int) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+func floatValueOrNil(v *float64) any {
 	if v == nil {
 		return nil
 	}
@@ -739,7 +746,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	}
 
 	durationMin, durationMax := durationsForm(f.minDuration, f.maxDuration)
-	popMin, popMax := percentileBand(f.minPopularity, f.maxPopularity)
+	popMin, popMax := popularityBand(f.minPopularity, f.maxPopularity)
 
 	cleanName := strings.TrimSpace(f.name)
 	if cleanName == "" {
@@ -764,8 +771,8 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["year_to"] = intValueOrNil(intOrNone(f.yearTo))
 	item["min_duration"] = intValueOrNil(durationMin)
 	item["max_duration"] = intValueOrNil(durationMax)
-	item["min_popularity"] = intValueOrNil(popMin)
-	item["max_popularity"] = intValueOrNil(popMax)
+	item["min_popularity"] = floatValueOrNil(popMin)
+	item["max_popularity"] = floatValueOrNil(popMax)
 	if ranges := tagRangesToMap(f.tagRanges); len(ranges) > 0 {
 		item["tag_ranges"] = ranges
 	} else {

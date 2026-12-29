@@ -427,7 +427,12 @@ func formatRangeValue(value float64, format string) string {
 		}
 		return fmt.Sprintf("%d:%02d", seconds/60, seconds%60)
 	case "percent":
-		return fmt.Sprintf("%d%%", int(math.Round(value)))
+		text := strconv.FormatFloat(value, 'f', 2, 64)
+		text = strings.TrimRight(strings.TrimRight(text, "0"), ".")
+		if text == "" || text == "-0" {
+			text = "0"
+		}
+		return text + "%"
 	case "float1":
 		return fmt.Sprintf("%.1f", value)
 	default:
@@ -712,7 +717,7 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 	}
 	yearRange := buildRange(params, "year", "Year", "", "int", float64(yearLo), float64(yearHi), 1, yearLo != 0)
 	durationRange := buildRange(params, "duration", "Length", "", "duration", 0, float64(durHi), 1, durHi > 0)
-	popRange := buildRange(params, "pop", "Popularity", "", "percent", 0, 100, 1, len(pops) > 0)
+	popRange := buildRange(params, "pop", "Popularity", "", "percent", 0, 100, 0.01, len(pops) > 0)
 
 	ranges := []*libRange{yearRange, durationRange, popRange}
 	tagColumns := make([]libTagColumn, 0, len(libTagSpecs))

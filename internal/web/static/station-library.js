@@ -8,7 +8,7 @@
     if (kind === "int") text = String(Math.round(number));
     else if (kind === "float1") text = number.toFixed(1);
     else if (kind === "float2") text = number.toFixed(2);
-    else if (kind === "percent") text = Math.round(number) + "%";
+    else if (kind === "percent") text = String(Math.round(number * 100) / 100) + "%";
     else if (kind === "duration") {
       const seconds = Math.max(0, Math.round(number));
       text = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");

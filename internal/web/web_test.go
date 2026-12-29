@@ -709,7 +709,7 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		"include_artists": {"Artist A"}, "exclude_artists": {"Artist B"},
 		"year_from": {"1990"}, "year_to": {"1999"},
 		"min_duration": {"90"}, "max_duration": {"600"},
-		"min_popularity": {"10"}, "max_popularity": {"90"},
+		"min_popularity": {"10.5"}, "max_popularity": {"90.25"},
 		"tag_min_valence": {"0.2"}, "tag_max_valence": {"0.8"},
 		"tag_min_loudness": {"-10"}, "tag_max_loudness": {"-3"},
 		"include_tracks": {`["t1", "t2", "t2"]`}, "exclude_tracks": {`["t2"]`},
@@ -746,7 +746,7 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 	}
 	if intOrZero(ex["year_from"]) != 1990 || intOrZero(ex["year_to"]) != 1999 ||
 		intOrZero(ex["min_duration"]) != 90 || intOrZero(ex["max_duration"]) != 600 ||
-		intOrZero(ex["min_popularity"]) != 10 || intOrZero(ex["max_popularity"]) != 90 {
+		ex["min_popularity"] != 10.5 || ex["max_popularity"] != 90.25 {
 		t.Fatalf("saved bounds=%v", ex)
 	}
 	ranges, _ := ex["tag_ranges"].(map[string]any)
