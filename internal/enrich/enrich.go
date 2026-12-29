@@ -758,11 +758,14 @@ func LBArtistTopContext(ctx context.Context, artistMBID, token string) (int, err
 	if token == "" {
 		return 0, errors.New("listenbrainz top recordings requires a token")
 	}
+	if err := throttleContext(ctx, "lb-top", 350*time.Millisecond); err != nil {
+		return 0, err
+	}
 	rawURL := strings.TrimRight(ListenBrainzArtistTopURL, "/") + "/" + url.PathEscape(artistMBID)
 	raw, err := HTTPJSONContext(ctx, rawURL, RequestOptions{
 		Headers:  map[string]string{"Authorization": "Token " + token},
 		Timeout:  40 * time.Second,
-		Attempts: 1,
+		Attempts: 3,
 	})
 	if err != nil {
 		return 0, err
