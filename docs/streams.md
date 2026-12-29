@@ -119,19 +119,19 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
 - **Spica's gain still wins.** `settings.autocue.amplify_behavior := "ignore"` keeps
   the picker's `liq_amplify` annotation; a track without a loudness scan plays
   untouched until the backfill reaches it.
-- **Fallback rotation.** Rotation tracks get the same picker-computed cues. A track
-  without a scan carries `liq_disable_autocue="1"` instead, because a playlist
-  resolves its head even while its station is off air and the mixer must not decode it
-  for analysis while nobody is listening. The picker queue uses the same opt-out for
-  unscanned tracks, keeping live and synthetic timelines identical.
+- **Fallback rotation.** Rotation tracks are queued by the picker through the same
+  request queue as picks, with the same picker-computed cues. A track without a scan
+  carries `liq_disable_autocue="1"` instead, so the mixer does not decode it for
+  analysis while it waits to air. The picker queue uses the same opt-out for unscanned
+  tracks, keeping live and synthetic timelines identical.
 - **Synthetic handoffs.** When a listener joins an empty station, the current synthetic
   track is queued at its elapsed position with the cue-out and fades preserved,
   `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
   never waits for analysis. The synthetic clock also uses the effective cued duration,
   not the raw catalog duration.
 - Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of
-  the two autocue asks for, so an off-air station does not resolve extra rotation
-  tracks. One is enough to analyse a fallback request while the current track plays.
+  the two autocue asks for. One is enough to analyse the next request while the current
+  track plays.
 
 ## Gain
 

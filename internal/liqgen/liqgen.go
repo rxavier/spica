@@ -1,6 +1,7 @@
 // Package liqgen generates the Liquidsoap script from stations.json. One
-// request.queue per station, one playlist fallback, crossfade, per-track gain from
-// the request annotation, and one Icecast output per stream/codec.
+// request.queue per station, crossfade, per-track gain from the request
+// annotation, and one Icecast output per stream/codec. The mixer only plays
+// requests the picker queues; it has no library source of its own.
 package liqgen
 
 import (
@@ -105,8 +106,7 @@ func Render(stations []*config.Station, password string) string {
 		"enable_autocue_metadata()",
 		// enable_autocue_metadata() raises the default prefetch to 2. One request
 		// ahead is enough to resolve and analyse the next track while the current
-		// one plays; 2 also resolves extra fallback rotation tracks, which an off
-		// air station would otherwise fetch while doing nothing.
+		// one plays; 2 also resolves an extra request the station is not playing.
 		"settings.request.prefetch := 1",
 		"settings.server.telnet := true",
 		"settings.server.telnet.port := 1234",
@@ -142,11 +142,7 @@ func Render(stations []*config.Station, password string) string {
 			"  end",
 			"end",
 			fmt.Sprintf("thread.run(every=0.25, poll_%s)", st.ID),
-			fmt.Sprintf(`s_%s = mksafe(fallback(id="src_%s", track_sensitive=true, [`, st.ID, st.ID),
-			fmt.Sprintf("  q_%s,", st.ID),
-			fmt.Sprintf("  playlist(id=%s, mode=\"normal\", reload_mode=\"watch\", %s)",
-				Quoted("pool_"+st.ID), Quoted(st.PoolFile())),
-			"]))",
+			fmt.Sprintf("s_%s = mksafe(q_%s)", st.ID, st.ID),
 			fmt.Sprintf(`s_%s = amplify(override="liq_amplify", 1., s_%s)`, st.ID, st.ID),
 			fmt.Sprintf("def transition_%s(a, b) =", st.ID),
 			fmt.Sprintf(`  marker = list.assoc.mem("%s", b.metadata)`, gain.HandoffAnnotation),

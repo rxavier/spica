@@ -195,6 +195,22 @@ func TestAutocueHeader(t *testing.T) {
 	})
 }
 
+func TestScriptHasNoLibraryFallbackSource(t *testing.T) {
+	withConfig(t, func() {
+		config.StateDir, config.ConfigDir = "state", "config"
+		st := &config.Station{ID: "example", Name: "Example"}
+		script := Render([]*config.Station{st}, "secret")
+		if !strings.Contains(script, "s_example = mksafe(q_example)") {
+			t.Fatalf("station source is not queue-only:\n%s", script)
+		}
+		for _, forbidden := range []string{"playlist(", `fallback(id="src_`, "state/pools/"} {
+			if strings.Contains(script, forbidden) {
+				t.Fatalf("script contains %q:\n%s", forbidden, script)
+			}
+		}
+	})
+}
+
 func TestHandoffTransitionCutsOldTrack(t *testing.T) {
 	withConfig(t, func() {
 		config.StateDir, config.ConfigDir = "state", "config"

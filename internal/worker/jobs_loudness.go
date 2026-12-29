@@ -14,7 +14,6 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/features"
-	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
@@ -152,14 +151,6 @@ doneTasks:
 	remaining, todoErr := features.LoudnessTodo(conn, featureStore, -1, cues.LoudnessVersion)
 	if todoErr != nil {
 		return nil, todoErr
-	}
-	if len(remaining) == 0 {
-		stations, stationErr := config.LoadStations("")
-		if stationErr != nil {
-			log("loudness: could not load stations: " + stationErr.Error())
-		} else if _, err := pool.WritePools(conn, stations, log); err != nil {
-			return nil, err
-		}
 	}
 	if failed > 0 {
 		detail := firstErr

@@ -45,10 +45,6 @@ func TestLoudnessRoundTrip(t *testing.T) {
 	if err != nil || u == nil || !math.IsNaN(u.Integrated) || !math.IsNaN(u.TruePeak) {
 		t.Fatalf("unknown row = %+v, %v", u, err)
 	}
-	rows, err := LoudnessRows(conn, "v1")
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("rows = %v, err = %v", rows, err)
-	}
 	// Replacing updates the row and version lookup.
 	row.Version = "v2"
 	if err := InsertLoudness(conn, row); err != nil {
@@ -56,8 +52,5 @@ func TestLoudnessRoundTrip(t *testing.T) {
 	}
 	if states, _ := LoudnessStates(conn); states["t1"].Version != "v2" {
 		t.Fatalf("replace failed: %v", states)
-	}
-	if old, err := LoudnessRows(conn, "v1"); err != nil || len(old) != 1 {
-		t.Fatalf("old version rows = %v, err = %v", old, err)
 	}
 }

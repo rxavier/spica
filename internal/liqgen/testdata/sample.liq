@@ -30,10 +30,7 @@ def poll_example() =
   end
 end
 thread.run(every=0.25, poll_example)
-s_example = mksafe(fallback(id="src_example", track_sensitive=true, [
-  q_example,
-  playlist(id="pool_example", mode="normal", reload_mode="watch", "state/pools/example.m3u")
-]))
+s_example = mksafe(q_example)
 s_example = amplify(override="liq_amplify", 1., s_example)
 def transition_example(a, b) =
   marker = list.assoc.mem("liq_handoff", b.metadata)
@@ -103,10 +100,7 @@ def poll_jazz() =
   end
 end
 thread.run(every=0.25, poll_jazz)
-s_jazz = mksafe(fallback(id="src_jazz", track_sensitive=true, [
-  q_jazz,
-  playlist(id="pool_jazz", mode="normal", reload_mode="watch", "state/pools/jazz.m3u")
-]))
+s_jazz = mksafe(q_jazz)
 s_jazz = amplify(override="liq_amplify", 1., s_jazz)
 def transition_jazz(a, b) =
   marker = list.assoc.mem("liq_handoff", b.metadata)

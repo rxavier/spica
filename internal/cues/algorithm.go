@@ -278,11 +278,6 @@ func (c Cue) OnAirDuration() float64 {
 	return d
 }
 
-// HasCues reports whether a request URI already carries picker cue metadata.
-func HasCues(uri string) bool {
-	return strings.Contains(uri, "liq_cue_in=")
-}
-
 // Describe is a small diagnostic helper used by tests and scripts.
 func (c Cue) Describe() string {
 	return fmt.Sprintf("in=%.1f out=%.1f fade_in=%.1f fade_out=%.1f next_at=%.1f",

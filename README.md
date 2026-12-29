@@ -5,8 +5,8 @@ It runs several stations at once, each with its own rules, mounts and encoders, 
 streams them through a web interface or any internet radio player.
 
 It reads the library through a Subsonic/OpenSubsonic server's API, keeps an index and a
-small feature store, and hands Liquidsoap a queue and a fallback rotation. Nothing is
-written to your music; no scrobbles are sent.
+small feature store, and hands Liquidsoap a queue of requests. Nothing is written to
+your music; no scrobbles are sent.
 
 ## Design
 

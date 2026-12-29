@@ -61,9 +61,8 @@ func Annotate(uri string, m *Measurement) string {
 const HandoffAnnotation = "liq_handoff"
 
 // AutocueDisableAnnotation tells Liquidsoap's autocue resolver to skip a
-// request. Fallback rotation tracks and synthetic handoffs carry it: a station
-// that is off air must not decode audio to analyse a playlist it is not
-// playing, and a listener joining an empty station must not wait for analysis.
+// request. Unscanned queue tracks and synthetic handoffs carry it: a listener
+// joining an empty station must not wait for analysis.
 const AutocueDisableAnnotation = "liq_disable_autocue"
 
 func hasAnnotation(uri, key string) bool {
@@ -116,8 +115,8 @@ func WithCue(uri string, seconds float64) string {
 }
 
 // WithoutAutocue marks a request so Liquidsoap's autocue resolver leaves it
-// alone. The fallback rotation keeps the fixed crossfade; the picker queue is
-// where cue points and outro-aware crossfades apply.
+// alone. Unscanned requests keep the fixed crossfade and no gain; the picker
+// supplies cue points when a loudness scan exists.
 func WithoutAutocue(uri string) string {
 	if uri == "" || hasAnnotation(uri, AutocueDisableAnnotation) {
 		return uri
