@@ -1,12 +1,15 @@
-// Package popularity scores a track against its artist's global peak.
+// Package popularity scores a track against its artist's ListenBrainz
+// denominator.
 //
 // A track's score is its ListenBrainz play count as a percentage of the
-// artist's most played recording across the whole catalogue, so a deep cut on
-// a greatest-hits album no longer ranks low just because it is one of the few
-// tracks owned from that artist. Artists without a stored catalogue peak fall
-// back to a percentile among their owned tracks, where some artists are not
-// worth ranking: fewer than five figures, a ceiling below a hundred plays, or
-// half the tracks at zero. Those are left out of the profiles.
+// artist's denominator: the artist's most played recording when a token was
+// configured, otherwise the artist's total ListenBrainz listens. Either way a
+// deep cut on a greatest-hits album no longer ranks low just because it is one
+// of the few tracks owned from that artist. Artists without a stored
+// denominator fall back to a percentile among their owned tracks, where some
+// artists are not worth ranking: fewer than five figures, a ceiling below a
+// hundred plays, or half the tracks at zero. Those are left out of the
+// profiles.
 package popularity
 
 import (
@@ -60,15 +63,15 @@ func Percentiles(items []Item) map[string]float64 {
 	return out
 }
 
-// relativeToPeak returns track id -> play count as a percentage of the
-// artist's catalogue peak, clamped at 100.
-func relativeToPeak(items []Item, peak int) map[string]float64 {
+// relativeToDenominator returns track id -> play count as a percentage of the
+// artist's denominator, clamped at 100.
+func relativeToDenominator(items []Item, denominator int) map[string]float64 {
 	out := make(map[string]float64, len(items))
-	if peak <= 0 {
+	if denominator <= 0 {
 		return out
 	}
 	for _, item := range items {
-		score := 100.0 * float64(item.Playcount) / float64(peak)
+		score := 100.0 * float64(item.Playcount) / float64(denominator)
 		if score > 100 {
 			score = 100
 		}
@@ -78,14 +81,14 @@ func relativeToPeak(items []Item, peak int) map[string]float64 {
 }
 
 // Profiles returns track id -> popularity score. An artist with a ListenBrainz
-// catalogue peak scores each owned track against that peak; the rest fall back
-// to an owned-track percentile, only for artists worth ranking.
+// denominator scores each owned track against it; the rest fall back to an
+// owned-track percentile, only for artists worth ranking.
 func Profiles(db *sql.DB) (map[string]float64, error) {
 	rows, err := store.ListenBrainzPopularity(db)
 	if err != nil {
 		return nil, err
 	}
-	peaks, err := store.ArtistPopularity(db)
+	denominators, err := store.ArtistPopularity(db)
 	if err != nil {
 		return nil, err
 	}
@@ -98,8 +101,8 @@ func Profiles(db *sql.DB) (map[string]float64, error) {
 	}
 	out := map[string]float64{}
 	for artist, items := range byArtist {
-		if peak := peaks[artist]; peak > 0 {
-			for id, score := range relativeToPeak(items, peak) {
+		if denom := denominators[artist]; denom.Playcount > 0 {
+			for id, score := range relativeToDenominator(items, denom.Playcount) {
 				out[id] = score
 			}
 			continue

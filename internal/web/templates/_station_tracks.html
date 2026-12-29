@@ -95,10 +95,11 @@
   </div>
   <p class="hint">Post-hoc filter applied after the rules above, like year, length
     and tag ranges. A track's ListenBrainz plays as a percentage of its artist's
-    most played recording across the whole catalogue (clamped to 100). Empty means
-    no bound. Tracks with no popularity profile pass; artists without a catalogue
-    peak fall back to a percentile inside their own tracks, and artists with too
-    few figures, a low ceiling or mostly zero plays are left alone.</p>
+    most played recording (with a ListenBrainz token) or total listens (without
+    one), clamped to 100. Empty means no bound. Tracks with no popularity profile
+    pass; artists without a denominator fall back to a percentile inside their own
+    tracks, and artists with too few figures, a low ceiling or mostly zero plays
+    are left alone.</p>
 </section>
 
 <section class="panel">

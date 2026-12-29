@@ -116,6 +116,10 @@ func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map
 	// into the form that failed validation.
 	view["has_api_key"] = nav.APIKey != ""
 	view["has_password"] = nav.Password != ""
+	lbToken, err := settings.ListenBrainzToken()
+	if err != nil {
+		return nil, err
+	}
 	username, err := auth.CurrentUsername()
 	if err != nil {
 		return nil, err
@@ -130,6 +134,7 @@ func settingsPageData(override *settings.Subsonic, errorMsg, notice string) (map
 	}
 	data := map[string]any{
 		"subsonic":       view,
+		"listenbrainz":   map[string]any{"token_set": lbToken != ""},
 		"admin_username": username,
 		"configured":     configured,
 		"tested":         override != nil && errorMsg == "" && notice != "",
@@ -156,6 +161,9 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, over
 		}
 		if q["saved"] == "admin" {
 			data["saved_admin"] = true
+		}
+		if q["saved"] == "listenbrainz" {
+			data["saved_listenbrainz"] = true
 		}
 	}
 	renderPage(w, r, status, "admin_settings.html", data)
@@ -203,6 +211,47 @@ func handleAdminSettingsSubsonic(w http.ResponseWriter, r *http.Request) {
 	}
 	log.Printf("web: Subsonic server connection saved: %s", rebuildMessage(indexed, counts, pruned))
 	redirectTo(w, "/admin/settings?connected=1", http.StatusSeeOther)
+}
+
+func handleAdminSettingsListenBrainz(w http.ResponseWriter, r *http.Request) {
+	if !parseURLFormOK(w, r) {
+		return
+	}
+	current, err := settings.ListenBrainzToken()
+	if err != nil {
+		serverError(w, r, "could not load settings", err)
+		return
+	}
+	token := strings.TrimSpace(postValue(r, "token"))
+	if postValue(r, "action") == "clear" {
+		token = ""
+	} else if token == "" {
+		token = current
+	}
+	changed, err := settings.SetListenBrainzToken(token)
+	if err != nil {
+		renderSettingsPage(w, r, http.StatusOK, nil, err.Error(), "")
+		return
+	}
+	if changed && token != "" {
+		conn, err := state.Conn()
+		if err != nil {
+			serverError(w, r, "could not load index", err)
+			return
+		}
+		if err := store.InvalidateArtistPopularityTotals(conn); err != nil {
+			log.Printf("web: invalidate artist totals: %v", err)
+		}
+		tracks, err := store.LibrarySize(conn, true)
+		if err != nil {
+			log.Printf("web: library size after ListenBrainz token: %v", err)
+		} else if tracks > 0 {
+			if _, err := jobs.Create(conn, "popularity"); err != nil {
+				log.Printf("web: queue popularity job after ListenBrainz token: %v", err)
+			}
+		}
+	}
+	redirectTo(w, "/admin/settings?saved=listenbrainz", http.StatusSeeOther)
 }
 
 func testSubsonicForm(w http.ResponseWriter, r *http.Request) {
