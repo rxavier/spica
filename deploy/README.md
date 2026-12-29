@@ -347,9 +347,9 @@ credit on the recording, and `album_artist`, the identity everything groups by â
 rules, the guards, counts and genres.
 
 Popularity comes from ListenBrainz and is kept in the index: each track's listen count
-plus its artist's denominator, either the artist's most played recording (with a token)
-or total listens. The ranker does not read it as a model input; stations use it as a
-post-hoc band and the table as a filter (see
+plus the artist's popularity figure: either the artist's most played recording (with a
+token) or total listens. The ranker does not read it as a model input; stations use it
+as a post-hoc band and the table as a filter (see
 [`docs/picker-guards-and-penalties.md`](../docs/picker-guards-and-penalties.md)).
 
 ## State and backups

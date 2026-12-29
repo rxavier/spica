@@ -3035,7 +3035,7 @@ func TestListenBrainzTokenSettings(t *testing.T) {
 	}
 	rec = e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "How this is measured:") ||
-		!strings.Contains(rec.Body.String(), "of the artist&#39;s total listens") {
+		!strings.Contains(rec.Body.String(), "artist&#39;s total listens") {
 		t.Fatalf("station popularity measure (total) => %d %s", rec.Code, rec.Body.String())
 	}
 	rec = e.do(http.MethodPost, "/admin/settings/listenbrainz",
@@ -3053,7 +3053,7 @@ func TestListenBrainzTokenSettings(t *testing.T) {
 	if token, err := settings.ListenBrainzToken(); err != nil || token != "lb-secret" {
 		t.Fatalf("saved token = %q, %v", token, err)
 	}
-	if entries, err := store.ArtistPopularity(conn); err != nil || len(entries) != 0 {
+	if entries, err := store.ArtistPopularity(conn, store.ArtistDenominatorTotal); err != nil || len(entries) != 0 {
 		t.Fatalf("totals were not invalidated: %v, %v", entries, err)
 	}
 	if pending, err := store.PendingJob(conn, "popularity"); err != nil || pending == nil {
@@ -3067,7 +3067,7 @@ func TestListenBrainzTokenSettings(t *testing.T) {
 	}
 	rec = e.do(http.MethodGet, "/admin/stations/example", "", "", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "How this is measured:") ||
-		!strings.Contains(rec.Body.String(), "of the artist&#39;s top recording") {
+		!strings.Contains(rec.Body.String(), "artist&#39;s top recording") {
 		t.Fatalf("station popularity measure (peak) => %d %s", rec.Code, rec.Body.String())
 	}
 	// A blank token keeps the saved value; remove clears it.
@@ -3080,14 +3080,30 @@ func TestListenBrainzTokenSettings(t *testing.T) {
 	if token, _ := settings.ListenBrainzToken(); token != "lb-secret" {
 		t.Fatalf("blank token changed saved value: %q", token)
 	}
+	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
+		Artist: "Band", Denominator: store.ArtistDenominatorPeak,
+		Playcount: 500, Source: "listenbrainz", FetchedAt: 2,
+	}}); err != nil {
+		t.Fatal(err)
+	}
 	rec = e.do(http.MethodPost, "/admin/settings/listenbrainz",
 		url.Values{"action": {"clear"}}.Encode(),
 		"application/x-www-form-urlencoded", cookie)
-	if rec.Code != 303 {
-		t.Fatalf("clear token => %d %s", rec.Code, rec.Body.String())
+	if rec.Code != 303 || rec.Header().Get("Location") != "/admin/settings?saved=listenbrainz_removed" {
+		t.Fatalf("clear token => %d %q %s", rec.Code, rec.Header().Get("Location"), rec.Body.String())
 	}
 	if token, _ := settings.ListenBrainzToken(); token != "" {
 		t.Fatalf("cleared token = %q", token)
+	}
+	if entries, err := store.ArtistPopularity(conn, store.ArtistDenominatorPeak); err != nil || len(entries) != 0 {
+		t.Fatalf("peak rows survived token removal: %v, %v", entries, err)
+	}
+	if requested, err := store.Meta(conn, store.PopularityRefreshMeta, ""); err != nil || requested != "1" {
+		t.Fatalf("refresh request after clear = %q, %v", requested, err)
+	}
+	rec = e.do(http.MethodGet, "/admin/settings?saved=listenbrainz_removed", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "ListenBrainz token removed") {
+		t.Fatalf("settings page after remove => %d %s", rec.Code, rec.Body.String())
 	}
 }
 

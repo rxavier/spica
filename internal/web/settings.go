@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/rxavier/spica/internal/auth"
@@ -165,6 +166,9 @@ func renderSettingsPage(w http.ResponseWriter, r *http.Request, status int, over
 		if q["saved"] == "listenbrainz" {
 			data["saved_listenbrainz"] = true
 		}
+		if q["saved"] == "listenbrainz_removed" {
+			data["saved_listenbrainz_removed"] = true
+		}
 	}
 	renderPage(w, r, status, "admin_settings.html", data)
 }
@@ -233,25 +237,41 @@ func handleAdminSettingsListenBrainz(w http.ResponseWriter, r *http.Request) {
 		renderSettingsPage(w, r, http.StatusOK, nil, err.Error(), "")
 		return
 	}
-	if changed && token != "" {
+	if changed {
 		conn, err := state.Conn()
 		if err != nil {
 			serverError(w, r, "could not load index", err)
 			return
 		}
-		if err := store.InvalidateArtistPopularityTotals(conn); err != nil {
-			log.Printf("web: invalidate artist totals: %v", err)
-		}
 		tracks, err := store.LibrarySize(conn, true)
 		if err != nil {
-			log.Printf("web: library size after ListenBrainz token: %v", err)
-		} else if tracks > 0 {
+			serverError(w, r, "could not count the library", err)
+			return
+		}
+		if tracks > 0 {
+			denominator := store.ArtistDenominatorTotal
+			if token != "" {
+				denominator = store.ArtistDenominatorPeak
+			}
+			if err := store.ResetArtistPopularity(conn, denominator); err != nil {
+				serverError(w, r, "could not reset popularity figures", err)
+				return
+			}
 			if _, err := jobs.Create(conn, "popularity"); err != nil {
-				log.Printf("web: queue popularity job after ListenBrainz token: %v", err)
+				serverError(w, r, "could not queue the popularity refresh", err)
+				return
 			}
 		}
 	}
-	redirectTo(w, "/admin/settings?saved=listenbrainz", http.StatusSeeOther)
+	saved := "listenbrainz"
+	if token == "" {
+		saved = "listenbrainz_removed"
+	}
+	q := url.Values{"saved": {saved}}
+	if postValue(r, "setup") == "1" {
+		q.Set("setup", "1")
+	}
+	redirectTo(w, "/admin/settings?"+q.Encode(), http.StatusSeeOther)
 }
 
 func testSubsonicForm(w http.ResponseWriter, r *http.Request) {

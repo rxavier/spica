@@ -16,6 +16,7 @@ import (
 	"database/sql"
 	"sort"
 
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/store"
 )
 
@@ -88,7 +89,15 @@ func Profiles(db *sql.DB) (map[string]float64, error) {
 	if err != nil {
 		return nil, err
 	}
-	denominators, err := store.ArtistPopularity(db)
+	token, err := settings.ListenBrainzToken()
+	if err != nil {
+		return nil, err
+	}
+	denominator := store.ArtistDenominatorTotal
+	if token != "" {
+		denominator = store.ArtistDenominatorPeak
+	}
+	denominators, err := store.ArtistPopularity(db, denominator)
 	if err != nil {
 		return nil, err
 	}

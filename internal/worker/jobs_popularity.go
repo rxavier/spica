@@ -44,6 +44,9 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
+	if err := store.SetMeta(conn, store.PopularityRefreshMeta, ""); err != nil {
+		return nil, err
+	}
 	denominator, token, err := popularityDenominator()
 	if err != nil {
 		return nil, err
@@ -118,9 +121,59 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		"artists": len(artists), "artist_figures": artistFigures,
 	}
 	if total == 0 && len(artists) == 0 {
-		result["note"] = "every track with an id has a popularity figure and every artist a denominator"
+		result["note"] = "every track with an id has a popularity figure and every artist a popularity figure"
 	}
 	return result, nil
+}
+
+type artistLookupFailures struct {
+	failed, requests, streak int
+}
+
+func (f *artistLookupFailures) ok() { f.streak = 0 }
+
+func (f *artistLookupFailures) fail() {
+	f.failed++
+	f.streak++
+}
+
+func (f *artistLookupFailures) shouldAbort() bool {
+	return f.streak >= popularityFailStreak || (f.requests >= 10 && f.failed*2 > f.requests)
+}
+
+func (f *artistLookupFailures) err() error {
+	if f.failed == 0 {
+		return nil
+	}
+	return fmt.Errorf("popularity: %d of %d artist lookup(s) failed", f.failed, f.requests)
+}
+
+type artistEntryWriter struct {
+	conn    *sql.DB
+	pending []store.ArtistPopularityEntry
+}
+
+func newArtistEntryWriter(conn *sql.DB) *artistEntryWriter {
+	return &artistEntryWriter{conn: conn, pending: make([]store.ArtistPopularityEntry, 0, popularityArtistBatch)}
+}
+
+func (w *artistEntryWriter) add(entry store.ArtistPopularityEntry) error {
+	w.pending = append(w.pending, entry)
+	if len(w.pending) < popularityArtistBatch {
+		return nil
+	}
+	return w.flush()
+}
+
+func (w *artistEntryWriter) flush() error {
+	if len(w.pending) == 0 {
+		return nil
+	}
+	if err := store.ReplaceArtistPopularity(w.conn, w.pending); err != nil {
+		return err
+	}
+	w.pending = w.pending[:0]
+	return nil
 }
 
 func resolveArtistMBID(ctx context.Context, conn *sql.DB, need store.ArtistPopularityNeed) (string, error) {
@@ -139,76 +192,55 @@ func resolveArtistMBID(ctx context.Context, conn *sql.DB, need store.ArtistPopul
 
 func runArtistPeaks(ctx context.Context, conn *sql.DB, artists []store.ArtistPopularityNeed,
 	total int, reporter *progressReporter, log func(string), token string) (int, error) {
-	figures, failed, requests, streak := 0, 0, 0, 0
-	pending := make([]store.ArtistPopularityEntry, 0, popularityArtistBatch)
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		if err := store.ReplaceArtistPopularity(conn, pending); err != nil {
-			return err
-		}
-		pending = pending[:0]
-		return nil
-	}
+	figures := 0
+	failures := &artistLookupFailures{}
+	writer := newArtistEntryWriter(conn)
 	for i, need := range artists {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
-		requests++
+		failures.requests++
 		mbid, err := resolveArtistMBID(ctx, conn, need)
-		if err == nil && mbid != "" {
-			var peak int
-			peak, err = enrich.LBArtistTopContext(ctx, mbid, token)
-			if err == nil {
-				streak = 0
-				pending = append(pending, store.ArtistPopularityEntry{
-					Artist: need.Artist, MBID: mbid, Denominator: store.ArtistDenominatorPeak,
-					Playcount: peak, Source: "listenbrainz", FetchedAt: time.Now().Unix(),
-				})
-				if peak > 0 {
-					figures++
-				}
-			}
-		} else if err == nil {
-			// No MBID even after Subsonic: store a checked miss.
-			streak = 0
-			pending = append(pending, store.ArtistPopularityEntry{
-				Artist: need.Artist, MBID: "", Denominator: store.ArtistDenominatorPeak,
-				Playcount: 0, Source: "listenbrainz", FetchedAt: time.Now().Unix(),
-			})
+		entry := store.ArtistPopularityEntry{
+			Artist: need.Artist, MBID: mbid, Denominator: store.ArtistDenominatorPeak,
+			Source: "listenbrainz", FetchedAt: time.Now().Unix(),
 		}
-		reporter.report(total + i + 1)
+		if err == nil && mbid != "" {
+			entry.Playcount, err = enrich.LBArtistTopContext(ctx, mbid, token)
+			if err == nil && entry.Playcount > 0 {
+				figures++
+			}
+		}
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return 0, ctxErr
 			}
-			failed++
-			streak++
+			failures.fail()
 			log("popularity: artist " + need.Artist + ": " + err.Error())
-			if streak >= popularityFailStreak || (requests >= 10 && failed*2 > requests) {
+			reporter.report(total + i + 1)
+			if failures.shouldAbort() {
 				break
 			}
 			continue
 		}
-		if len(pending) >= popularityArtistBatch {
-			if err := flush(); err != nil {
-				return 0, err
-			}
+		failures.ok()
+		if err := writer.add(entry); err != nil {
+			return 0, err
 		}
+		reporter.report(total + i + 1)
 		if (i+1)%20 == 0 || i+1 == len(artists) {
 			log("popularity artists: " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(artists)) +
 				" (" + strconv.Itoa(figures) + " with a peak)")
 		}
 	}
-	if err := flush(); err != nil {
+	if err := writer.flush(); err != nil {
 		return 0, err
 	}
 	if err := ctx.Err(); err != nil {
 		return 0, err
 	}
-	if failed > 0 {
-		return figures, fmt.Errorf("popularity: %d of %d artist peak lookup(s) failed", failed, requests)
+	if err := failures.err(); err != nil {
+		return figures, err
 	}
 	return figures, nil
 }
@@ -220,31 +252,28 @@ func runArtistTotals(ctx context.Context, conn *sql.DB, artists []store.ArtistPo
 		mbid   string
 		failed bool
 	}
-	items := make([]resolved, len(artists))
-	failed, streak := 0, 0
-	for i, need := range artists {
+	items := make([]resolved, 0, len(artists))
+	failures := &artistLookupFailures{}
+	for _, need := range artists {
 		if err := ctx.Err(); err != nil {
 			return 0, err
 		}
+		failures.requests++
 		mbid, err := resolveArtistMBID(ctx, conn, need)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				return 0, ctxErr
 			}
-			failed++
-			streak++
+			failures.fail()
 			log("popularity: artist " + need.Artist + ": " + err.Error())
-			items[i] = resolved{need: need, failed: true}
-		} else {
-			streak = 0
-			items[i] = resolved{need: need, mbid: mbid}
-		}
-		if streak >= popularityFailStreak {
-			for j := i + 1; j < len(items); j++ {
-				items[j] = resolved{need: artists[j], failed: true}
+			items = append(items, resolved{need: need, failed: true})
+			if failures.shouldAbort() {
+				break
 			}
-			break
+			continue
 		}
+		failures.ok()
+		items = append(items, resolved{need: need, mbid: mbid})
 	}
 	if ctxErr := ctx.Err(); ctxErr != nil {
 		return 0, ctxErr
@@ -278,17 +307,7 @@ func runArtistTotals(ctx context.Context, conn *sql.DB, artists []store.ArtistPo
 	}
 
 	figures := 0
-	pending := make([]store.ArtistPopularityEntry, 0, popularityArtistBatch)
-	flush := func() error {
-		if len(pending) == 0 {
-			return nil
-		}
-		if err := store.ReplaceArtistPopularity(conn, pending); err != nil {
-			return err
-		}
-		pending = pending[:0]
-		return nil
-	}
+	writer := newArtistEntryWriter(conn)
 	for i, item := range items {
 		if err := ctx.Err(); err != nil {
 			return 0, err
@@ -303,31 +322,26 @@ func runArtistTotals(ctx context.Context, conn *sql.DB, artists []store.ArtistPo
 			Source:      "listenbrainz", FetchedAt: time.Now().Unix(),
 		}
 		if item.mbid != "" {
-			row, ok := totals[item.mbid]
-			if !ok {
-				continue
-			}
-			entry.Playcount = row.Playcount
-			if row.Playcount > 0 {
-				figures++
+			if row, ok := totals[item.mbid]; ok {
+				entry.Playcount = row.Playcount
+				if row.Playcount > 0 {
+					figures++
+				}
 			}
 		}
-		pending = append(pending, entry)
-		if len(pending) >= popularityArtistBatch {
-			if err := flush(); err != nil {
-				return 0, err
-			}
+		if err := writer.add(entry); err != nil {
+			return 0, err
 		}
-		if (i+1)%20 == 0 || i+1 == len(artists) {
-			log("popularity artists: " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(artists)) +
+		if (i+1)%20 == 0 || i+1 == len(items) {
+			log("popularity artists: " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(items)) +
 				" (" + strconv.Itoa(figures) + " with a total)")
 		}
 	}
-	if err := flush(); err != nil {
+	if err := writer.flush(); err != nil {
 		return 0, err
 	}
-	if failed > 0 {
-		return figures, fmt.Errorf("popularity: %d of %d artist lookup(s) failed", failed, len(artists))
+	if err := failures.err(); err != nil {
+		return figures, err
 	}
 	return figures, nil
 }

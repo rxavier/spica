@@ -62,8 +62,8 @@
           <div class="bar"><span style="width: {{.coverage.popularity.percent}}%"></span></div>
           <div class="sub">{{.coverage.popularity.known}} of {{.coverage.popularity.total}} tracks</div>
         </td>
-        <td class="sub">A station's min/max popularity band: track plays as a percentage of the artist's top recording (with a ListenBrainz token) or total listens (without one). Artists without a denominator fall back to a percentile within their owned tracks.</td>
-        <td class="sub">ListenBrainz listen counts per recording and each artist's denominator. Tracks without a MusicBrainz id stay unknown.</td>
+        <td class="sub">A station's min/max popularity band: track plays as a percentage of the artist's top recording (with a ListenBrainz token) or total listens (without one). Artists without a popularity figure fall back to a percentile within their owned tracks.</td>
+        <td class="sub">ListenBrainz listen counts per recording and artist popularity figures. Tracks without a MusicBrainz id stay unknown.</td>
         <td class="act">
           <form class="inline" hx-post="/admin/jobs" hx-target="#jobs" hx-swap="innerHTML">
             <input type="hidden" name="kind" value="popularity">

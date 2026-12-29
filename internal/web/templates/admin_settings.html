@@ -18,7 +18,8 @@
 {{if .error}}<p class="flash bad">{{.error}}</p>{{end}}
 {{if .notice}}<p class="flash">{{.notice}}</p>{{end}}
 {{if .saved_admin}}<p class="flash">Admin account updated.</p>{{end}}
-{{if .saved_listenbrainz}}<p class="flash">ListenBrainz token saved.</p>{{end}}
+{{if .saved_listenbrainz}}<p class="flash">ListenBrainz token saved. Popularity will refresh with artist peaks.</p>{{end}}
+{{if .saved_listenbrainz_removed}}<p class="flash">ListenBrainz token removed. Popularity will refresh with artist totals.</p>{{end}}
 
 <section class="panel">
   <h2>Subsonic server connection</h2>
@@ -78,12 +79,13 @@
   <h2>ListenBrainz <span class="sub">optional</span></h2>
   <p class="sub">Popularity comes from ListenBrainz. With a free user token, each track is scored as a percentage of the artist's most played recording; without one, it is scored as a percentage of the artist's total listens.</p>
   <form method="post" action="/admin/settings/listenbrainz">
+    {{if .setup}}<input type="hidden" name="setup" value="1">{{end}}
     <div class="field">
       <label for="listenbrainz_token">user token</label>
       <input type="password" id="listenbrainz_token" name="token"
              placeholder="{{if .listenbrainz.token_set}}saved — leave blank to keep{{else}}optional — leave blank to use artist totals{{end}}"
              autocomplete="off">
-      <p class="hint">Found in your ListenBrainz account settings. Adding a token after totals were fetched refreshes the popularity job with peak-relative figures.</p>
+      <p class="hint">Found in your ListenBrainz account settings. Saving or removing a token resets popularity figures and queues a refresh when a library is present.</p>
     </div>
     <div class="form-actions">
       <button class="primary" type="submit" name="action" value="save">Save token</button>

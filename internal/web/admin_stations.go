@@ -411,16 +411,16 @@ func popularityMeasure() (map[string]any, error) {
 	if token != "" {
 		return map[string]any{
 			"mode":    "peak",
-			"short":   "of the artist's top recording",
+			"short":   "the artist's top recording",
 			"summary": "Track ListenBrainz plays as a percentage of the artist's most played recording across the catalogue (100% = the artist's biggest song).",
-			"note":    "Measured against artist peaks with your ListenBrainz token.",
+			"note":    "Using your ListenBrainz token.",
 		}, nil
 	}
 	return map[string]any{
 		"mode":    "total",
-		"short":   "of the artist's total listens",
+		"short":   "the artist's total listens",
 		"summary": "Track ListenBrainz plays as a percentage of the artist's total ListenBrainz listens across the catalogue (100% = every listen for the artist went to this track).",
-		"note":    "Measured against artist totals because no ListenBrainz token is set; add one in Settings to measure against each artist's top recording instead.",
+		"note":    "Using artist totals because no ListenBrainz token is set; add one to measure against each artist's top recording instead.",
 	}, nil
 }
 

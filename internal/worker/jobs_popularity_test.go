@@ -145,7 +145,7 @@ func TestRunPopularityStoresTrackFiguresAndArtistPeaks(t *testing.T) {
 			t.Fatalf("%s auth = %q", mbid, auth)
 		}
 	}
-	peaks, err := store.ArtistPopularity(conn)
+	peaks, err := store.ArtistPopularity(conn, store.ArtistDenominatorPeak)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestRunPopularityUsesArtistTotalsWithoutTokenThenUpgradesToPeaks(t *testing
 	if totalCalls != 1 || topCalls != 0 {
 		t.Fatalf("calls total=%d top=%d", totalCalls, topCalls)
 	}
-	denoms, err := store.ArtistPopularity(conn)
+	denoms, err := store.ArtistPopularity(conn, store.ArtistDenominatorTotal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -250,7 +250,7 @@ func TestRunPopularityUsesArtistTotalsWithoutTokenThenUpgradesToPeaks(t *testing
 	if _, err := settings.SetListenBrainzToken("lb-token"); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.InvalidateArtistPopularityTotals(conn); err != nil {
+	if err := store.ResetArtistPopularity(conn, store.ArtistDenominatorPeak); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := RunPopularity(context.Background(), conn, job.ID, nil); err != nil {
@@ -259,13 +259,64 @@ func TestRunPopularityUsesArtistTotalsWithoutTokenThenUpgradesToPeaks(t *testing
 	if topCalls != 2 {
 		t.Fatalf("top calls after token = %d", topCalls)
 	}
-	denoms, err = store.ArtistPopularity(conn)
+	denoms, err = store.ArtistPopularity(conn, store.ArtistDenominatorPeak)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if denoms["Hits"].Playcount != 900000 || denoms["Hits"].Denominator != store.ArtistDenominatorPeak ||
 		denoms["Pinned"].Playcount != 250 || denoms["Pinned"].Denominator != store.ArtistDenominatorPeak {
 		t.Fatalf("peaks after token = %v", denoms)
+	}
+}
+
+func TestRunPopularityTotalsOmittedMBIDStoresCheckedMiss(t *testing.T) {
+	isolatePopularitySettings(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/1/popularity/recording":
+			_, _ = w.Write([]byte(`[{"recording_mbid":"rec-1","total_listen_count":100}]`))
+		case "/1/popularity/artist":
+			_, _ = w.Write([]byte(`[]`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+	defer isolatePopularityProviders(t, srv.URL)()
+
+	conn, err := library.Connect(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "t1", URI: "http://n/stream?id=t1", Title: "Song", Artist: "Ghost",
+			AlbumArtist: "Ghost", MbzRecording: "rec-1"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RememberMBID(conn, "Ghost", "ghost-mbid", "test", 1); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := jobs.Create(conn, "popularity"); err != nil {
+		t.Fatal(err)
+	}
+	job, err := jobs.Claim(conn)
+	if err != nil || job == nil {
+		t.Fatalf("claim: %v %v", job, err)
+	}
+	if _, err := RunPopularity(context.Background(), conn, job.ID, nil); err != nil {
+		t.Fatalf("RunPopularity: %v", err)
+	}
+	denoms, err := store.ArtistPopularity(conn, store.ArtistDenominatorTotal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if entry, ok := denoms["Ghost"]; !ok || entry.Playcount != 0 {
+		t.Fatalf("omitted MBID miss = %v", denoms)
+	}
+	if missing, err := MissingPopularity(conn); err != nil || missing != 0 {
+		t.Fatalf("missing after omitted MBID = %d, %v", missing, err)
 	}
 }
 
@@ -309,7 +360,7 @@ func TestRunPopularityMissingMBIDStoresCheckedMiss(t *testing.T) {
 	if _, err := RunPopularity(context.Background(), conn, job.ID, nil); err != nil {
 		t.Fatalf("RunPopularity: %v", err)
 	}
-	denoms, err := store.ArtistPopularity(conn)
+	denoms, err := store.ArtistPopularity(conn, store.ArtistDenominatorTotal)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -331,7 +382,7 @@ func TestRunPopularityMissingMBIDStoresCheckedMiss(t *testing.T) {
 	if _, err := RunPopularity(context.Background(), conn, job.ID, nil); err != nil {
 		t.Fatalf("RunPopularity retry: %v", err)
 	}
-	denoms, err = store.ArtistPopularity(conn)
+	denoms, err = store.ArtistPopularity(conn, store.ArtistDenominatorTotal)
 	if err != nil {
 		t.Fatal(err)
 	}

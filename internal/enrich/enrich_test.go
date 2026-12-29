@@ -786,6 +786,9 @@ func TestLBArtistTop(t *testing.T) {
 	if err != nil || empty != 0 || calls != 1 {
 		t.Fatalf("empty mbid = %d, %v calls=%d", empty, err, calls)
 	}
+	if got, err := LBArtistTopContext(context.Background(), "artist-1", ""); err == nil || got != 0 {
+		t.Fatalf("missing token = %d, %v", got, err)
+	}
 
 	// A malformed 200 must be an error, not a cached zero peak.
 	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

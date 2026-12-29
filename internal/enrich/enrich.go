@@ -661,7 +661,7 @@ func SubsonicArtistMBIDContext(ctx context.Context, artistID string) (string, er
 	return strOrEmpty(artist["musicBrainzId"]), nil
 }
 
-// ListenCount is one recording's ListenBrainz popularity figures.
+// ListenCount is one recording's or artist's ListenBrainz popularity figures.
 type ListenCount struct {
 	Playcount int    `json:"playcount"`
 	Users     int    `json:"users"`
@@ -723,7 +723,7 @@ func LBArtistTotalsContext(ctx context.Context, mbids []string) (map[string]List
 		if mbid == "" {
 			continue
 		}
-		count := 0
+		count, users := 0, 0
 		if v := row["total_listen_count"]; v != nil {
 			n, ok := jsonInt(v)
 			if !ok {
@@ -731,9 +731,16 @@ func LBArtistTotalsContext(ctx context.Context, mbids []string) (map[string]List
 			}
 			count = n
 		}
+		if v := row["total_user_count"]; v != nil {
+			n, ok := jsonInt(v)
+			if !ok {
+				return out, fmt.Errorf("listenbrainz artist totals for %s: invalid total_user_count %v", mbid, v)
+			}
+			users = n
+		}
 		out[mbid] = ListenCount{
 			Playcount: count,
-			Users:     intVal(row["total_user_count"]),
+			Users:     users,
 			Source:    "listenbrainz",
 		}
 	}
@@ -748,13 +755,14 @@ func LBArtistTopContext(ctx context.Context, artistMBID, token string) (int, err
 	if artistMBID == "" {
 		return 0, nil
 	}
-	headers := map[string]string{}
-	if token != "" {
-		headers["Authorization"] = "Token " + token
+	if token == "" {
+		return 0, errors.New("listenbrainz top recordings requires a token")
 	}
 	rawURL := strings.TrimRight(ListenBrainzArtistTopURL, "/") + "/" + url.PathEscape(artistMBID)
 	raw, err := HTTPJSONContext(ctx, rawURL, RequestOptions{
-		Headers: headers, Timeout: 40 * time.Second, Attempts: 1,
+		Headers:  map[string]string{"Authorization": "Token " + token},
+		Timeout:  40 * time.Second,
+		Attempts: 1,
 	})
 	if err != nil {
 		return 0, err

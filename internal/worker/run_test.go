@@ -51,3 +51,29 @@ func TestFollowupsQueueOnlyOnGrowthAndRetry(t *testing.T) {
 		t.Fatal("grown backlog should queue")
 	}
 }
+
+func TestQueueFollowupsHonorsPopularityRefreshRequest(t *testing.T) {
+	conn, err := library.Connect(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	oldFollow := Followups
+	Followups = nil
+	defer func() { Followups = oldFollow }()
+	oldAnalysisFlag := config.Analysis
+	config.Analysis = false
+	defer func() { config.Analysis = oldAnalysisFlag }()
+	if err := store.SetMeta(conn, store.PopularityRefreshMeta, "1"); err != nil {
+		t.Fatal(err)
+	}
+	if !QueueFollowups(conn, map[string]int{}) {
+		t.Fatal("refresh request did not queue a popularity job")
+	}
+	if pending, _ := store.PendingJob(conn, "popularity"); pending == nil {
+		t.Fatal("popularity job not queued")
+	}
+	if QueueFollowups(conn, map[string]int{}) {
+		t.Fatal("pending popularity job should prevent a duplicate queue")
+	}
+}

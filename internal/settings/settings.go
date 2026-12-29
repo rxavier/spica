@@ -1,6 +1,7 @@
 // Package settings stores the operator's settings in state/settings.json:
-// the admin account and the Subsonic server connection. index.db is disposable,
-// so nothing that must survive a rebuild lives there.
+// the admin account, the Subsonic server connection and the optional
+// ListenBrainz token. index.db is disposable, so nothing that must survive a
+// rebuild lives there.
 package settings
 
 import (

@@ -8,10 +8,23 @@ import (
 	"reflect"
 	"testing"
 
+	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/store"
 )
+
+func isolatePopularitySettings(t *testing.T) {
+	t.Helper()
+	oldState := config.StateDir
+	config.StateDir = t.TempDir()
+	settings.ResetCache()
+	t.Cleanup(func() {
+		config.StateDir = oldState
+		settings.ResetCache()
+	})
+}
 
 func newPopularityDB(t *testing.T, tracks []model.Track, rows []store.PopularityEntry) *sql.DB {
 	t.Helper()
@@ -81,6 +94,7 @@ func TestPercentiles(t *testing.T) {
 }
 
 func TestProfilesInsideArtistAndTies(t *testing.T) {
+	isolatePopularitySettings(t)
 	tracks, rows := seed("Band", []int{0, 100, 200, 300, 400}, "listenbrainz")
 	conn := newPopularityDB(t, tracks, rows)
 	rank, err := Profiles(conn)
@@ -102,6 +116,10 @@ func TestProfilesInsideArtistAndTies(t *testing.T) {
 }
 
 func TestProfilesRelativeToArtistPeak(t *testing.T) {
+	isolatePopularitySettings(t)
+	if _, err := settings.SetListenBrainzToken("lb-token"); err != nil {
+		t.Fatal(err)
+	}
 	tracks, rows := seed("Band", []int{0, 100, 200, 300, 400}, "listenbrainz")
 	conn := newPopularityDB(t, tracks, rows)
 	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
@@ -156,7 +174,10 @@ func TestProfilesRelativeToArtistPeak(t *testing.T) {
 	}
 
 	// Total-denominator scores use the same percentage formula without
-	// collapsing into a within-owned percentile.
+	// collapsing into a within-owned percentile, and peak rows are ignored.
+	if _, err := settings.SetListenBrainzToken(""); err != nil {
+		t.Fatal(err)
+	}
 	totalTracks, totalRows := seed("Total", []int{0, 100, 200}, "listenbrainz")
 	conn = newPopularityDB(t, totalTracks, totalRows)
 	if err := store.ReplaceArtistPopularity(conn, []store.ArtistPopularityEntry{{
@@ -186,6 +207,7 @@ func TestProfilesRelativeToArtistPeak(t *testing.T) {
 }
 
 func TestProfilesGuards(t *testing.T) {
+	isolatePopularitySettings(t)
 	t.Run("too few figures", func(t *testing.T) {
 		tracks, rows := seed("Band", []int{0, 100, 200, 300}, "listenbrainz")
 		conn := newPopularityDB(t, tracks, rows)
