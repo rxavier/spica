@@ -24,6 +24,11 @@
     return document.querySelector("[data-player]");
   }
 
+  // htmx morphing reuses the bar element but drops its data attributes, so the
+  // "already wired" marker lives off the DOM; otherwise every swap adds another
+  // click listener and one stop click stops and then restarts the stream.
+  const wiredBars = new WeakSet();
+
   function setPill(text, cls) {
     const bar = playerbar();
     const pill = bar?.querySelector(".pill");
@@ -344,8 +349,8 @@
   // behind: the listener survives on the bar itself.
   function wireBar() {
     const bar = playerbar();
-    if (!bar || bar.dataset.wired === "1") return;
-    bar.dataset.wired = "1";
+    if (!bar || wiredBars.has(bar)) return;
+    wiredBars.add(bar);
     bar.addEventListener("click", (event) => {
       if (!event.target.closest(".play")) return;
       if (isPlaying()) stop(); else listen();
@@ -468,7 +473,7 @@
     restoreSettings();
     syncCover();
     if (!isPlaying()) restArc();
-    bar.dataset.ready = "1";
+    window.spicaPlayerReady = true;
     if (!current) {
       current = bar.dataset.station;
       // No autoplay. Landing only preloads the mount; the listener decides.
@@ -488,6 +493,13 @@
   });
   stream.addEventListener("pause", () => {
     if (swapping || reconnecting) return;
+    // A pause not initiated by stop() (Chrome's media controls or a media key)
+    // is still the listener stopping: without wanted=false the heartbeat timer
+    // would reconnect behind them a few seconds later.
+    if (playing && wanted) {
+      stop();
+      return;
+    }
     playing = false;
     setPill("off air");
     stopAnimation();
