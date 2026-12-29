@@ -59,7 +59,7 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 			"include_albums": []any{"alb1", "alb2"}, "exclude_albums": []any{"alb2"},
 			"year_from": "1990", "year_to": nil,
 			"max_duration": 0, "min_duration": nil,
-			"min_popularity": "10", "max_popularity": "90",
+			"min_popularity": "10.5", "max_popularity": "90.25",
 			"tag_ranges": map[string]any{
 				"valence":  map[string]any{"min": "0.2", "max": 0.8},
 				"loudness": map[string]any{"min": -3, "max": -10},
@@ -103,7 +103,7 @@ func TestStationParsingCoercionsAndDefaults(t *testing.T) {
 	if st.MinDuration != nil || st.MaxDuration == nil || *st.MaxDuration != 0 {
 		t.Fatalf("duration coercion: %v %v", st.MinDuration, st.MaxDuration)
 	}
-	if st.MinPopularity == nil || *st.MinPopularity != 10 || st.MaxPopularity == nil || *st.MaxPopularity != 90 {
+	if st.MinPopularity == nil || *st.MinPopularity != 10.5 || st.MaxPopularity == nil || *st.MaxPopularity != 90.25 {
 		t.Fatalf("popularity coercion: %v %v", st.MinPopularity, st.MaxPopularity)
 	}
 	if r, ok := st.TagRanges["valence"]; !ok || r.Min == nil || *r.Min != 0.2 || r.Max == nil || *r.Max != 0.8 {
