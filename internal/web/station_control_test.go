@@ -1,8 +1,10 @@
 package web
 
 import (
+	"bufio"
 	"bytes"
 	"encoding/json"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -85,7 +87,7 @@ func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	rec = e.do(http.MethodGet, "/admin/stations/example?tab=queue", "", "", cookie)
 	page := rec.Body.String()
 	for _, want := range []string{"Skip now", "Energy up", "Energy down", "Change style",
-		"Active: Energy up", "A — One", "Clear directive"} {
+		"also skip current", "already queued track", "Active: Energy up", "A — One", "Clear directive"} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("queue page missing %q", want)
 		}
@@ -93,7 +95,7 @@ func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	rec = e.do(http.MethodGet, "/admin/stations", "", "", cookie)
 	list := rec.Body.String()
 	for _, want := range []string{"Skip now", "Energy up", "Energy down", "Change style",
-		"Directive: Energy up", "A — One"} {
+		"also skip current", "Directive: Energy up", "A — One"} {
 		if !strings.Contains(list, want) {
 			t.Fatalf("stations page missing %q", want)
 		}
@@ -370,6 +372,242 @@ func TestSyntheticSkipNowReplacesPickAndReanchorsDirective(t *testing.T) {
 	}
 }
 
+func TestLiveSkipPromotesQueuedTrackWithoutPicking(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	addr, sent := startTelnetWithLog(t, map[string]string{
+		"q_example.queue":        "42",
+		"request.metadata 42":    `initial_uri="http://subsonic/rest/stream?id=tqueued"`,
+		"out_example_mp3.status": "on",
+		"out_example_mp3.skip":   "Done",
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	seedTrack(t, conn, "tqueued", "Queued", "Q", "Record", 2021, 200)
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:00:00Z", "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
+	})
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/skip/example", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("skip => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if pyStr(body["id"]) != "tqueued" || pyStr(body["why"]) != "Queued" || body["cut"] != true || body["queued"] != true {
+		t.Fatalf("skip response = %v (%s)", body, rec.Body.String())
+	}
+	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
+	if len(history) != 2 || history[1]["id"] != "t1" || history[1]["skipped"] != true {
+		t.Fatalf("history after queued skip = %v", history)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "history", "example.picks.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("queued skip wrote a pick: %v", err)
+	}
+	for _, line := range sent() {
+		if strings.HasPrefix(line, "q_example.remove") {
+			t.Fatalf("queued skip removed the waiting request: %v", sent())
+		}
+	}
+	foundSkip := false
+	for _, line := range sent() {
+		if line == "out_example_mp3.skip" {
+			foundSkip = true
+		}
+	}
+	if !foundSkip {
+		t.Fatalf("mixer skip was not sent: %v", sent())
+	}
+}
+
+func TestDirectiveWithSkipCutsToItsFirstPick(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	queuePath := filepath.Join(e.state, "queue", "example.txt")
+	addr := startTelnetFunc(t, func(line string) string {
+		uri := ""
+		if data, err := os.ReadFile(queuePath); err == nil {
+			uri = strings.TrimSpace(string(data))
+		}
+		switch line {
+		case "q_example.queue":
+			if uri == "" {
+				return " "
+			}
+			return "42"
+		case "request.metadata 42":
+			if uri == "" {
+				return `initial_uri=""`
+			}
+			return `initial_uri="` + strings.ReplaceAll(uri, `"`, `\"`) + `"`
+		case "q_example.remove 42":
+			return "Done"
+		case "out_example_mp3.status":
+			return "on"
+		case "out_example_mp3.skip":
+			return "Done"
+		}
+		return "ERROR unknown"
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	ids := []string{"tprev", "t0", "tqueued"}
+	energies := []float32{0.5, 0.10, 0.99}
+	seedTrack(t, conn, "tprev", "Before", "P", "Record", 2014, 200)
+	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
+	seedTrack(t, conn, "tqueued", "Goats in Trees", "Foster the People", "Record", 2014, 200)
+	for i := 0; i < 30; i++ {
+		id := "cand" + string(rune('a'+i))
+		ids = append(ids, id)
+		energies = append(energies, float32(i+1)/31)
+		seedTrack(t, conn, id, "Song "+id, "Artist "+id, "Record", 2014, 200)
+	}
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	version := features.TagVersion("test")
+	for i, id := range ids {
+		var values [tags.TargetCount]float32
+		values[tags.TargetEnergy] = energies[i]
+		values[tags.TargetValence] = 0.5
+		values[tags.TargetDanceability] = 0.5
+		if err := features.SaveTags(featConn, id, values, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:00:00Z", "id": "tprev", "title": "Before", "artist": "P", "source": "picker", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "picker", "why": "Ranker"},
+	})
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	if ok, err := queue.Push(st, "http://subsonic/rest/stream?id=tqueued", "Goats in Trees — Foster the People"); err != nil || !ok {
+		t.Fatalf("queue waiting track: ok=%v err=%v", ok, err)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/stations/example/control",
+		"action=energy&direction=up&skip=1", "application/x-www-form-urlencoded", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Pick directive set and current track skipped.") ||
+		!strings.Contains(rec.Body.String(), "3 picks left") {
+		t.Fatalf("directive+skip => %d %s", rec.Code, rec.Body.String())
+	}
+	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
+	if history[len(history)-1]["id"] != "t0" || history[len(history)-1]["skipped"] != true {
+		t.Fatalf("history after directive+skip = %v", history)
+	}
+	picks, err := os.ReadFile(filepath.Join(e.state, "history", "example.picks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pickLines := strings.Split(strings.TrimSpace(string(picks)), "\n")
+	if len(pickLines) != 1 {
+		t.Fatalf("directive+skip wrote %d picks, want 1:\n%s", len(pickLines), picks)
+	}
+	var last map[string]any
+	if err := json.Unmarshal([]byte(pickLines[0]), &last); err != nil {
+		t.Fatal(err)
+	}
+	if last["reason"] != "Energy up" {
+		t.Fatalf("directive pick reason = %v", last["reason"])
+	}
+	dir, err := directive.Load(st)
+	if err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 || dir.ReferenceID != "tprev" {
+		t.Fatalf("directive after skip = %+v, %v", dir, err)
+	}
+}
+
+func TestDirectiveWithSkipAPIReportsPostSkipDirective(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	queuePath := filepath.Join(e.state, "queue", "example.txt")
+	addr := startTelnetFunc(t, func(line string) string {
+		uri := ""
+		if data, err := os.ReadFile(queuePath); err == nil {
+			uri = strings.TrimSpace(string(data))
+		}
+		switch line {
+		case "q_example.queue":
+			if uri == "" {
+				return " "
+			}
+			return "42"
+		case "request.metadata 42":
+			if uri == "" {
+				return `initial_uri=""`
+			}
+			return `initial_uri="` + strings.ReplaceAll(uri, `"`, `\"`) + `"`
+		case "q_example.remove 42":
+			return "Done"
+		case "out_example_mp3.status":
+			return "on"
+		case "out_example_mp3.skip":
+			return "Done"
+		}
+		return "ERROR unknown"
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	ids := []string{"tprev", "t0"}
+	energies := []float32{0.5, 0.10}
+	seedTrack(t, conn, "tprev", "Before", "P", "Record", 2014, 200)
+	seedTrack(t, conn, "t0", "Call Me", "Metronomy", "Record", 2014, 200)
+	for i := 0; i < 20; i++ {
+		id := "cand" + string(rune('a'+i))
+		ids = append(ids, id)
+		energies = append(energies, float32(i+1)/21)
+		seedTrack(t, conn, id, "Song "+id, "Artist "+id, "Record", 2014, 200)
+	}
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	version := features.TagVersion("test")
+	for i, id := range ids {
+		var values [tags.TargetCount]float32
+		values[tags.TargetEnergy] = energies[i]
+		values[tags.TargetValence] = 0.5
+		values[tags.TargetDanceability] = 0.5
+		if err := features.SaveTags(featConn, id, values, version); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:00:00Z", "id": "tprev", "title": "Before", "artist": "P", "source": "picker", "why": "Ranker"},
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Call Me", "artist": "Metronomy", "source": "picker", "why": "Ranker"},
+	})
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up","skip":true}`, "application/json", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("directive+skip API => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ := body["directive"].(map[string]any)
+	if body["cut"] != true || pyStr(body["why"]) != "Energy up" || pyStr(body["id"]) == "" {
+		t.Fatalf("directive+skip API response = %v", body)
+	}
+	if dir == nil || pyStr(dir["reference_id"]) != "tprev" || dir["remaining"] != float64(picker.ContextSize-1) {
+		t.Fatalf("directive+skip API directive = %v (want reference tprev, remaining %d)", body["directive"], picker.ContextSize-1)
+	}
+}
+
 func TestLiveSkipFailureLeavesHistoryUntouched(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	conn := e.conn(t)
@@ -392,4 +630,40 @@ func TestLiveSkipFailureLeavesHistoryUntouched(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.state, "queue", "example.txt")); !os.IsNotExist(err) {
 		t.Fatalf("failed skip queued a track: %v", err)
 	}
+}
+
+func startTelnetFunc(t *testing.T, reply func(string) string) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				reader := bufio.NewReader(conn)
+				for {
+					line, err := reader.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					r := reply(line)
+					if r == "" {
+						r = "ERROR unknown"
+					}
+					if _, err := conn.Write([]byte(r + "\r\nEND\r\n")); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String()
 }

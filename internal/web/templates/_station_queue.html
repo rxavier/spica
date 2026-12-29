@@ -14,15 +14,20 @@
       No active directive. Energy and style changes apply to the next {{$view.stick_picks}} picks from the track on air.
     {{end}}
   </div>
+  <div class="sub">Skip now moves to the already queued track, or picks one if nothing is waiting.</div>
   <div class="queue-actions">
     <button type="button" class="danger" hx-post="/admin/stations/{{$view.station.id}}/control"
             hx-vals='{"action":"skip"}' hx-target="#queue-view" hx-swap="innerHTML">Skip now</button>
+    <label class="inline-check"><input type="checkbox" id="directive-skip" name="skip" value="1"> also skip current (Energy/Style)</label>
     <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
-            hx-vals='{"action":"energy","direction":"up"}' hx-target="#queue-view" hx-swap="innerHTML">Energy up</button>
+            hx-vals='{"action":"energy","direction":"up"}' hx-include="#directive-skip"
+            hx-target="#queue-view" hx-swap="innerHTML">Energy up</button>
     <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
-            hx-vals='{"action":"energy","direction":"down"}' hx-target="#queue-view" hx-swap="innerHTML">Energy down</button>
+            hx-vals='{"action":"energy","direction":"down"}' hx-include="#directive-skip"
+            hx-target="#queue-view" hx-swap="innerHTML">Energy down</button>
     <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
-            hx-vals='{"action":"style"}' hx-target="#queue-view" hx-swap="innerHTML">Change style</button>
+            hx-vals='{"action":"style"}' hx-include="#directive-skip"
+            hx-target="#queue-view" hx-swap="innerHTML">Change style</button>
     {{if $view.directive}}
       <button type="button" hx-post="/admin/stations/{{$view.station.id}}/control"
               hx-vals='{"action":"clear"}' hx-target="#queue-view" hx-swap="innerHTML">Clear directive</button>

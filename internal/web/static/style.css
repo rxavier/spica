@@ -877,7 +877,9 @@ details summary { cursor: pointer; }
 .deletebar .sub { margin: 0; }
 
 /* --- admin pick controls and the pick log on the queue tab ------------------ */
-.queue-controls .queue-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; }
+.inline-check { display: inline-flex; align-items: center; gap: .35rem; font-size: .72rem; color: var(--soft); }
+.inline-check input { margin: 0; accent-color: var(--brass-deep); }
+.queue-controls .queue-actions { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: .8rem; align-items: center; }
 .queue-controls .queue-actions button { font-size: .7rem; padding: .45rem .7rem; margin-left: 0; }
 .station-controls .station-control-buttons button { margin-left: 0; }
 .picklog { margin: .6rem 0 1.6rem; }
