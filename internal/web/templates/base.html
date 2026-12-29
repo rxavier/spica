@@ -69,7 +69,7 @@
     window.addEventListener("load", () => {
       setTimeout(() => {
         const bar = document.querySelector("[data-player]");
-        if (!bar || bar.dataset.ready === "1") return;
+        if (!bar || window.spicaPlayerReady) return;
         const id = bar.dataset.station;
         const audio = document.createElement("audio");
         audio.controls = true;
