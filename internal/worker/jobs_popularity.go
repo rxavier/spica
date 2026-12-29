@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/enrich"
@@ -16,6 +17,7 @@ const (
 	popularityArtistBatch = 50
 	popularityTotalBatch  = 100
 	popularityFailStreak  = 5
+	popularityPeakWorkers = 4
 )
 
 func popularityDenominator() (denominator, token string, err error) {
@@ -176,12 +178,16 @@ func (w *artistEntryWriter) flush() error {
 	return nil
 }
 
-func resolveArtistMBID(ctx context.Context, conn *sql.DB, need store.ArtistPopularityNeed) (string, error) {
+func lookupArtistMBID(ctx context.Context, need store.ArtistPopularityNeed) (string, error) {
 	if need.MBID != "" || need.ArtistID == "" {
 		return need.MBID, nil
 	}
-	mbid, err := enrich.SubsonicArtistMBIDContext(ctx, need.ArtistID)
-	if err != nil || mbid == "" {
+	return enrich.SubsonicArtistMBIDContext(ctx, need.ArtistID)
+}
+
+func resolveArtistMBID(ctx context.Context, conn *sql.DB, need store.ArtistPopularityNeed) (string, error) {
+	mbid, err := lookupArtistMBID(ctx, need)
+	if err != nil || mbid == "" || need.MBID != "" {
 		return mbid, err
 	}
 	if err := enrich.RememberMBID(conn, need.Artist, mbid, "subsonic"); err != nil {
@@ -192,52 +198,121 @@ func resolveArtistMBID(ctx context.Context, conn *sql.DB, need store.ArtistPopul
 
 func runArtistPeaks(ctx context.Context, conn *sql.DB, artists []store.ArtistPopularityNeed,
 	total int, reporter *progressReporter, log func(string), token string) (int, error) {
+	if len(artists) == 0 {
+		return 0, nil
+	}
+	type peakResult struct {
+		need store.ArtistPopularityNeed
+		mbid string
+		peak int
+		err  error
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	jobs := make(chan int)
+	results := make(chan peakResult, len(artists))
+	var wg sync.WaitGroup
+	workers := popularityPeakWorkers
+	if workers > len(artists) {
+		workers = len(artists)
+	}
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if runCtx.Err() != nil {
+					return
+				}
+				need := artists[idx]
+				res := peakResult{need: need}
+				res.mbid, res.err = lookupArtistMBID(runCtx, need)
+				if res.err == nil && res.mbid != "" {
+					res.peak, res.err = enrich.LBArtistTopContext(runCtx, res.mbid, token)
+				}
+				results <- res
+			}
+		}()
+	}
+	go func() {
+		defer close(jobs)
+		for idx := range artists {
+			select {
+			case jobs <- idx:
+			case <-runCtx.Done():
+				return
+			}
+		}
+	}()
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
 	figures := 0
+	processed := 0
+	aborted := false
+	var fatalErr error
 	failures := &artistLookupFailures{}
 	writer := newArtistEntryWriter(conn)
-	for i, need := range artists {
+	for res := range results {
+		if aborted {
+			continue
+		}
 		if err := ctx.Err(); err != nil {
-			return 0, err
+			fatalErr = err
+			aborted = true
+			cancel()
+			continue
 		}
 		failures.requests++
-		mbid, err := resolveArtistMBID(ctx, conn, need)
-		entry := store.ArtistPopularityEntry{
-			Artist: need.Artist, MBID: mbid, Denominator: store.ArtistDenominatorPeak,
-			Source: "listenbrainz", FetchedAt: time.Now().Unix(),
-		}
-		if err == nil && mbid != "" {
-			entry.Playcount, err = enrich.LBArtistTopContext(ctx, mbid, token)
-			if err == nil && entry.Playcount > 0 {
-				figures++
+		processed++
+		if res.mbid != "" && res.need.MBID == "" {
+			if err := enrich.RememberMBID(conn, res.need.Artist, res.mbid, "subsonic"); err != nil {
+				fatalErr = err
+				aborted = true
+				cancel()
+				continue
 			}
 		}
-		if err != nil {
-			if ctxErr := ctx.Err(); ctxErr != nil {
-				return 0, ctxErr
-			}
+		if res.err != nil {
 			failures.fail()
-			log("popularity: artist " + need.Artist + ": " + err.Error())
-			reporter.report(total + i + 1)
+			log("popularity: artist " + res.need.Artist + ": " + res.err.Error())
+			reporter.report(total + processed)
 			if failures.shouldAbort() {
-				break
+				aborted = true
+				cancel()
 			}
 			continue
 		}
 		failures.ok()
-		if err := writer.add(entry); err != nil {
-			return 0, err
+		entry := store.ArtistPopularityEntry{
+			Artist: res.need.Artist, MBID: res.mbid, Denominator: store.ArtistDenominatorPeak,
+			Playcount: res.peak, Source: "listenbrainz", FetchedAt: time.Now().Unix(),
 		}
-		reporter.report(total + i + 1)
-		if (i+1)%20 == 0 || i+1 == len(artists) {
-			log("popularity artists: " + strconv.Itoa(i+1) + "/" + strconv.Itoa(len(artists)) +
+		if res.peak > 0 {
+			figures++
+		}
+		if err := writer.add(entry); err != nil {
+			fatalErr = err
+			aborted = true
+			cancel()
+			continue
+		}
+		reporter.report(total + processed)
+		if processed%20 == 0 || processed == len(artists) {
+			log("popularity artists: " + strconv.Itoa(processed) + "/" + strconv.Itoa(len(artists)) +
 				" (" + strconv.Itoa(figures) + " with a peak)")
 		}
 	}
 	if err := writer.flush(); err != nil {
 		return 0, err
 	}
+	if fatalErr != nil {
+		return figures, fatalErr
+	}
 	if err := ctx.Err(); err != nil {
-		return 0, err
+		return figures, err
 	}
 	if err := failures.err(); err != nil {
 		return figures, err
