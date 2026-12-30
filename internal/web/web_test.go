@@ -2655,7 +2655,7 @@ func TestApplyStationScriptMessages(t *testing.T) {
 	}
 	t.Setenv("SPICA_LIQ", filepath.Join(t.TempDir(), "spica.liq"))
 	oldClose := mixerClose
-	mixerClose = func() { panic("boom") }
+	mixerClose = func() error { panic("boom") }
 	defer func() { mixerClose = oldClose }()
 	if msg := applyStationScript(); msg != "mixer close failed" {
 		t.Fatalf("mixer close failure message = %q", msg)

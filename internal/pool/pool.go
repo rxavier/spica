@@ -397,7 +397,11 @@ func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(st
 			}
 			continue
 		}
-		played := queue.Recent(st, 1)
+		played, err := queue.RecentE(st, 1)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("pool %s: read history: %w", st.ID, err))
+			continue
+		}
 		if len(played) > 0 {
 			last := played[len(played)-1]
 			id := jsonval.MapString(last, "id")
@@ -421,7 +425,10 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 	if sh.ArtistWindow > need {
 		need = sh.ArtistWindow
 	}
-	recent := queue.Recent(station, need)
+	recent, err := queue.RecentE(station, need)
+	if err != nil {
+		return nil, nil, "", fmt.Errorf("read history: %w", err)
+	}
 	entries := make([]map[string]any, len(recent))
 	for i := range recent {
 		entries[i] = recent[len(recent)-1-i]
@@ -472,29 +479,58 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 	return avoid, artists, album, nil
 }
 
-// WritePools rebuilds every station's fallback rotation.
+// WritePools rebuilds every station's fallback rotation. A failure restores
+// the pools already rewritten by this call so a rejected station config cannot
+// leave rotations half-updated.
 func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map[string]int, error) {
 	if log == nil {
 		log = func(string) {}
 	}
+	type poolBackup struct {
+		st      *config.Station
+		data    []byte
+		mode    os.FileMode
+		existed bool
+	}
 	counts := map[string]int{}
-	var errs []error
+	backups := make([]poolBackup, 0, len(stations))
+	restore := func() error {
+		var errs []error
+		for i := len(backups) - 1; i >= 0; i-- {
+			b := backups[i]
+			unlock, err := lockPool(b.st)
+			if err != nil {
+				errs = append(errs, fmt.Errorf("pool %s: restore lock: %w", b.st.ID, err))
+				continue
+			}
+			if b.existed {
+				mode := b.mode
+				if err := atomic.WriteBytes(b.st.PoolFile(), b.data, &mode); err != nil {
+					errs = append(errs, fmt.Errorf("pool %s: restore: %w", b.st.ID, err))
+				}
+			} else if err := os.Remove(b.st.PoolFile()); err != nil && !os.IsNotExist(err) {
+				errs = append(errs, fmt.Errorf("pool %s: remove new pool: %w", b.st.ID, err))
+			}
+			unlock()
+		}
+		return errors.Join(errs...)
+	}
 	for _, st := range stations {
-		count, err := func() (int, error) {
+		count, backup, err := func() (int, poolBackup, error) {
 			unlock, err := lockPool(st)
 			if err != nil {
-				return 0, fmt.Errorf("pool %s: %w", st.ID, err)
+				return 0, poolBackup{}, fmt.Errorf("pool %s: %w", st.ID, err)
 			}
 			defer unlock()
 			rows, _, err := rules.StationMatchWith(conn, st)
 			if err != nil {
-				return 0, fmt.Errorf("pool %s: load rows: %w", st.ID, err)
+				return 0, poolBackup{}, fmt.Errorf("pool %s: load rows: %w", st.ID, err)
 			}
 			known := rows
 			stShape := picker.ShapeOf(known)
 			avoid, recentArtists, lastAlbum, err := recentContext(conn, st, stShape)
 			if err != nil {
-				return 0, fmt.Errorf("pool %s: %w", st.ID, err)
+				return 0, poolBackup{}, fmt.Errorf("pool %s: %w", st.ID, err)
 			}
 			if len(avoid) > 0 {
 				kept := make([]*model.Track, 0, len(rows))
@@ -529,22 +565,39 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 					}
 				}
 			}
+			backup := poolBackup{st: st, mode: 0o644}
+			if data, rerr := os.ReadFile(st.PoolFile()); rerr == nil {
+				backup.data = data
+				backup.existed = true
+				if info, statErr := os.Stat(st.PoolFile()); statErr == nil {
+					backup.mode = info.Mode().Perm()
+				}
+			} else if !os.IsNotExist(rerr) {
+				return 0, poolBackup{}, fmt.Errorf("pool %s: read previous: %w", st.ID, rerr)
+			}
 			uris := make([]string, len(entries))
 			for i, r := range entries {
 				uris[i] = r.URI
 			}
 			if err := rewrite(st, uris); err != nil {
-				return 0, fmt.Errorf("pool %s: write: %w", st.ID, err)
+				return 0, backup, fmt.Errorf("pool %s: write: %w", st.ID, err)
 			}
 			log(fmt.Sprintf("pool %s: %d tracks", st.ID, len(entries)))
-			return len(entries), nil
+			return len(entries), backup, nil
 		}()
 		if err != nil {
 			log(err.Error())
-			errs = append(errs, err)
-			continue
+			if backup.st != nil {
+				backups = append(backups, backup)
+			}
+			if rerr := restore(); rerr != nil {
+				log(rerr.Error())
+				err = errors.Join(err, rerr)
+			}
+			return nil, err
 		}
+		backups = append(backups, backup)
 		counts[st.ID] = count
 	}
-	return counts, errors.Join(errs...)
+	return counts, nil
 }

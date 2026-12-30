@@ -821,6 +821,18 @@ func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (
 	}
 	var result string
 	run := func() error {
+		prevLink := ""
+		prevSymlink := false
+		prevHad := false
+		if info, lerr := os.Lstat(directory); lerr == nil {
+			prevHad = true
+			if info.Mode()&os.ModeSymlink != 0 {
+				prevSymlink = true
+				if resolved, rerr := resolvePath(directory); rerr == nil {
+					prevLink = resolved
+				}
+			}
+		}
 		if revision == "" {
 			base := fmt.Sprintf("https://huggingface.co/%s/resolve/main/", repo)
 			if _, err := fetchWithOpen(directory, base, opts.Files, timeout, log, m.opener()); err != nil {
@@ -840,6 +852,8 @@ func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (
 		if err != nil {
 			return err
 		}
+		adopted := false
+		validated := false
 		if !ready {
 			liveMatches := false
 			if sha != nil && *sha != "" {
@@ -874,6 +888,8 @@ func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (
 				if err := os.Rename(directory, target); err != nil {
 					return err
 				}
+				adopted = true
+				validated = true
 				rememberVerified(filepath.Join(target, WeightsFile), *sha)
 				emitLog(log, fmt.Sprintf("%s: adopted the installed revision %s", kind, revision))
 			} else {
@@ -882,16 +898,18 @@ func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (
 				}
 			}
 		}
-		raw, err := os.ReadFile(filepath.Join(target, ConfigFile))
-		if err != nil {
-			return err
-		}
-		var cfg map[string]any
-		if err := json.Unmarshal(raw, &cfg); err != nil {
-			return err
-		}
-		if _, err := RequireSchema(kind, cfg); err != nil {
-			return err
+		if !validated {
+			raw, err := os.ReadFile(filepath.Join(target, ConfigFile))
+			if err != nil {
+				return err
+			}
+			var cfg map[string]any
+			if err := json.Unmarshal(raw, &cfg); err != nil {
+				return err
+			}
+			if _, err := RequireSchema(kind, cfg); err != nil {
+				return err
+			}
 		}
 		archived := ""
 		if info, err := os.Stat(directory); err == nil && info.IsDir() {
@@ -917,6 +935,30 @@ func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (
 				emitLog(log, fmt.Sprintf("%s: restore archived folder %s: %v", kind, archived, err))
 			}
 		}
+		restorePrevious := func() {
+			if archived != "" {
+				restoreArchived()
+				return
+			}
+			if adopted {
+				_ = os.Remove(directory)
+				if err := os.Rename(target, directory); err != nil {
+					emitLog(log, fmt.Sprintf("%s: restore adopted folder %s: %v", kind, directory, err))
+				}
+				return
+			}
+			if prevSymlink && prevLink != "" {
+				if err := linkPath(directory, prevLink); err != nil {
+					emitLog(log, fmt.Sprintf("%s: restore model link %s: %v", kind, directory, err))
+				}
+				return
+			}
+			if !prevHad {
+				if err := os.Remove(directory); err != nil && !os.IsNotExist(err) {
+					emitLog(log, fmt.Sprintf("%s: remove new model link %s: %v", kind, directory, err))
+				}
+			}
+		}
 		same := false
 		if linfo, lerr := os.Lstat(directory); lerr == nil &&
 			linfo.Mode()&os.ModeSymlink != 0 {
@@ -928,19 +970,21 @@ func (m *Manager) sync(kind, directory string, opts SyncOptions, useLock bool) (
 		}
 		if !same {
 			if err := linkPath(directory, target); err != nil {
-				restoreArchived()
-				return err
-			}
-		}
-		if archived != "" {
-			if err := m.appendHistory(kind, nil, nil, nil, &archived); err != nil {
-				restoreArchived()
+				restorePrevious()
 				return err
 			}
 		}
 		revCopy := revision
 		repoCopy := repo
-		if err := m.appendHistory(kind, &revCopy, &repoCopy, sha, nil); err != nil {
+		rows := make([]historyRow, 0, 2)
+		if archived != "" {
+			rows = append(rows, historyRow{At: m.now().Unix(), Kind: kind, Archived: archived})
+		}
+		rows = append(rows, historyRow{
+			At: m.now().Unix(), Kind: kind, Revision: &revCopy, Repo: &repoCopy, SHA256: sha,
+		})
+		if err := m.appendHistoryRows(rows); err != nil {
+			restorePrevious()
 			return err
 		}
 		result = directory
@@ -972,27 +1016,23 @@ type historyEntry struct {
 	Archived *string `json:"archived"`
 }
 
-func (m *Manager) appendHistory(kind string, revision, repo, sha *string,
-	archived *string) error {
+func (m *Manager) appendHistoryRows(rows []historyRow) error {
+	if len(rows) == 0 {
+		return nil
+	}
 	history := m.historyFile()
 	if err := os.MkdirAll(filepath.Dir(history), 0o755); err != nil {
 		return err
 	}
-	row := historyRow{
-		At:       m.now().Unix(),
-		Kind:     kind,
-		Revision: revision,
-		Repo:     repo,
-		SHA256:   sha,
+	var data []byte
+	for _, row := range rows {
+		encoded, err := json.Marshal(row)
+		if err != nil {
+			return err
+		}
+		data = append(data, encoded...)
+		data = append(data, '\n')
 	}
-	if archived != nil && *archived != "" {
-		row.Archived = *archived
-	}
-	data, err := json.Marshal(row)
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
 	handle, err := os.OpenFile(history, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
@@ -1121,29 +1161,36 @@ func (m *Manager) Rollback(kind string, log func(string)) (string, error) {
 		pin.SHA256 = sha
 		manifest[kind] = pin
 		emitLog(log, fmt.Sprintf("%s: pinning back to %s", kind, pin.Revision))
-		if err := os.MkdirAll(filepath.Dir(m.manifestFile()), 0o755); err != nil {
-			return err
+		manifestPath := m.manifestFile()
+		original, readErr := os.ReadFile(manifestPath)
+		hadManifest := readErr == nil
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return readErr
 		}
-		tmp, err := os.CreateTemp(filepath.Dir(m.manifestFile()), ".manifest-rollback-*")
-		if err != nil {
-			return err
-		}
-		candidate := tmp.Name()
-		_ = tmp.Close()
-		_ = os.Remove(candidate)
-		defer os.Remove(candidate)
-		if err := writeManifestFile(manifest, candidate); err != nil {
-			return err
-		}
-		if _, err := m.sync(kind, m.Current(kind), SyncOptions{
-			Repo:         pin.Repo,
-			Files:        FilesForKind(kind),
-			Log:          log,
-			ManifestPath: candidate,
-		}, false); err != nil {
+		if err := os.MkdirAll(filepath.Dir(manifestPath), 0o755); err != nil {
 			return err
 		}
 		if err := m.writeManifest(manifest); err != nil {
+			return err
+		}
+		restoreManifest := func() error {
+			if !hadManifest {
+				if err := os.Remove(manifestPath); err != nil && !os.IsNotExist(err) {
+					return err
+				}
+				return nil
+			}
+			mode := os.FileMode(0o644)
+			return fsatomic.WriteBytes(manifestPath, original, &mode)
+		}
+		if _, err := m.sync(kind, m.Current(kind), SyncOptions{
+			Repo:  pin.Repo,
+			Files: FilesForKind(kind),
+			Log:   log,
+		}, false); err != nil {
+			if restoreErr := restoreManifest(); restoreErr != nil {
+				return fmt.Errorf("%w (restoring manifest failed: %v)", err, restoreErr)
+			}
 			return err
 		}
 		current = m.Current(kind)

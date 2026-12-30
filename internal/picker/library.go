@@ -4,14 +4,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
-	"strconv"
 	"sync"
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
+	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/mixer"
@@ -93,10 +92,7 @@ func (l *Library) indexStamp() string {
 	}
 	l.stampMu.Unlock()
 
-	stamp := ""
-	if info, err := os.Stat(filepath.Join(config.StateDir, "index.db")); err == nil {
-		stamp = info.ModTime().Format(time.RFC3339Nano) + ":" + strconv.FormatInt(info.Size(), 10)
-	}
+	stamp := db.FileStamp(filepath.Join(config.StateDir, "index.db"))
 	l.stampMu.Lock()
 	l.stampValue = stamp
 	l.stampChecked = time.Now()

@@ -3,6 +3,7 @@ package worker
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strconv"
 
 	"github.com/rxavier/spica/internal/config"
@@ -18,7 +19,7 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	if log == nil {
 		log = func(string) {}
 	}
-	reporter := newProgressReporter(conn, jobID, 2, log)
+	reporter := newProgressReporter(ctx, conn, jobID, 2, log)
 	reporter.report(0)
 	log("refresh: indexing the library")
 	indexed, err := library.RebuildIndex(ctx, conn, log, true)
@@ -27,6 +28,14 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	}
 	reporter.report(1)
 	safe := indexed.Changed && indexed.Failed == 0
+	rollback := func(err error) (map[string]any, error) {
+		if safe {
+			if rerr := library.RollbackIndexMeta(conn, indexed); rerr != nil {
+				return nil, fmt.Errorf("%w (rollback index metadata: %v)", err, rerr)
+			}
+		}
+		return nil, err
+	}
 	pruned := 0
 	if indexed.Failed != 0 {
 		log("refresh: " + strconv.Itoa(indexed.Failed) + " album(s) failed; keeping the analysis store and rotations")
@@ -35,7 +44,7 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	} else {
 		pruned, err = features.PruneLibrary(conn, func(s string) { log(s) })
 		if err != nil {
-			return nil, err
+			return rollback(err)
 		}
 	}
 	if pruned != 0 {
@@ -48,13 +57,13 @@ func RunRefresh(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 	}
 	stations, err := config.LoadStations("")
 	if err != nil {
-		return nil, err
+		return rollback(err)
 	}
 	counts := map[string]int{}
 	if safe {
 		counts, err = pool.WritePools(conn, stations, log)
 		if err != nil {
-			return nil, err
+			return rollback(err)
 		}
 	}
 	reporter.report(2)

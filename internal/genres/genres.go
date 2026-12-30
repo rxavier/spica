@@ -18,6 +18,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"path/filepath"
 	"sort"
@@ -149,6 +150,12 @@ func aliasesLocked(path string) (map[string]string, uint64) {
 	info, err := os.Stat(path)
 	aliasCache.checked = time.Now()
 	if err != nil {
+		if !os.IsNotExist(err) {
+			log.Printf("genres: stat aliases %s: %v", path, err)
+			if aliasCache.loaded && aliasCache.path == path {
+				return aliasCache.aliases, aliasCache.gen
+			}
+		}
 		if !aliasCache.loaded || aliasCache.path != path || aliasCache.exists {
 			aliasCache.path = path
 			aliasCache.loaded = true
@@ -164,7 +171,15 @@ func aliasesLocked(path string) (map[string]string, uint64) {
 		aliasCache.mtime.Equal(info.ModTime()) {
 		return aliasCache.aliases, aliasCache.gen
 	}
-	aliases := parseAliasFile(path)
+	aliases, err := parseAliasFile(path)
+	if err != nil {
+		log.Printf("genres: %v", err)
+		if aliasCache.loaded && aliasCache.path == path && aliasCache.exists {
+			aliasCache.mtime = info.ModTime()
+			return aliasCache.aliases, aliasCache.gen
+		}
+		aliases = map[string]string{}
+	}
 	aliasCache.path = path
 	aliasCache.loaded = true
 	aliasCache.exists = true
@@ -199,15 +214,15 @@ func parseAliasDocument(data []byte, path string) (map[string]any, []any, error)
 	}
 }
 
-func parseAliasFile(path string) map[string]string {
+func parseAliasFile(path string) (map[string]string, error) {
 	out := map[string]string{}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return out
+		return nil, fmt.Errorf("read %s: %w", path, err)
 	}
 	_, rules, err := parseAliasDocument(data, path)
 	if err != nil {
-		return out
+		return nil, err
 	}
 	for _, item := range rules {
 		rule, ok := item.(map[string]any)
@@ -221,7 +236,7 @@ func parseAliasFile(path string) map[string]string {
 		}
 		out[Fold(jsonval.PyString(srcVal))] = strings.TrimSpace(jsonval.PyString(dstVal))
 	}
-	return out
+	return out, nil
 }
 
 // OperatorAliases returns the operator's folded source -> canonical target map,

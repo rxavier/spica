@@ -421,6 +421,30 @@ func TestUnifySpellings(t *testing.T) {
 	}
 }
 
+func TestCorruptAliasFileKeepsLastGoodCache(t *testing.T) {
+	dir := withStateDir(t)
+	oldInterval := aliasCheckInterval
+	defer func() {
+		aliasCheckInterval = oldInterval
+		ResetCache()
+	}()
+	aliasCheckInterval = 0
+	path := filepath.Join(dir, "genre-aliases.json")
+	if err := os.WriteFile(path, []byte(`{"aliases":[{"from":"Post Rock","to":"Art Rock"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := Canonical("Post Rock", true); got != "Art Rock" {
+		t.Fatalf("initial alias = %q", got)
+	}
+	if err := os.WriteFile(path, []byte(`{broken`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	if got := Canonical("Post Rock", true); got != "Art Rock" {
+		t.Fatalf("corrupt alias file dropped the last good cache: %q", got)
+	}
+}
+
 func TestAliasStampCacheRefreshesAfterInterval(t *testing.T) {
 	dir := withStateDir(t)
 	oldInterval := aliasCheckInterval

@@ -30,6 +30,24 @@ type IndexResult struct {
 	Albums  int  `json:"albums"`
 	Failed  int  `json:"failed"`
 	Changed bool `json:"changed"`
+
+	previousMeta map[string]string
+}
+
+// RollbackIndexMeta restores the durability markers RebuildIndex advanced when
+// a later prune or pool rebuild fails, so the next attempt sees the change.
+func RollbackIndexMeta(conn *sql.DB, result IndexResult) error {
+	if result.previousMeta == nil {
+		return nil
+	}
+	return store.WithTx(conn, func(tx *sql.Tx) error {
+		for _, key := range []string{"digest", "last_scan", "scan_failed", "scan_retry_after"} {
+			if err := store.SetMetaTx(tx, key, result.previousMeta[key]); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 type trackMeta struct {
@@ -196,10 +214,17 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 		logf = func(string) {}
 	}
 	now := time.Now().Unix()
-	previous, err := store.Meta(conn, "digest", "")
-	if err != nil {
-		return IndexResult{}, err
+	var err error
+	previousMeta := map[string]string{}
+	for _, key := range []string{"digest", "last_scan", "scan_failed", "scan_retry_after"} {
+		var value string
+		value, err = store.Meta(conn, key, "")
+		if err != nil {
+			return IndexResult{}, err
+		}
+		previousMeta[key] = value
 	}
+	previous := previousMeta["digest"]
 	scanMark := ""
 	if status, serr := subsonic.ScanStatus(ctx); serr == nil {
 		// The mark is taken before paging: a scan that finishes mid-rebuild has
@@ -443,10 +468,11 @@ func RebuildIndex(ctx context.Context, conn *sql.DB, logf func(string), pageErro
 			pruned, strings.Join(details, ", ")))
 	}
 	return IndexResult{
-		Tracks:  len(rows),
-		Albums:  albums,
-		Failed:  failed,
-		Changed: digest != previous,
+		Tracks:       len(rows),
+		Albums:       albums,
+		Failed:       failed,
+		Changed:      digest != previous,
+		previousMeta: previousMeta,
 	}, nil
 }
 

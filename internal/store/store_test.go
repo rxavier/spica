@@ -2,6 +2,7 @@ package store
 
 import (
 	"database/sql"
+	"errors"
 	"math"
 	"os"
 	"path/filepath"
@@ -950,12 +951,12 @@ func TestJobs(t *testing.T) {
 	if err != nil || pending == nil || *pending != id1 {
 		t.Fatalf("pending = %v, %v", pending, err)
 	}
-	claimed, err := ClaimJob(conn, 200)
+	claimed, err := ClaimJob(conn, 200, "worker-a")
 	if err != nil || claimed == nil || claimed.ID != id1 || claimed.Status != "running" ||
 		claimed.StartedAt == nil || *claimed.StartedAt != 200 || claimed.FinishedAt != nil {
 		t.Fatalf("claim = %+v, %v", claimed, err)
 	}
-	claimed2, err := ClaimJob(conn, 201)
+	claimed2, err := ClaimJob(conn, 201, "worker-b")
 	if err != nil || claimed2 == nil || claimed2.ID != id2 {
 		t.Fatalf("second claim = %+v, %v", claimed2, err)
 	}
@@ -966,14 +967,14 @@ func TestJobs(t *testing.T) {
 	if pending == nil || *pending != id1 {
 		t.Fatalf("running job should count pending: %v", pending)
 	}
-	if err := ProgressJob(conn, id1, 5, 10); err != nil {
+	if err := ProgressJob(conn, id1, "worker-a", 5, 10); err != nil {
 		t.Fatal(err)
 	}
 	got, err := GetJob(conn, id1)
 	if err != nil || got.Done != 5 || got.Total != 10 {
 		t.Fatalf("progress = %+v, %v", got, err)
 	}
-	if err := FinishJob(conn, id1, 300, `{"tracks":2}`); err != nil {
+	if err := FinishJob(conn, id1, "worker-a", 300, `{"tracks":2}`); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = GetJob(conn, id1)
@@ -981,7 +982,7 @@ func TestJobs(t *testing.T) {
 		got.Message != "" || got.Result != `{"tracks":2}` {
 		t.Fatalf("finished job = %+v", got)
 	}
-	if err := FailJob(conn, id2, 301, "boom"); err != nil {
+	if err := FailJob(conn, id2, "worker-b", 301, "boom"); err != nil {
 		t.Fatal(err)
 	}
 	got, _ = GetJob(conn, id2)
@@ -1038,11 +1039,26 @@ func TestJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ClaimJob(conn, 501, "worker-b"); err != nil {
+	if claimed, err := ClaimJob(conn, 501, "worker-b"); err != nil || claimed == nil || claimed.ID != id3 {
+		t.Fatalf("reclaim id3 = %+v, %v", claimed, err)
+	}
+	if claimed, err := ClaimJob(conn, 501, "worker-b"); err != nil || claimed == nil || claimed.ID != id4 {
+		t.Fatalf("claim id4 = %+v, %v", claimed, err)
+	}
+	if err := RequeueJob(conn, id4, "worker-b"); err != nil {
 		t.Fatal(err)
 	}
-	if err := RequeueJob(conn, id4); err != nil {
-		t.Fatal(err)
+	if err := RequeueJob(conn, id4, "worker-a"); !errors.Is(err, ErrLeaseNotHeld) {
+		t.Fatalf("stale worker requeue = %v, want lease lost", err)
+	}
+	if err := ProgressJob(conn, id4, "worker-a", 1, 2); !errors.Is(err, ErrLeaseNotHeld) {
+		t.Fatalf("stale worker progress = %v, want lease lost", err)
+	}
+	if err := FinishJob(conn, id4, "worker-a", 501, "{}"); !errors.Is(err, ErrLeaseNotHeld) {
+		t.Fatalf("stale worker finish = %v, want lease lost", err)
+	}
+	if err := FailJob(conn, id4, "worker-a", 501, "no"); !errors.Is(err, ErrLeaseNotHeld) {
+		t.Fatalf("stale worker fail = %v, want lease lost", err)
 	}
 	if got, _ := GetJob(conn, id4); got.Status != "queued" || got.StartedAt != nil {
 		t.Fatalf("explicit requeue = %+v", got)
@@ -1068,6 +1084,38 @@ func TestJobs(t *testing.T) {
 	if err != nil || cov.Total != 1 || cov.GenreKnown != 1 || cov.PopularityKnown != 1 {
 		t.Fatalf("coverage counts = %+v, %v", cov, err)
 	}
+}
+
+func TestAssignTrackLabelWithVetoMatch(t *testing.T) {
+	conn := openIndex(t)
+	if err := ReplaceTracks(conn, []model.Track{sampleTrack("t1")}); err != nil {
+		t.Fatal(err)
+	}
+	if err := VetoLabels(conn, []LabelPair{{TrackID: "t1", Label: "Post-Rock"}}); err != nil {
+		t.Fatal(err)
+	}
+	match := func(label string) bool { return label == "Post-Rock" || label == "Post Rock" }
+	if err := AssignTrackLabelWithVetoMatch(conn, []string{"t1"}, "Post Rock", "manual", match); err != nil {
+		t.Fatal(err)
+	}
+	vetoes, err := queryVetoesForTest(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vetoes) != 0 {
+		t.Fatalf("matching veto survived assignment: %v", vetoes)
+	}
+}
+
+func queryVetoesForTest(conn *sql.DB) ([]LabelPair, error) {
+	return queryRows(conn, "SELECT track_id, label FROM track_genre_veto",
+		func(rows *sql.Rows) (LabelPair, error) {
+			var id, label sql.NullString
+			if err := rows.Scan(&id, &label); err != nil {
+				return LabelPair{}, err
+			}
+			return LabelPair{TrackID: textValue(id), Label: textValue(label)}, nil
+		})
 }
 
 func TestEnrichment(t *testing.T) {

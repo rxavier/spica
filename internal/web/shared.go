@@ -878,14 +878,16 @@ func cloneStationList(raw []map[string]any) ([]map[string]any, error) {
 	return out, nil
 }
 
-func restoreStations(before []map[string]any) {
+func restoreStations(before []map[string]any) error {
 	if err := writeStations(before); err != nil {
 		log.Printf("web: rollback stations.json failed: %v", err)
-		return
+		return err
 	}
 	if _, err := state.ReloadStations(); err != nil {
 		log.Printf("web: reload stations after rollback failed: %v", err)
+		return err
 	}
+	return nil
 }
 
 func restartMixerNote(op string) string {
@@ -1052,6 +1054,7 @@ func applyStationScript() string {
 }
 
 func restartMixer() string {
+	var closeErr error
 	panicked := false
 	func() {
 		defer func() {
@@ -1060,10 +1063,14 @@ func restartMixer() string {
 				panicked = true
 			}
 		}()
-		mixerClose()
+		closeErr = mixerClose()
 	}()
 	if panicked {
 		return "mixer close failed"
+	}
+	if closeErr != nil {
+		log.Printf("web: mixer close failed: %v", closeErr)
+		return "could not restart the mixer: " + closeErr.Error()
 	}
 	return "The mixer was told to restart; every station returns in a few seconds."
 }

@@ -44,9 +44,6 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	if err := store.SetMeta(conn, store.PopularityRefreshMeta, ""); err != nil {
-		return nil, err
-	}
 	denominator, token, err := popularityDenominator()
 	if err != nil {
 		return nil, err
@@ -56,7 +53,7 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		return nil, err
 	}
 	total := len(todo)
-	reporter := newProgressReporter(conn, jobID, total, log)
+	reporter := newProgressReporter(ctx, conn, jobID, total, log)
 	reporter.report(0)
 	stored := 0
 	for i := 0; i < len(todo); i += 100 {
@@ -104,7 +101,7 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 		return nil, err
 	}
 	if len(artists) > 0 {
-		reporter = newProgressReporter(conn, jobID, total+len(artists), log)
+		reporter = newProgressReporter(ctx, conn, jobID, total+len(artists), log)
 		reporter.report(total)
 	}
 	var artistFigures int
@@ -122,6 +119,9 @@ func RunPopularity(ctx context.Context, conn *sql.DB, jobID int64, log func(stri
 	}
 	if total == 0 && len(artists) == 0 {
 		result["note"] = "every track with an id has a popularity figure and every artist a popularity figure"
+	}
+	if err := store.SetMeta(conn, store.PopularityRefreshMeta, ""); err != nil {
+		return nil, err
 	}
 	return result, nil
 }

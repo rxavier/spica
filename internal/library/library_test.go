@@ -572,6 +572,48 @@ func TestRebuildIndexEndToEnd(t *testing.T) {
 	}
 }
 
+func TestRollbackIndexMetaRestoresDurabilityMarkers(t *testing.T) {
+	conn, err := Connect(filepath.Join(t.TempDir(), "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for key, value := range map[string]string{
+		"digest": "old-digest", "last_scan": "old-scan",
+		"scan_failed": "1", "scan_retry_after": "42",
+	} {
+		if err := store.SetMeta(conn, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	result := IndexResult{
+		Changed: true,
+		previousMeta: map[string]string{
+			"digest": "old-digest", "last_scan": "old-scan",
+			"scan_failed": "1", "scan_retry_after": "42",
+		},
+	}
+	for key, value := range map[string]string{
+		"digest": "new-digest", "last_scan": "new-scan",
+		"scan_failed": "", "scan_retry_after": "",
+	} {
+		if err := store.SetMeta(conn, key, value); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := RollbackIndexMeta(conn, result); err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]string{
+		"digest": "old-digest", "last_scan": "old-scan",
+		"scan_failed": "1", "scan_retry_after": "42",
+	} {
+		if got, err := store.Meta(conn, key, ""); err != nil || got != want {
+			t.Fatalf("%s = %q, %v; want %q", key, got, err, want)
+		}
+	}
+}
+
 func TestRebuildIndexPartialFailureKeepsOrphansThenCleanPassPrunes(t *testing.T) {
 	setupSubsonicConfig(t, "")
 	var broken atomic.Bool

@@ -210,6 +210,10 @@ func ClaimJob(conn *sql.DB, startedAt int64, owners ...string) (*Job, error) {
 	return job, nil
 }
 
+// ErrLeaseNotHeld reports a job mutation from a worker that no longer owns the
+// job's lease.
+var ErrLeaseNotHeld = errors.New("job lease not held")
+
 // TouchLease refreshes a running job's lease heartbeat.
 func TouchLease(conn *sql.DB, jobID int64, owner string, at int64) error {
 	res, err := conn.Exec(
@@ -223,42 +227,70 @@ func TouchLease(conn *sql.DB, jobID int64, owner string, at int64) error {
 		return err
 	}
 	if n == 0 {
-		return errors.New("job lease not held")
+		return ErrLeaseNotHeld
 	}
 	return nil
 }
 
-// ProgressJob updates a running job's done/total counters.
-func ProgressJob(conn *sql.DB, jobID int64, done, total int) error {
-	_, err := conn.Exec(
-		"UPDATE jobs SET done = ?, total = ? WHERE id = ?", done, total, jobID)
-	return err
+func changedOrLeaseLost(res sql.Result) error {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n == 0 {
+		return ErrLeaseNotHeld
+	}
+	return nil
+}
+
+// ProgressJob updates a running job's done/total counters while the caller
+// still holds its lease.
+func ProgressJob(conn *sql.DB, jobID int64, owner string, done, total int) error {
+	res, err := conn.Exec(
+		`UPDATE jobs SET done = ?, total = ?
+            WHERE id = ? AND status = 'running'
+              AND EXISTS (SELECT 1 FROM job_leases WHERE job_id = ? AND owner = ?)`,
+		done, total, jobID, jobID, owner)
+	if err != nil {
+		return err
+	}
+	return changedOrLeaseLost(res)
 }
 
 // FinishJob marks a running job done with its result payload and drops its lease.
-func FinishJob(conn *sql.DB, jobID, finishedAt int64, result string) error {
+func FinishJob(conn *sql.DB, jobID int64, owner string, finishedAt int64, result string) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(
-			"UPDATE jobs SET status = 'done', finished_at = ?, message = '', result = ?"+
-				" WHERE id = ? AND status = 'running'",
-			finishedAt, result, jobID); err != nil {
+		res, err := tx.Exec(
+			`UPDATE jobs SET status = 'done', finished_at = ?, message = '', result = ?
+              WHERE id = ? AND status = 'running'
+                AND EXISTS (SELECT 1 FROM job_leases WHERE job_id = ? AND owner = ?)`,
+			finishedAt, result, jobID, jobID, owner)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec("DELETE FROM job_leases WHERE job_id = ?", jobID)
+		if err := changedOrLeaseLost(res); err != nil {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM job_leases WHERE job_id = ? AND owner = ?", jobID, owner)
 		return err
 	})
 }
 
 // FailJob marks a running job failed with a message and drops its lease.
-func FailJob(conn *sql.DB, jobID, finishedAt int64, message string) error {
+func FailJob(conn *sql.DB, jobID int64, owner string, finishedAt int64, message string) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(
-			"UPDATE jobs SET status = 'failed', finished_at = ?, message = ?"+
-				" WHERE id = ? AND status = 'running'",
-			finishedAt, message, jobID); err != nil {
+		res, err := tx.Exec(
+			`UPDATE jobs SET status = 'failed', finished_at = ?, message = ?
+              WHERE id = ? AND status = 'running'
+                AND EXISTS (SELECT 1 FROM job_leases WHERE job_id = ? AND owner = ?)`,
+			finishedAt, message, jobID, jobID, owner)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec("DELETE FROM job_leases WHERE job_id = ?", jobID)
+		if err := changedOrLeaseLost(res); err != nil {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM job_leases WHERE job_id = ? AND owner = ?", jobID, owner)
 		return err
 	})
 }
@@ -295,15 +327,22 @@ func RecentJobs(conn *sql.DB, limit int) ([]Job, error) {
 		}, limit)
 }
 
-// RequeueJob puts one interrupted running job back in the queue and drops its lease.
-func RequeueJob(conn *sql.DB, jobID int64) error {
+// RequeueJob puts one interrupted running job back in the queue and drops its
+// lease when the caller still owns it.
+func RequeueJob(conn *sql.DB, jobID int64, owner string) error {
 	return withTx(conn, func(tx *sql.Tx) error {
-		if _, err := tx.Exec(
-			"UPDATE jobs SET status = 'queued', started_at = NULL, message = ''"+
-				" WHERE id = ? AND status = 'running'", jobID); err != nil {
+		res, err := tx.Exec(
+			`UPDATE jobs SET status = 'queued', started_at = NULL, message = ''
+              WHERE id = ? AND status = 'running'
+                AND EXISTS (SELECT 1 FROM job_leases WHERE job_id = ? AND owner = ?)`,
+			jobID, jobID, owner)
+		if err != nil {
 			return err
 		}
-		_, err := tx.Exec("DELETE FROM job_leases WHERE job_id = ?", jobID)
+		if err := changedOrLeaseLost(res); err != nil {
+			return err
+		}
+		_, err = tx.Exec("DELETE FROM job_leases WHERE job_id = ? AND owner = ?", jobID, owner)
 		return err
 	})
 }

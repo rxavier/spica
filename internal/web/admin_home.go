@@ -190,20 +190,28 @@ func runRebuild(ctx context.Context, conn *sql.DB, logf func(string)) (library.I
 	}
 	state.ForgetTracks()
 	safe := indexed.Changed && indexed.Failed == 0
+	rollback := func(message string, err error) (library.IndexResult, map[string]int, int, error) {
+		if safe {
+			if rerr := library.RollbackIndexMeta(conn, indexed); rerr != nil {
+				return indexed, nil, 0, fmt.Errorf("%s: %w (rollback index metadata: %v)", message, err, rerr)
+			}
+		}
+		return indexed, nil, 0, fmt.Errorf("%s: %w", message, err)
+	}
 	pruned := 0
 	counts := map[string]int{}
 	if safe {
 		pruned, err = features.PruneLibrary(conn, logf)
 		if err != nil {
-			return indexed, nil, 0, fmt.Errorf("prune library: %w", err)
+			return rollback("prune library", err)
 		}
 		stations, err := state.ReloadStations()
 		if err != nil {
-			return indexed, nil, 0, fmt.Errorf("load stations: %w", err)
+			return rollback("load stations", err)
 		}
 		counts, err = pool.WritePools(conn, stations, logf)
 		if err != nil {
-			return indexed, nil, 0, fmt.Errorf("rebuild pools: %w", err)
+			return rollback("rebuild pools", err)
 		}
 	}
 	return indexed, counts, pruned, nil

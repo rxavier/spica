@@ -9,11 +9,13 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 
 	"github.com/rxavier/spica/internal/auth"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jobs"
 	"github.com/rxavier/spica/internal/library"
+	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/state"
@@ -238,13 +240,20 @@ func handleAdminSettingsListenBrainz(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if changed {
+		restoreToken := func() {
+			if _, rerr := settings.SetListenBrainzToken(current); rerr != nil {
+				log.Printf("web: restore previous ListenBrainz token: %v", rerr)
+			}
+		}
 		conn, err := state.Conn()
 		if err != nil {
+			restoreToken()
 			serverError(w, r, "could not load index", err)
 			return
 		}
 		tracks, err := store.LibrarySize(conn, true)
 		if err != nil {
+			restoreToken()
 			serverError(w, r, "could not count the library", err)
 			return
 		}
@@ -254,10 +263,12 @@ func handleAdminSettingsListenBrainz(w http.ResponseWriter, r *http.Request) {
 				denominator = store.ArtistDenominatorPeak
 			}
 			if err := store.ResetArtistPopularity(conn, denominator); err != nil {
+				restoreToken()
 				serverError(w, r, "could not reset popularity figures", err)
 				return
 			}
 			if _, err := jobs.Create(conn, "popularity"); err != nil {
+				restoreToken()
 				serverError(w, r, "could not queue the popularity refresh", err)
 				return
 			}
@@ -340,7 +351,11 @@ func handleAdminSettingsAdmin(w http.ResponseWriter, r *http.Request) {
 // is now stale. A failed rebuild restores the previous connection. Once a
 // library is indexed, the initial analysis jobs are queued if none have ever
 // been queued for this installation.
+var subsonicReconnectMu sync.Mutex
+
 func reconnectSubsonic(ctx context.Context, cfg settings.Subsonic) (library.IndexResult, map[string]int, int, error) {
+	subsonicReconnectMu.Lock()
+	defer subsonicReconnectMu.Unlock()
 	conn, err := state.Conn()
 	if err != nil {
 		return library.IndexResult{}, nil, 0, err
@@ -375,9 +390,14 @@ func reconnectSubsonic(ctx context.Context, cfg settings.Subsonic) (library.Inde
 		log.Printf("web: load stations to clear stale queues: %v", err)
 	} else {
 		for _, st := range stations {
+			unlock := state.LockStation(st.ID)
+			if !mixer.ClearWaiting(st) {
+				log.Printf("web: clear mixer waiting requests for %s failed", st.ID)
+			}
 			if err := queue.Clear(st); err != nil {
 				log.Printf("web: clear queue for %s: %v", st.ID, err)
 			}
+			unlock()
 		}
 	}
 	if indexed.Tracks > 0 {

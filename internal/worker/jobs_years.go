@@ -57,7 +57,7 @@ func RunYears(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 	if len(batch) > batchSize {
 		batch = batch[:batchSize]
 	}
-	reporter := newProgressReporter(conn, jobID, len(batch), log)
+	reporter := newProgressReporter(ctx, conn, jobID, len(batch), log)
 	reporter.report(0)
 	if total == 0 {
 		return map[string]any{"units": 0, "filled": 0, "tracks": 0, "remaining": 0,
