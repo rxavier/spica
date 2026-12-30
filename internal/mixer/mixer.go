@@ -129,7 +129,7 @@ func Command(line string, timeouts ...float64) (string, error) {
 			return reply, nil
 		}
 		var noSend *noSendError
-		retry := errors.As(err, &noSend) || errors.Is(err, errMixerClosed)
+		retry := errors.As(err, &noSend)
 		dropSession()
 		if !retry {
 			return "", err
@@ -339,41 +339,41 @@ func ClearWaiting(station *config.Station) bool {
 	return true
 }
 
-// SkipStage skips the staging clock's current track. A synthetic handoff uses
-// this right after starting the staging output, before the output reports
-// "on"; waiting for status would miss its brief startup window.
-func SkipStage(station *config.Station) bool {
-	reply, err := Command(fmt.Sprintf("stage_%s.skip", station.ID))
-	if err != nil {
-		return false
-	}
-	return !strings.HasPrefix(reply, "ERROR")
-}
-
 // Skip skips the station's current track on whichever output is actually
 // running: the staging clock during a synthetic handoff, or the live encoder
 // output. A stopped output accepts .skip with "Done" and does nothing, so the
 // active one has to be chosen from its status.
 func Skip(station *config.Station) bool {
-	targets := []string{"stage_" + station.ID}
+	// Prefer a live encoder over the staging output so a stale stage left on
+	// after a failed handoff cannot swallow a later skip.
+	var liveErr, liveSkipFailed bool
 	for _, codec := range stationCodecs(station) {
-		targets = append(targets, fmt.Sprintf("out_%s_%s", station.ID, codec))
-	}
-	for _, target := range targets {
+		target := fmt.Sprintf("out_%s_%s", station.ID, codec)
 		reply, err := Command(target + ".status")
 		if err != nil {
-			return false
+			liveErr = true
+			continue
 		}
 		if strings.HasPrefix(reply, "ERROR") || strings.TrimSpace(reply) != "on" {
 			continue
 		}
 		reply, err = Command(target + ".skip")
-		if err != nil {
-			return false
+		if err != nil || strings.HasPrefix(reply, "ERROR") {
+			liveSkipFailed = true
+			continue
 		}
-		return !strings.HasPrefix(reply, "ERROR")
+		return true
 	}
-	return false
+	if liveErr || liveSkipFailed {
+		return false
+	}
+	stage := "stage_" + station.ID
+	reply, err := Command(stage + ".status")
+	if err != nil || strings.HasPrefix(reply, "ERROR") || strings.TrimSpace(reply) != "on" {
+		return false
+	}
+	reply, err = Command(stage + ".skip")
+	return err == nil && !strings.HasPrefix(reply, "ERROR")
 }
 
 // InitialURI extracts and unescapes a request's initial_uri from its metadata.

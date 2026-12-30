@@ -35,6 +35,74 @@ func TestContextVectorsIgnoreSkippedEntries(t *testing.T) {
 	}
 }
 
+func TestApplyDirectiveEnergyKnownSmallPool(t *testing.T) {
+	rows := make([]*model.Track, 5)
+	tagMap := map[string][]float32{}
+	values := []float32{0, 0.25, 0.5, 0.75, 1}
+	for i, v := range values {
+		id := fmt.Sprintf("e%d", i)
+		rows[i] = &model.Track{ID: id}
+		tagMap[id] = energyTestTags(v)
+	}
+	tagMap["ref"] = energyTestTags(0.5)
+	up := applyDirective(rows, rows, nil, tagMap, &directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirUp, ReferenceID: "ref", Remaining: 4,
+	})
+	if !up.Applied || len(up.Rows) != 2 || up.Rows[0].ID != "e3" || up.Rows[1].ID != "e4" {
+		t.Fatalf("up pool = %+v", up)
+	}
+	down := applyDirective(rows, rows, nil, tagMap, &directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirDown, ReferenceID: "ref", Remaining: 4,
+	})
+	if !down.Applied || len(down.Rows) != 2 || down.Rows[0].ID != "e0" || down.Rows[1].ID != "e1" {
+		t.Fatalf("down pool = %+v", down)
+	}
+}
+
+func TestPercentileRankUsesMidrankForMedian(t *testing.T) {
+	sorted := []float64{0, 1, 2, 3, 4}
+	if got := percentileRank(sorted, 2); got != 0.5 {
+		t.Fatalf("median percentile = %v want 0.5", got)
+	}
+	if got := percentileRank([]float64{1, 1, 1}, 1); got != 0.5 {
+		t.Fatalf("tied percentile = %v want 0.5", got)
+	}
+}
+
+func TestApplyDirectiveStyleMissingAnchorRequestsReset(t *testing.T) {
+	emb, rows, stationRows := circleEmbeddings(t)
+	dir := &directive.State{
+		Kind: directive.KindStyle, ReferenceID: "ref", AnchorID: "gone", Remaining: 4,
+	}
+	out := applyDirective(rows, stationRows, emb, nil, dir)
+	if !out.Applied || !out.ResetAnchor {
+		t.Fatalf("missing anchor outcome = %+v", out)
+	}
+}
+
+func TestExcludedRungCandidatesRelaxTheGuardLadder(t *testing.T) {
+	lib := wiredTestLibrary()
+	current := &model.Track{ID: "cur", Artist: "Current", AlbumArtist: "Current", AlbumID: "al-cur"}
+	old := &model.Track{ID: "old", Artist: "Old", AlbumArtist: "Old", AlbumID: "al-old"}
+	fresh := &model.Track{ID: "fresh", Artist: "Fresh", AlbumArtist: "Fresh", AlbumID: "al-fresh"}
+	lib.rows = []*model.Track{old, fresh}
+	lib.byID = map[string]*model.Track{"cur": current, "old": old, "fresh": fresh}
+	lib.albums = map[string]string{"cur": "al-cur", "old": "al-old", "fresh": "al-fresh"}
+	lib.shape = Shape{Tracks: 3, Artists: 3, ArtistWindow: 0, TrackWindow: 2, TrackRepeatWindow: 4}
+	recent := Recent{Plays: []map[string]any{
+		{"id": "old", "source": "picker"},
+		{"id": "cur", "source": "picker"},
+	}}
+	rows, err := Candidates(lib, &config.Station{ID: "s"}, &recent, &lib.shape, nil, nil,
+		map[string]bool{"fresh": true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].ID != "old" {
+		t.Fatalf("rows after exclusion = %v, want old from the relaxed rung", rows)
+	}
+}
+
 func TestApplyDirectiveEnergyPercentileLadder(t *testing.T) {
 	rows := make([]*model.Track, 200)
 	tagMap := map[string][]float32{}

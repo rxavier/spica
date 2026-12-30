@@ -188,30 +188,24 @@ func runLoopIteration() {
 func runStationIteration(st *config.Station, lib *picker.Library) {
 	states := icecast.ListenStates()
 	snapshotCurrent := icecast.SnapshotIsCurrent()
-	fresh := mixer.NowLines(st)
 	if _, err := os.Stat(st.NowFile()); err == nil {
-		if len(queue.Recent(st, 1)) == 0 {
-			current := mixer.NowTail(st)
-			if current != "" {
-				plays.Record(st, current)
-				filtered := fresh[:0]
-				for _, line := range fresh {
-					if line != current {
-						filtered = append(filtered, line)
-					}
-				}
-				fresh = filtered
-			}
-		}
-		for _, line := range fresh {
-			plays.Record(st, line)
+		if err := func() error {
+			unlock := state.LockStation(st.ID)
+			defer unlock()
+			return plays.SyncNow(st)
+		}(); err != nil {
+			log.Printf("[%s] record now lines: %v", st.ID, err)
 		}
 	} else {
 		observing := ""
 		if _, ms, ok := icecast.LiveMount(states, st); ok {
 			observing = ms.Title
 		}
-		plays.Observe(st, observing)
+		func() {
+			unlock := state.LockStation(st.ID)
+			defer unlock()
+			plays.Observe(st, observing)
+		}()
 	}
 	stopped := closeIfSilent(st, states)
 	if !synthetic.IsSynthetic(st) {
@@ -293,8 +287,12 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 				log.Printf("[%s] dropped a pick: %s is already waiting", st.ID, queue.Queued(st))
 				return
 			}
-			if dir != nil && p.DirectiveApplied {
-				if err := directive.Advance(st, dir.Generation, p.Track.ID); err != nil {
+			if p.DirectiveUnusable && dir != nil {
+				if err := directive.Clear(st); err != nil {
+					log.Printf("[%s] clear unusable directive: %v", st.ID, err)
+				}
+			} else if dir != nil && p.DirectiveApplied {
+				if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
 					log.Printf("[%s] advance directive: %v", st.ID, err)
 				}
 			}

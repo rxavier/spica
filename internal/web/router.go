@@ -118,6 +118,11 @@ func requireAdmin(next http.Handler) http.Handler {
 			fastAPIError(w, http.StatusUnauthorized, "admin login required")
 			return
 		}
+		if r.Header.Get("HX-Request") == "true" {
+			w.Header().Set("HX-Redirect", "/admin/login")
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
 		if !auth.RequireAdminPage(w, r) {
 			return
 		}
@@ -182,8 +187,10 @@ func Handler() http.Handler {
 	adminMux.HandleFunc("POST /admin/settings/subsonic", handleAdminSettingsSubsonic)
 	adminMux.HandleFunc("POST /admin/settings/listenbrainz", handleAdminSettingsListenBrainz)
 	adminMux.HandleFunc("POST /admin/settings/admin", handleAdminSettingsAdmin)
+	adminMux.HandleFunc("GET /admin/partials/stations", handleStationListFragment)
 	adminMux.HandleFunc("GET /admin/stations", handleAdminStations)
 	adminMux.HandleFunc("POST /admin/new-station", handleAdminStationCreate)
+	adminMux.HandleFunc("GET /admin/stations/{station_id}/queue", handleStationQueueFragment)
 	adminMux.HandleFunc("GET /admin/stations/{station_id}/library", handleAdminStationLibraryGet)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/library", handleAdminStationLibraryAction)
 	adminMux.HandleFunc("POST /admin/stations/{station_id}/library/options", handleAdminStationLibraryOptions)

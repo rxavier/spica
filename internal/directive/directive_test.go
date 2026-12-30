@@ -34,13 +34,13 @@ func TestSaveLoadAdvanceAndClear(t *testing.T) {
 	if err != nil || loaded == nil || loaded.Generation != saved.Generation || loaded.Kind != KindEnergy {
 		t.Fatalf("loaded = %+v, %v", loaded, err)
 	}
-	if err := Advance(st, saved.Generation+1, "picked"); err != nil {
+	if err := Advance(st, saved.Generation+1, "picked", false); err != nil {
 		t.Fatal(err)
 	}
 	if loaded, _ = Load(st); loaded.Remaining != 4 {
 		t.Fatalf("stale advance changed the directive: %+v", loaded)
 	}
-	if err := Advance(st, saved.Generation, "picked"); err != nil {
+	if err := Advance(st, saved.Generation, "picked", false); err != nil {
 		t.Fatal(err)
 	}
 	loaded, _ = Load(st)
@@ -66,7 +66,7 @@ func TestConcurrentAdvanceCountsEveryPick(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if err := Advance(st, saved.Generation, "picked"); err != nil {
+			if err := Advance(st, saved.Generation, "picked", false); err != nil {
 				t.Errorf("advance: %v", err)
 			}
 		}()
@@ -84,7 +84,7 @@ func TestStyleAdvanceRecordsAnchorAndOnSkipReanchors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Advance(st, saved.Generation, "anchor"); err != nil {
+	if err := Advance(st, saved.Generation, "anchor", false); err != nil {
 		t.Fatal(err)
 	}
 	loaded, _ := Load(st)
@@ -103,6 +103,21 @@ func TestStyleAdvanceRecordsAnchorAndOnSkipReanchors(t *testing.T) {
 	loaded.OnSkip("older", "")
 	if loaded.Remaining != 0 || loaded.Active() {
 		t.Fatalf("last reference skip should end directive: %+v", loaded)
+	}
+}
+
+func TestStyleAdvanceResetsStaleAnchor(t *testing.T) {
+	st := setupStation(t)
+	saved, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "stale", Remaining: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Advance(st, saved.Generation, "fresh", true); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := Load(st)
+	if loaded == nil || loaded.AnchorID != "fresh" || loaded.Remaining != 1 {
+		t.Fatalf("reset anchor = %+v", loaded)
 	}
 }
 
@@ -130,6 +145,81 @@ func TestReanchorOnSkipHonoursGenerationAndClearsUnrelated(t *testing.T) {
 	}
 	if _, err := os.Stat(st.DirectiveFile()); !os.IsNotExist(err) {
 		t.Fatalf("directive file survived clear: %v", err)
+	}
+}
+
+func TestAdvanceTargetGenerationContract(t *testing.T) {
+	previous := &State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "anchor", Remaining: 4, Generation: 10}
+	reanchoredPick := *previous
+	reanchoredPick.ReferenceID = "older"
+	reanchoredPick.Generation = 10
+	reanchoredCommitted := reanchoredPick
+	reanchoredCommitted.Generation = 11
+	if got := AdvanceTarget(previous, &reanchoredPick, &reanchoredCommitted, "ref", "older"); got != &reanchoredCommitted {
+		t.Fatalf("reanchored advance target = %+v", got)
+	}
+	stale := *previous
+	if got := AdvanceTarget(previous, &stale, &stale, "other", "older"); got == nil {
+		t.Fatal("unchanged directive should advance")
+	}
+	mismatch := *previous
+	mismatch.Generation = 12
+	if got := AdvanceTarget(previous, &stale, &mismatch, "other", "older"); got != nil {
+		t.Fatalf("unexpected generation change accepted: %+v", got)
+	}
+	if got := AdvanceTarget(nil, nil, previous, "", ""); got != nil {
+		t.Fatalf("nil previous returned %+v", got)
+	}
+}
+
+func TestRefundAndRestorePreserveDirectiveState(t *testing.T) {
+	st := setupStation(t)
+	saved, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "anchor", Remaining: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Refund(st, saved.Generation+1, "anchor"); err != nil {
+		t.Fatal(err)
+	}
+	if loaded, _ := Load(st); loaded.AnchorID != "anchor" || loaded.Remaining != 3 {
+		t.Fatalf("stale refund changed directive: %+v", loaded)
+	}
+	if err := Refund(st, saved.Generation, "anchor"); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ := Load(st)
+	if loaded == nil || loaded.Remaining != 4 || loaded.AnchorID != "" || loaded.Generation != saved.Generation {
+		t.Fatalf("after refund = %+v", loaded)
+	}
+	advanced, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", Remaining: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Advance(st, advanced.Generation, "x", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Restore(st, loaded); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(st); got == nil || got.Generation != loaded.Generation || got.Remaining != 4 {
+		t.Fatalf("restore = %+v", got)
+	}
+	if err := Restore(st, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(st); err != nil || got != nil {
+		t.Fatalf("nil restore = %+v, %v", got, err)
+	}
+}
+
+func TestInvalidEnergyDirectionIsInactive(t *testing.T) {
+	st := setupStation(t)
+	if _, err := Save(st, State{Kind: KindEnergy, Direction: "sideways", ReferenceID: "ref", Remaining: 2}); err == nil {
+		t.Fatal("saved invalid energy direction")
+	}
+	bad := State{Kind: KindEnergy, Direction: "", ReferenceID: "ref", Remaining: 2}
+	if bad.Active() {
+		t.Fatal("invalid direction should not be active")
 	}
 }
 

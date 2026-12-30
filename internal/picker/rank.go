@@ -80,7 +80,7 @@ func ladder(shape Shape) []ladderRung {
 }
 
 // Candidates returns E minus X, relaxing the windows only when they leave nothing.
-func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape *Shape, history []map[string]any, queued []string, logf func(string)) ([]*model.Track, error) {
+func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape *Shape, history []map[string]any, queued []string, excluded map[string]bool, logf func(string)) ([]*model.Track, error) {
 	sh := ShapeOf(nil)
 	if shape != nil {
 		sh = *shape
@@ -120,7 +120,7 @@ func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape 
 		}
 		out := make([]*model.Track, 0, len(rows))
 		for _, row := range rows {
-			if blocked.Allows(row) {
+			if blocked.Allows(row) && !excluded[row.ID] {
 				out = append(out, row)
 			}
 		}
@@ -128,7 +128,7 @@ func Candidates(lib LibraryView, station *config.Station, recent *Recent, shape 
 			return out, nil
 		}
 	}
-	return append([]*model.Track(nil), rows...), nil
+	return filterExcluded(rows, excluded), nil
 }
 
 // ContextVectors returns the model context, oldest first.
@@ -226,20 +226,16 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if opts != nil {
 		recent = recent.WithSkipped(opts.SkipIDs)
 	}
-	rows, err := Candidates(lib, station, &recent, &stationShape, history, queued, logf)
-	if err != nil {
-		return nil, err
-	}
-	if len(rows) == 0 {
-		return nil, nil
-	}
 	var dir *directive.State
 	var excluded map[string]bool
 	if opts != nil {
 		dir = opts.Directive
 		excluded = opts.ExcludeIDs
 	}
-	rows = filterExcluded(rows, excluded)
+	rows, err := Candidates(lib, station, &recent, &stationShape, history, queued, excluded, logf)
+	if err != nil {
+		return nil, err
+	}
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -247,16 +243,6 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	embeddings, err := lib.Embeddings()
 	if err != nil {
 		return nil, err
-	}
-	stationRows, err := lib.StationRows(station)
-	if err != nil {
-		return nil, err
-	}
-	if len(stationRows) == 0 {
-		stationRows, err = lib.PlayableTracks()
-		if err != nil {
-			return nil, err
-		}
 	}
 	var tagMap map[string][]float32
 	if station.PenalizeTransitionVal() || station.PreventStyleAnchoringVal ||
@@ -266,31 +252,51 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 			return nil, err
 		}
 	}
+	directiveUnusable := false
 	if directiveActive {
+		usable := true
 		switch dir.Kind {
 		case directive.KindEnergy:
-			if !hasEnergyTag(tagMap, dir.ReferenceID) {
-				directiveActive = false
-			}
+			usable = hasEnergyTag(tagMap, dir.ReferenceID)
 		case directive.KindStyle:
-			if embeddings == nil || !embeddings.Has(dir.ReferenceID) {
-				directiveActive = false
-			}
+			usable = embeddings != nil && embeddings.Has(dir.ReferenceID)
+		}
+		if !usable {
+			directiveActive = false
+			directiveUnusable = true
 		}
 	}
-
+	var dirOutcome directiveOutcome
+	if directiveActive {
+		stationRows, err := lib.StationRows(station)
+		if err != nil {
+			return nil, err
+		}
+		if len(stationRows) == 0 {
+			stationRows, err = lib.PlayableTracks()
+			if err != nil {
+				return nil, err
+			}
+		}
+		dirOutcome = applyDirective(rows, stationRows, embeddings, tagMap, dir)
+		rows = dirOutcome.Rows
+		if len(rows) == 0 {
+			return nil, nil
+		}
+	}
+	directiveApplied := dirOutcome.Applied
 	picks := recent.RankingPicks()
 	pickIDs := make([]string, 0, len(picks))
 	for _, e := range picks {
 		pickIDs = append(pickIDs, entryID(e))
 	}
 	axes := Enabled(station)
-	if directiveActive {
+	if directiveApplied {
 		axes = withoutAxis(axes, "year")
 	}
 	artistEnabled := hasAxis(axes, "artist")
-	styleAnchorEnabled := station.PreventStyleAnchoringVal && !directiveActive
-	transitionEnabled := station.PenalizeTransitionVal() && !directiveActive
+	styleAnchorEnabled := station.PreventStyleAnchoringVal && !directiveApplied
+	transitionEnabled := station.PenalizeTransitionVal() && !directiveApplied
 	if tagMap == nil && (transitionEnabled || styleAnchorEnabled) {
 		tagMap, err = lib.Tags()
 		if err != nil {
@@ -321,7 +327,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	baseKeep := keepAtLeast(rows)
 	yearFired := false
 	var yearSnap *YearSnapshot
-	if !directiveActive {
+	if !directiveApplied {
 		yearParams := DefaultYearParams(stationShape)
 		if opts != nil && opts.Year != nil {
 			yearParams = opts.Year.withDefaults(stationShape)
@@ -351,17 +357,13 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		labels = append(labels, "style anchoring")
 	}
 
-	var dirOutcome directiveOutcome
-	if directiveActive {
-		dirOutcome = applyDirective(rows, stationRows, embeddings, tagMap, dir)
-		rows = dirOutcome.Rows
-		if len(rows) == 0 {
-			return nil, nil
-		}
-	}
 	directedReason := ""
+	directiveGen := int64(0)
 	if dirOutcome.Applied {
 		directedReason = dirOutcome.Reason
+		if dir != nil {
+			directiveGen = dir.Generation
+		}
 	}
 	ranker, err := lib.Ranker()
 	if err != nil {
@@ -392,6 +394,8 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 			Track: lib.Full(row), Reason: reason, Strategy: strategy,
 			Coverage: &cov, Year: &yr, YearEscape: yearFired, StyleEscape: styleFired,
 			Candidates: len(rows), Penalties: labels, DirectiveApplied: dirOutcome.Applied,
+			DirectiveGeneration: directiveGen, DirectiveUnusable: directiveUnusable,
+			ResetStyleAnchor: dirOutcome.ResetAnchor,
 		}
 	}
 
@@ -617,7 +621,8 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 		Year: &year, ArtistRank: artistRank, PenaltyDetail: penaltyDetail,
 		YearEscape: yearFired, StyleEscape: styleFired,
 		Candidates: len(rows), Penalties: labels, Top: top,
-		DirectiveApplied: dirOutcome.Applied,
+		DirectiveApplied: dirOutcome.Applied, DirectiveGeneration: directiveGen,
+		DirectiveUnusable: directiveUnusable, ResetStyleAnchor: dirOutcome.ResetAnchor,
 	}, nil
 }
 

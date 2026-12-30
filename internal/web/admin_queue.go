@@ -2,6 +2,7 @@ package web
 
 import (
 	"log"
+	"net/http"
 	"sort"
 	"strings"
 
@@ -192,6 +193,14 @@ func queueEventRows(station *config.Station) []map[string]any {
 
 func stationQueueView(st *config.Station) map[string]any {
 	return buildStationQueueView(st, icecast.ListenStates())
+}
+
+func handleStationQueueFragment(w http.ResponseWriter, r *http.Request) {
+	st, ok := StationOr404(w, r.PathValue("station_id"))
+	if !ok {
+		return
+	}
+	renderFragment(w, r, "_station_queue.html", map[string]any{"queue": stationQueueView(st)})
 }
 
 func buildStationQueueView(st *config.Station, states map[string]icecast.MountState) map[string]any {

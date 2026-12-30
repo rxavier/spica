@@ -294,7 +294,8 @@ func TestCommandsShareOneConnectionAndReopenOnce(t *testing.T) {
 		t.Fatalf("sent=%v", sent)
 	}
 
-	// A dropped connection is reopened once.
+	// A closed connection after a write is not replayed (the command may have
+	// executed); the next command reconnects.
 	resetMixerState()
 	brokenFake, brokenAddr := startTelnet(t, func(connID int, line string) (string, bool) {
 		if connID == 1 {
@@ -306,8 +307,11 @@ func TestCommandsShareOneConnectionAndReopenOnce(t *testing.T) {
 	if reply, err := Command("q_example.queue"); err != nil || reply != "28" {
 		t.Fatalf("first: %q %v", reply, err)
 	}
+	if _, err := Command("q_example.queue"); err == nil {
+		t.Fatal("command after closed connection was replayed")
+	}
 	if reply, err := Command("q_example.queue"); err != nil || reply != "784" {
-		t.Fatalf("after drop: %q %v", reply, err)
+		t.Fatalf("after reconnect: %q %v", reply, err)
 	}
 	brokenFake.mu.Lock()
 	if brokenFake.conns != 2 {
@@ -433,29 +437,9 @@ func TestSwitchesAndSkip(t *testing.T) {
 	fake.mu.Lock()
 	got := strings.Join(fake.lines, ",")
 	fake.mu.Unlock()
-	want := "stage_test.status,out_test_mp3.status,out_test_mp3.skip,out_test_mp3.start,out_test_opus.start,out_test_mp3.stop"
+	want := "out_test_mp3.status,out_test_mp3.skip,out_test_mp3.start,out_test_opus.start,out_test_mp3.stop"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
-	}
-}
-
-func TestSkipStageSkipsWithoutWaitingForStatus(t *testing.T) {
-	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
-		if line != "stage_test.skip" {
-			t.Errorf("unexpected command %q", line)
-		}
-		return "Done", false
-	})
-	setTelnet(t, addr)
-	st := &config.Station{ID: "test", Name: "Test", StreamSet: []string{"mp3"}}
-	if !SkipStage(st) {
-		t.Fatalf("skip stage failed")
-	}
-	fake.mu.Lock()
-	got := strings.Join(fake.lines, ",")
-	fake.mu.Unlock()
-	if got != "stage_test.skip" {
-		t.Fatalf("got %q want %q", got, "stage_test.skip")
 	}
 }
 
@@ -477,7 +461,7 @@ func TestSkipUsesStagingClockDuringHandoff(t *testing.T) {
 	fake.mu.Lock()
 	got := strings.Join(fake.lines, ",")
 	fake.mu.Unlock()
-	want := "stage_test.status,stage_test.skip"
+	want := "out_test_mp3.status,stage_test.status,stage_test.skip"
 	if got != want {
 		t.Fatalf("got %q want %q", got, want)
 	}

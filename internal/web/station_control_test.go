@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
+	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/queue"
@@ -68,6 +70,23 @@ func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	config.LiqTelnet = startTelnet(t, map[string]string{"q_example.queue": " "})
 	conn := e.conn(t)
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	if err := features.SaveTags(featConn, "t1", [tags.TargetCount]float32{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, features.TagVersion("test")); err != nil {
+		t.Fatal(err)
+	}
+	if err := features.SaveEmbedding(featConn, "t1", []float32{1, 0}, "test", 2020); err != nil {
+		t.Fatal(err)
+	}
+	oldTagger, oldRanker := picker.TaggerModelID, picker.RankerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	picker.RankerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() {
+		picker.TaggerModelID, picker.RankerModelID = oldTagger, oldRanker
+	})
 	writeHistoryRows(t, e, "example", []map[string]any{
 		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
 	})
@@ -317,6 +336,19 @@ func TestSyntheticSkipNowReplacesPickAndReanchorsDirective(t *testing.T) {
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
 	seedTrack(t, conn, "t2", "Two", "B", "Record", 2021, 200)
 	seedTrack(t, conn, "t3", "Three", "C", "Record", 2022, 200)
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	for _, id := range []string{"t0", "t1", "t2", "t3"} {
+		if err := features.SaveTags(featConn, id, [tags.TargetCount]float32{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, features.TagVersion("test")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
 	stamp := time.Now().UTC().Format(ledger.StampFormat)
 	writeHistoryRows(t, e, "example", []map[string]any{
 		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
@@ -367,8 +399,20 @@ func TestSyntheticSkipNowReplacesPickAndReanchorsDirective(t *testing.T) {
 	if err != nil || dir == nil {
 		t.Fatalf("directive after skip = %+v, %v", dir, err)
 	}
-	if dir.ReferenceID != "t0" {
+	if dir.ReferenceID != "t0" || dir.Remaining != picker.ContextSize-1 {
 		t.Fatalf("directive after skip = %+v", dir)
+	}
+	picks, err := os.ReadFile(filepath.Join(e.state, "history", "example.picks.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dropLines := strings.Split(strings.TrimSpace(string(picks)), "\n")
+	var lastPick map[string]any
+	if err := json.Unmarshal([]byte(dropLines[len(dropLines)-1]), &lastPick); err != nil {
+		t.Fatal(err)
+	}
+	if lastPick["id"] != picked || lastPick["reason"] != "Energy up" {
+		t.Fatalf("skip pick ledger = %v, want id %s", lastPick, picked)
 	}
 }
 
@@ -378,6 +422,19 @@ func TestSyntheticDirectiveWithSkipKeepsReference(t *testing.T) {
 	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
 	seedTrack(t, conn, "t2", "Two", "B", "Record", 2021, 200)
+	featConn, err := features.Connect("", true, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer featConn.Close()
+	for _, id := range []string{"t0", "t1", "t2"} {
+		if err := features.SaveTags(featConn, id, [tags.TargetCount]float32{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, features.TagVersion("test")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTagger := picker.TaggerModelID
+	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
+	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
 	stamp := time.Now().UTC().Format(ledger.StampFormat)
 	writeHistoryRows(t, e, "example", []map[string]any{
 		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
@@ -398,12 +455,30 @@ func TestSyntheticDirectiveWithSkipKeepsReference(t *testing.T) {
 	if rec.Code != 200 {
 		t.Fatalf("directive+skip => %d %s", rec.Code, rec.Body.String())
 	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	picked := pyStr(body["id"])
+	if body["cut"] != true || picked == "" || picked == "t1" || synthetic.CurrentTrackID(st) != picked {
+		t.Fatalf("directive+skip response = %v current=%q", body, synthetic.CurrentTrackID(st))
+	}
+	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
+	marked := false
+	for _, row := range history {
+		if row["id"] == "t1" {
+			marked = row["skipped"] == true
+		}
+	}
+	if !marked {
+		t.Fatalf("history after directive+skip = %v", history)
+	}
 	dir, err := directive.Load(st)
 	if err != nil || dir == nil {
 		t.Fatalf("directive after skip = %+v, %v", dir, err)
 	}
-	if dir.ReferenceID != "t1" {
-		t.Fatalf("directive reference = %q, want skipped current t1", dir.ReferenceID)
+	if dir.ReferenceID != "t1" || dir.Remaining != picker.ContextSize-1 {
+		t.Fatalf("directive reference = %+v, want reference t1 and remaining %d", dir, picker.ContextSize-1)
 	}
 }
 
@@ -640,6 +715,144 @@ func TestDirectiveWithSkipAPIReportsPostSkipDirective(t *testing.T) {
 	}
 	if dir == nil || pyStr(dir["reference_id"]) != "t0" || dir["remaining"] != float64(picker.ContextSize-1) {
 		t.Fatalf("directive+skip API directive = %v (want reference t0, remaining %d)", body["directive"], picker.ContextSize-1)
+	}
+}
+
+func TestFreshLiveSkipFailureRestoresQueueAndHistory(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	queuePath := filepath.Join(e.state, "queue", "example.txt")
+	addr := startTelnetFunc(t, func(line string) string {
+		uri := ""
+		if data, err := os.ReadFile(queuePath); err == nil {
+			uri = strings.TrimSpace(string(data))
+		}
+		switch line {
+		case "q_example.queue":
+			if strings.Contains(uri, "id=t1") {
+				return "42"
+			}
+			return " "
+		case "request.metadata 42":
+			if !strings.Contains(uri, "id=t1") {
+				return `initial_uri=""`
+			}
+			return `initial_uri="` + strings.ReplaceAll(uri, `"`, `\"`) + `"`
+		case "q_example.remove 42":
+			return "Done"
+		case "out_example_mp3.status":
+			return "on"
+		case "out_example_mp3.skip":
+			return "ERROR cannot skip"
+		case "stage_example.status":
+			return "off"
+		}
+		return "ERROR unknown"
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
+	seedTrack(t, conn, "told", "Old", "O", "Record", 2020, 200)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2021, 200)
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:05:00Z", "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
+	})
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	if ok, err := queue.Push(st, "http://subsonic/rest/stream?id=told", "Old — Queued"); err != nil || !ok {
+		t.Fatalf("seed old queue: ok=%v err=%v", ok, err)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/skip/example", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("skip failure response => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["cut"] != false {
+		t.Fatalf("failed skip cut = %v (%s)", body["cut"], rec.Body.String())
+	}
+	if got := queue.Queued(st); got != "Old — Queued" {
+		t.Fatalf("failed skip queue = %q, want restored old track", got)
+	}
+	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
+	if len(history) != 1 || history[0]["skipped"] != nil {
+		t.Fatalf("failed skip mutated history: %v", history)
+	}
+	if _, err := os.Stat(filepath.Join(e.state, "history", "example.picks.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("failed skip left a pick-ledger entry: %v", err)
+	}
+}
+
+func TestNowPlayingPrefersIDStampedNowLine(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "dupid", "Actual Song", "Actual Artist", "Record", 2020, 200)
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	if err := os.MkdirAll(filepath.Dir(st.NowFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.NowFile(), []byte("Old - Title\tdupid\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	now := buildNowPlaying(st, icecast.MountState{Title: "Old - Title"}, true, nil)
+	if got := pyStr(now["track_id"]); got != "dupid" {
+		t.Fatalf("track_id = %q, want exact id-stamped now line", got)
+	}
+}
+
+func TestDirectiveRejectsMissingFeatureData(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:05:00Z", "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
+	})
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up"}`, "application/json", cookie)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("energy without tags => %d %s", rec.Code, rec.Body.String())
+	}
+	rec = e.do(http.MethodPost, "/admin/api/directive/example", `{"kind":"style"}`, "application/json", cookie)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("style without embeddings => %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAdminFragmentRoutesAndHXRedirect(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	cookie := e.login(t)
+	page := e.do(http.MethodGet, "/admin/stations/example?tab=queue", "", "", cookie)
+	if page.Code != 200 || !strings.Contains(page.Body.String(), `hx-get="/admin/stations/example/queue"`) ||
+		!strings.Contains(page.Body.String(), `hx-preserve`) ||
+		!strings.Contains(page.Body.String(), `hx-sync="body:queue last"`) {
+		t.Fatalf("queue page missing polling/control wiring: %d %s", page.Code, page.Body.String())
+	}
+	rec := e.do(http.MethodGet, "/admin/stations/example/queue", "", "", cookie)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "queue-controls") ||
+		strings.Contains(rec.Body.String(), "<!doctype html>") {
+		t.Fatalf("queue fragment = %d %s", rec.Code, rec.Body.String())
+	}
+	list := e.do(http.MethodGet, "/admin/partials/stations", "", "", cookie)
+	if list.Code != 200 || !strings.Contains(list.Body.String(), `id="station-list"`) ||
+		!strings.Contains(list.Body.String(), `hx-get="/admin/partials/stations"`) {
+		t.Fatalf("station list fragment = %d %s", list.Code, list.Body.String())
+	}
+	req := httptest.NewRequest(http.MethodGet, "/admin/partials/stations", nil)
+	req.Header.Set("HX-Request", "true")
+	anon := httptest.NewRecorder()
+	e.h.ServeHTTP(anon, req)
+	if anon.Code != http.StatusUnauthorized || anon.Header().Get("HX-Redirect") != "/admin/login" {
+		t.Fatalf("expired htmx poll = %d redirect=%q", anon.Code, anon.Header().Get("HX-Redirect"))
 	}
 }
 

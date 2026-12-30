@@ -17,9 +17,10 @@ const (
 )
 
 type directiveOutcome struct {
-	Rows    []*model.Track
-	Applied bool
-	Reason  string
+	Rows        []*model.Track
+	Applied     bool
+	ResetAnchor bool
+	Reason      string
 }
 
 func hasEnergyTag(tagMap map[string][]float32, id string) bool {
@@ -65,8 +66,9 @@ func percentileRank(sorted []float64, value float64) float64 {
 	if len(sorted) == 0 {
 		return 0
 	}
-	n := sort.Search(len(sorted), func(i int) bool { return sorted[i] > value })
-	return float64(n) / float64(len(sorted))
+	le := sort.Search(len(sorted), func(i int) bool { return sorted[i] > value })
+	lt := sort.Search(len(sorted), func(i int) bool { return sorted[i] >= value })
+	return (float64(lt) + float64(le)) / (2 * float64(len(sorted)))
 }
 
 func energyValues(rows []*model.Track, tagMap map[string][]float32) []float64 {
@@ -242,12 +244,14 @@ func applyDirective(rows, stationRows []*model.Track, emb *EmbeddingsView,
 			return directiveOutcome{Rows: rows}
 		}
 		sticky := dir.AnchorID != ""
+		resetAnchor := false
 		var anchorDist map[string]float64
 		var anchorVals []float64
 		if sticky {
 			anchorDist, anchorVals, ok = distanceMap(emb, dir.AnchorID, stationRows, rows)
 			if !ok {
 				sticky = false
+				resetAnchor = true
 			}
 		}
 		stages := []struct{ lower, upper, hold float64 }{
@@ -260,14 +264,14 @@ func applyDirective(rows, stationRows []*model.Track, emb *EmbeddingsView,
 			pool := stylePool(rows, refDist, anchorDist, refVals, anchorVals,
 				stage.lower, stage.upper, stage.hold, sticky)
 			if len(pool) >= minPool {
-				return directiveOutcome{Rows: pool, Applied: true, Reason: dir.Label()}
+				return directiveOutcome{Rows: pool, Applied: true, ResetAnchor: resetAnchor, Reason: dir.Label()}
 			}
 			if len(pool) > 0 {
 				last = pool
 			}
 		}
 		if len(last) > 0 {
-			return directiveOutcome{Rows: last, Applied: true, Reason: dir.Label()}
+			return directiveOutcome{Rows: last, Applied: true, ResetAnchor: resetAnchor, Reason: dir.Label()}
 		}
 		return directiveOutcome{Rows: rows}
 	}

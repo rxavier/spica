@@ -21,45 +21,82 @@ func TestMarkSkippedAndLatestUnskipped(t *testing.T) {
 	if len(rows) != 2 || rows[0]["skipped"] != nil || rows[1]["skipped"] != true {
 		t.Fatalf("rows = %v", rows)
 	}
-	if got := LatestUnskippedID(st); got != "t1" {
+	if got, err := LatestUnskippedID(st); err != nil || got != "t1" {
 		t.Fatalf("latest unskipped = %q", got)
 	}
 	if err := MarkSkipped(st, "missing"); err != nil {
 		t.Fatal(err)
 	}
-	if got := LatestUnskippedID(st); got != "t1" {
+	if got, err := LatestUnskippedID(st); err != nil || got != "t1" {
 		t.Fatalf("missing id changed latest unskipped: %q", got)
 	}
 }
 
-func TestMarkBoundaryFlagsExpectedTrackAndDuplicates(t *testing.T) {
+func TestMarkSkippedBeforeMarksTheReplacedPlay(t *testing.T) {
+	st := setupStation(t)
+	if err := Record(st, "t1", "One", "A", "picker", "Ranker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t2", "Two", "B", "picker", "Energy up"); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkSkippedBefore(st, "t1", "t2"); err != nil {
+		t.Fatal(err)
+	}
+	rows := readJSONLines(t, st.HistoryFile())
+	if rows[0]["skipped"] != true || rows[1]["skipped"] != nil {
+		t.Fatalf("rows = %v", rows)
+	}
+}
+
+func TestMarkBoundaryFlagsNewestTrackAndDuplicates(t *testing.T) {
 	st := setupStation(t)
 	if err := Record(st, "t1", "One", "A", "fallback_rotation", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := Record(st, "t2", "Two", "B", "fallback_rotation", ""); err != nil {
-		t.Fatal(err)
-	}
-	if err := Record(st, "t2", "Two", "B", "fallback_rotation", ""); err != nil {
-		t.Fatal(err)
-	}
 	if err := Record(st, "t3", "Three", "C", "fallback_rotation", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t2", "Two", "B", "fallback_rotation", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t2", "Two", "B", "fallback_rotation", ""); err != nil {
 		t.Fatal(err)
 	}
 	if err := MarkBoundary(st, "t2"); err != nil {
 		t.Fatal(err)
 	}
 	rows := readJSONLines(t, st.HistoryFile())
-	if len(rows) != 4 || rows[0]["boundary"] != nil || rows[1]["boundary"] != true ||
-		rows[2]["boundary"] != true || rows[3]["boundary"] != nil {
+	if len(rows) != 4 || rows[0]["boundary"] != nil || rows[1]["boundary"] != nil ||
+		rows[2]["boundary"] != true || rows[3]["boundary"] != true {
 		t.Fatalf("rows = %v", rows)
+	}
+	if err := MarkBoundary(st, "t1"); err != nil {
+		t.Fatal(err)
 	}
 	if err := MarkBoundary(st, "missing"); err != nil {
 		t.Fatal(err)
 	}
 	rows = readJSONLines(t, st.HistoryFile())
-	if rows[3]["boundary"] != nil {
-		t.Fatalf("missing id marked stale newest play: %v", rows)
+	if rows[0]["boundary"] != nil || rows[1]["boundary"] != nil || rows[3]["boundary"] != true {
+		t.Fatalf("stale or missing id changed boundary flags: %v", rows)
+	}
+}
+
+func TestMarkSkippedNeverRewritesOlderAiring(t *testing.T) {
+	st := setupStation(t)
+	if err := Record(st, "t1", "One", "A", "picker", "Ranker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t2", "Two", "B", "picker", "Ranker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkSkipped(st, "t1"); err != nil {
+		t.Fatal(err)
+	}
+	rows := readJSONLines(t, st.HistoryFile())
+	if rows[0]["skipped"] != nil || rows[1]["skipped"] != nil {
+		t.Fatalf("older airing was marked skipped: %v", rows)
 	}
 }
 
