@@ -18,7 +18,7 @@ func TestTopKCandidatesDiverse(t *testing.T) {
 		{Artist: "C", AlbumArtist: "C", AlbumID: "z"},
 	}
 	wide := &config.Station{ID: "x", Name: "X", PickMode: "topk", PickK: 3}
-	got := TopCandidates(scores, wide, rows, nil, nil)
+	got := TopCandidates(scores, wide, rows, nil, nil, nil)
 	want := []int{0, 1, 3}
 	if len(got) != len(want) {
 		t.Fatalf("got %v", got)
@@ -37,7 +37,7 @@ func TestDiverseFillsWhenPlayersRunOut(t *testing.T) {
 		rows[i] = &model.Track{Artist: "A", AlbumArtist: "A", AlbumID: "x"}
 	}
 	wide := &config.Station{ID: "x", Name: "X", PickMode: "topk", PickK: 3}
-	got := TopCandidates(scores, wide, rows, nil, nil)
+	got := TopCandidates(scores, wide, rows, nil, nil, nil)
 	if len(got) != 3 || got[0] != 0 || got[1] != 1 || got[2] != 2 {
 		t.Fatalf("got %v", got)
 	}
@@ -51,7 +51,7 @@ func TestArgmaxIgnoresDraw(t *testing.T) {
 		{Artist: "B", AlbumArtist: "B", AlbumID: "b1"},
 	}
 	best := &config.Station{ID: "x", Name: "X", PickMode: "argmax"}
-	got := TopCandidates(scores, best, rows, nil, nil)
+	got := TopCandidates(scores, best, rows, nil, nil, nil)
 	if len(got) != 1 || got[0] != 2 {
 		t.Fatalf("got %v", got)
 	}

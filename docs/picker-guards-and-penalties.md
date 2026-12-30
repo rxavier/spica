@@ -66,6 +66,7 @@ popularity profile or not-yet-analysed tag is left alone.
 | `always_pick` | `true` | keep programming even when nobody is listening |
 | `penalize_artist` | `true` | soft recency-weighted artist repeat penalty |
 | `prevent_style_anchoring` | `true` | ledger budget that discourages staying near the same style, with a forced style change when the budget runs out |
+| `weight_artists_by_catalog` | `false` | give larger-catalog artists extra top-k seats and shorten their artist cooldown and soft penalty by the square root of their share |
 | `penalize_transition` | `false` | soft penalty on abrupt tag and BPM jumps from the track on air |
 | `cue_preset` | `standard` | transition cue policy: `off`, `gentle`, `standard` or `aggressive` |
 | `cue_max_intro_trim` / `cue_max_outro_trim` | no cap | optional seconds cap on intro/outro trimming |
@@ -150,6 +151,11 @@ These windows are derived, not station settings: the station's eligible pool is 
 input, so a large station gets a longer track and artist window. The year-budget
 movement threshold is `clamp(round(span / 6), 2, 10)` (10 when span is 0).
 
+The shape also records each artist's eligible track count. With
+`weight_artists_by_catalog` on, an artist's relative share is
+`w = artist_tracks * artists / tracks` (`1` means equal share), and it drives the
+extra top-k seats and the relaxed artist guard/penalty below.
+
 ## Live guards (hard exclusions)
 
 Guards are built from the play ledger and the live mixer queue
@@ -167,7 +173,11 @@ The full guard set blocks:
   track, and every queued track.
 - **Artists:** the artists of the last `artist_window` tracked airings before the
   current track, the current track's artist (or, if the track left the index, the
-  artist name recorded in the ledger), and artists of all queued tracks.
+  artist name recorded in the ledger), and artists of all queued tracks. With
+  `weight_artists_by_catalog` on, picker selection and fallback rotation use each
+  artist's window `clamp(round(artist_window / sqrt(w)), 1, artist_window)`;
+  below-average artists keep the full window. The rotation pool ordering uses the
+  same per-artist cooldown.
 - **Albums:** the current track's album and the first queued track's album.
 
 Artist matching uses the normalised record artist key. An empty component is
@@ -261,8 +271,10 @@ entries (`picker`/empty source) are counted.
 `penalize_artist` (default on) uses the last `repeat_window` picks with
 `half_life`. The artist key is `name_key(album_artist or artist)`; the ramp is
 `8 / 8 = 1` per weighted count (fixed, independent of window), and the candidate
-penalty is `min(8.0, ramp * weighted_count(artist))`. The ramp stays linear because
-the hard artist guard already spaces airings; the first repeat still costs `1.0`.
+penalty is `min(8.0, ramp * weighted_count(artist))`. With
+`weight_artists_by_catalog` on, `weighted_count` is divided by `sqrt(w)` when
+`w > 1`; below-average artists are unchanged. The ramp stays linear because the
+hard artist guard already spaces airings; the first repeat still costs `1.0`.
 
 ### Track repeat penalty (always on)
 

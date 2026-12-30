@@ -185,39 +185,61 @@ func guardsFor(src GuardSources, station *config.Station, trackPicks, artistPick
 		}
 	}
 
+	type pickRef struct {
+		id   string
+		dist int
+	}
+	refs := make([]pickRef, 0)
 	artistIDs := make([]string, 0)
 	if ap > 0 {
 		start := len(picksBefore) - ap
 		if start < 0 {
 			start = 0
 		}
-		for _, e := range picksBefore[start:] {
-			artistIDs = append(artistIDs, entryID(e))
-		}
-	}
-	if current != nil {
-		if id := entryID(current); id != "" {
+		for i := start; i < len(picksBefore); i++ {
+			id := entryID(picksBefore[i])
+			if id == "" {
+				continue
+			}
+			refs = append(refs, pickRef{id: id, dist: len(picksBefore) - 1 - i})
 			artistIDs = append(artistIDs, id)
 		}
 	}
-	artistIDs = append(artistIDs, queued...)
-	known := make([]string, 0, len(artistIDs))
-	for _, id := range artistIDs {
+	alwaysIDs := make([]string, 0, 1+len(queued))
+	if current != nil {
+		if id := entryID(current); id != "" {
+			alwaysIDs = append(alwaysIDs, id)
+			artistIDs = append(artistIDs, id)
+		}
+	}
+	for _, id := range queued {
 		if id != "" {
-			known = append(known, id)
+			alwaysIDs = append(alwaysIDs, id)
+			artistIDs = append(artistIDs, id)
 		}
 	}
 	nameByID := map[string]string{}
-	if len(known) > 0 {
+	if len(artistIDs) > 0 {
 		var err error
-		nameByID, err = src.ArtistsByIDs(known)
+		nameByID, err = src.ArtistsByIDs(artistIDs)
 		if err != nil {
 			return Guards{}, err
 		}
 	}
 	blockedArtists := map[string]bool{}
-	for _, name := range nameByID {
-		if key := names.NameKey(name); key != "" {
+	weighted := station != nil && station.WeightArtistsByCatalogVal
+	for _, ref := range refs {
+		key := names.NameKey(nameByID[ref.id])
+		if key == "" {
+			continue
+		}
+		if weighted && ref.dist >= shape.ArtistCooldown(key, ap) {
+			continue
+		}
+		blockedArtists[key] = true
+	}
+	for _, id := range alwaysIDs {
+		if key := names.NameKey(nameByID[id]); key != "" {
 			blockedArtists[key] = true
 		}
 	}

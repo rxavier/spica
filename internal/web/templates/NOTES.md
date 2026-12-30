@@ -253,7 +253,8 @@ Base/page context keys:
   - `pick_mode string` (`nil`/empty/"topk" selects topk, "argmax" selects argmax)
   - `pick_k int` (0/missing → 16), `pick_temperature float64` (0/missing → 0.5)
   - `always_pick bool` (missing → **true** via `get .item "always_pick" true`)
-  - `penalize_artist`, `prevent_style_anchoring`, `penalize_transition` bool
+  - `penalize_artist`, `prevent_style_anchoring`, `penalize_transition`,
+    `weight_artists_by_catalog` bool
   - `year_from`, `year_to` int|nil (empty rendered as `""`)
   - `min_duration`, `max_duration`, `min_popularity`, `max_popularity`
     int|nil; `nil` renders `""`, `0` renders `"0"` (no `with`/truthiness

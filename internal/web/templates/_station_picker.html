@@ -33,8 +33,11 @@
         <label class="toggle"><input type="checkbox" name="penalize_artist" value="on"
                {{if .item.penalize_artist}}checked{{end}}>
           <span>artist</span></label>
+        <label class="toggle"><input type="checkbox" name="weight_artists_by_catalog" value="on"
+               {{if .item.weight_artists_by_catalog}}checked{{end}}>
+          <span>weight artists by catalog</span></label>
       </div>
-      <p class="hint">Lowers the score of a candidate whose artist is common in the station's repeat window, weighted toward the newest. Nothing is removed.</p>
+      <p class="hint">Lowers the score of a candidate whose artist is common in the station's repeat window, weighted toward the newest. Nothing is removed. Weighting by catalog gives artists with more eligible tracks extra top-k seats and shortens their artist guard and soft penalty by the square root of their share; below-average artists keep the same seat floor and spacing.</p>
     </div>
     <div>
       <h3>Style flow</h3>

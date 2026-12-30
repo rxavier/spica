@@ -164,3 +164,22 @@ func TestStationIDValidation(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogArtistWeightDefaultsOffAndCanBeEnabled(t *testing.T) {
+	off, err := StationFromMap(map[string]any{"id": "catalog-off"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.WeightArtistsByCatalogVal {
+		t.Fatal("catalog artist weighting should default off")
+	}
+	on, err := StationFromMap(map[string]any{
+		"id": "catalog-on", "weight_artists_by_catalog": true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.WeightArtistsByCatalogVal {
+		t.Fatal("explicit weight_artists_by_catalog=true should enable it")
+	}
+}

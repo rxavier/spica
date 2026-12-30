@@ -73,9 +73,18 @@ func artistOf(row *model.Track) string {
 }
 
 // Order returns a fresh random order for every rebuild, with spacing rules.
-func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtists []string, seedAlbum string, artistWindow int) []*model.Track {
+func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtists []string, seedAlbum string, shape picker.Shape) []*model.Track {
+	artistWindow := shape.ArtistWindow
 	if artistWindow == 0 {
-		artistWindow = picker.ShapeOf(rows).ArtistWindow
+		shape = picker.ShapeOf(rows)
+		artistWindow = shape.ArtistWindow
+	}
+	weighted := station != nil && station.WeightArtistsByCatalogVal
+	cooldown := func(name string) int {
+		if !weighted {
+			return artistWindow
+		}
+		return shape.ArtistCooldown(names.NameKey(name), artistWindow)
 	}
 	scores := make([]float64, len(rows))
 	for i, row := range rows {
@@ -93,7 +102,8 @@ func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtist
 	}
 	seedUntil := map[string]int{}
 	for i, name := range seed {
-		wait := artistWindow + 1 - len(seed) + i
+		age := len(seed) - 1 - i
+		wait := cooldown(name) - age
 		if wait > seedUntil[name] {
 			seedUntil[name] = wait
 		}
@@ -147,7 +157,7 @@ func Order(station *config.Station, rows []*model.Track, salt uint64, seedArtist
 			if !ok {
 				lb = -1000
 			}
-			wait := la + artistWindow + 1
+			wait := la + cooldown(artist) + 1
 			if lb+2 > wait {
 				wait = lb + 2
 			}
@@ -498,7 +508,7 @@ func WritePools(conn *sql.DB, stations []*config.Station, log func(string)) (map
 					rows = kept
 				}
 			}
-			ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape.ArtistWindow)
+			ordered := Order(st, rows, randomSalt(), recentArtists, lastAlbum, stShape)
 			entries := make([]*model.Track, 0, len(ordered))
 			seen := map[string]bool{}
 			for _, r := range ordered {

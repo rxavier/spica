@@ -705,7 +705,8 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		"language": {"en"}, "country": {"gb"},
 		"always_pick": {"on"}, "penalize_artist": {"on"},
 		"penalize_transition": {"on"}, "prevent_style_anchoring": {"on"},
-		"genres": {"Rock"}, "exclude_genres": {"Pop"},
+		"weight_artists_by_catalog": {"on"},
+		"genres":                    {"Rock"}, "exclude_genres": {"Pop"},
 		"include_artists": {"Artist A"}, "exclude_artists": {"Artist B"},
 		"year_from": {"1990"}, "year_to": {"1999"},
 		"min_duration": {"90"}, "max_duration": {"600"},
@@ -733,7 +734,8 @@ func TestAdminStationsCRUDAndLogo(t *testing.T) {
 		t.Fatalf("saved tags=%v", ex["tags"])
 	}
 	if ex["always_pick"] != true || ex["penalize_artist"] != true ||
-		ex["prevent_style_anchoring"] != true || ex["penalize_transition"] != true {
+		ex["prevent_style_anchoring"] != true || ex["penalize_transition"] != true ||
+		ex["weight_artists_by_catalog"] != true {
 		t.Fatalf("saved flags=%v", ex)
 	}
 

@@ -186,29 +186,29 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 		HalfLife: opts.yearHalfLife,
 		Window:   opts.yearWindow,
 	}
+	shape, err := lib.ShapeOf(station)
+	if err != nil {
+		return nil, err
+	}
 	pickOpts := &picker.PickOptions{StyleAnchor: &styleAnchorParams, Year: &yearParams}
 	if opts.minP > 0 {
 		poolSize := opts.pool
 		if poolSize < 1 {
 			poolSize = 64
 		}
-		pickOpts.TopCandidates = func(scores []float32, st *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int {
+		pickOpts.TopCandidates = func(scores []float32, st *config.Station, rows []*model.Track, rng *rand.Rand, artists []string, shape *picker.Shape) []int {
 			if rows == nil || st.PickMode != "topk" {
-				return picker.TopCandidates(scores, st, rows, rng, artists)
+				return picker.TopCandidates(scores, st, rows, rng, artists, shape)
 			}
 			k := poolSize
 			if k > len(scores) {
 				k = len(scores)
 			}
-			return picker.Diverse(scores, rows, k, rng, artists)
+			return picker.DiverseWeighted(scores, rows, k, rng, artists, picker.SeatCountFunc(st, shape))
 		}
 		pickOpts.Draw = func(scores []float32, top []int, st *config.Station, rng *rand.Rand) int {
 			return picker.DrawWithMinP(scores, top, st, rng, opts.minP)
 		}
-	}
-	shape, err := lib.ShapeOf(station)
-	if err != nil {
-		return nil, err
 	}
 	historyLimit := max(shape.TrackRepeatWindow, shape.RepeatWindow,
 		shape.TrackWindow, shape.ArtistWindow, 64)

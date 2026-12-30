@@ -286,11 +286,31 @@ func TrackCounts(ids []string, halfLife float64) map[string]float64 {
 	return out
 }
 
+// ArtistPenalty is the soft artist penalty with an optional catalog weight.
+// Weights above one weaken the penalty by sqrt(weight); weights at or below one
+// leave it unchanged.
+func ArtistPenalty(count float64, window int, weight float64) float64 {
+	if weight > 1 {
+		count /= math.Sqrt(weight)
+	}
+	return AxisPenalty("artist", count, window)
+}
+
 func PenaltyForRows(rows []*model.Track, counts map[string]float64, window int) []float64 {
+	return PenaltyForRowsWeighted(rows, counts, window, nil)
+}
+
+// PenaltyForRowsWeighted is PenaltyForRows with an optional per-artist weight
+// function used by catalog-weighted stations.
+func PenaltyForRowsWeighted(rows []*model.Track, counts map[string]float64, window int, weightOf func(string) float64) []float64 {
 	penalty := make([]float64, len(rows))
 	for i, row := range rows {
 		if artist := EffectiveArtist(row); artist != "" {
-			penalty[i] = AxisPenalty("artist", counts[artist], window)
+			weight := 1.0
+			if weightOf != nil {
+				weight = weightOf(artist)
+			}
+			penalty[i] = ArtistPenalty(counts[artist], window, weight)
 		}
 	}
 	return penalty
