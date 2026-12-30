@@ -189,7 +189,7 @@ func finite(values []float32) bool {
 // PickOptions lets the simulator override the pool/draw sampling stages and
 // budget parameters while keeping the production candidate, guard and penalty path.
 type PickOptions struct {
-	TopCandidates func(scores []float32, station *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int
+	TopCandidates func(scores []float32, station *config.Station, rows []*model.Track, rng *rand.Rand, artists []string, shape *Shape) []int
 	Draw          func(scores []float32, top []int, station *config.Station, rng *rand.Rand) int
 	StyleAnchor   *StyleAnchorParams
 	Year          *YearParams
@@ -433,7 +433,11 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 			start = 0
 		}
 		artistCounts = ComputeRecentCounts(pickIDs[start:], tracksByID, float64(stationShape.HalfLife))
-		pen := PenaltyForRows(analysed, artistCounts, stationShape.RepeatWindow)
+		var weightOf func(string) float64
+		if station.WeightArtistsByCatalogVal {
+			weightOf = stationShape.ArtistWeight
+		}
+		pen := PenaltyForRowsWeighted(analysed, artistCounts, stationShape.RepeatWindow, weightOf)
 		for i := range scores {
 			scores[i] -= float32(pen[i])
 		}
@@ -510,7 +514,7 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if opts != nil && opts.Draw != nil {
 		drawFn = opts.Draw
 	}
-	pool = topFn(scores, station, analysed, rng, artistKeys)
+	pool = topFn(scores, station, analysed, rng, artistKeys, &stationShape)
 	index = drawFn(scores, pool, station, rng)
 	row := analysed[index]
 	if chainActive {
@@ -522,7 +526,11 @@ func PickNextWithOptions(lib LibraryView, station *config.Station, rng *rand.Ran
 	if artistCounts != nil {
 		artist := EffectiveArtist(row)
 		if artist != "" {
-			penaltyDetail["artist"] = Round3(AxisPenalty("artist", artistCounts[artist], stationShape.RepeatWindow))
+			weight := 1.0
+			if station.WeightArtistsByCatalogVal {
+				weight = stationShape.ArtistWeight(artist)
+			}
+			penaltyDetail["artist"] = Round3(ArtistPenalty(artistCounts[artist], stationShape.RepeatWindow, weight))
 		} else {
 			penaltyDetail["artist"] = 0
 		}

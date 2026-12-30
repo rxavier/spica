@@ -115,7 +115,23 @@ func DiverseExact(scores []float32, rows []*model.Track, k int, artists []string
 }
 
 func Diverse(scores []float32, rows []*model.Track, k int, rng *rand.Rand, artists []string) []int {
-	if rng == nil {
+	return DiverseWeighted(scores, rows, k, rng, artists, nil)
+}
+
+// SeatCountFunc returns the per-artist seat-count function for a station with
+// catalog weighting enabled, or nil when the feature is off.
+func SeatCountFunc(station *config.Station, shape *Shape) func(string) int {
+	if station == nil || shape == nil || !station.WeightArtistsByCatalogVal {
+		return nil
+	}
+	return shape.ArtistSeatCount
+}
+
+// DiverseWeighted is Diverse with optional per-artist seat counts. Every
+// artist gets at least one seat; catalog-weighted artists get extra seats drawn
+// without replacement from their best remaining tracks.
+func DiverseWeighted(scores []float32, rows []*model.Track, k int, rng *rand.Rand, artists []string, seatOf func(string) int) []int {
+	if rng == nil && seatOf == nil {
 		return DiverseExact(scores, rows, k, artists)
 	}
 	if artists == nil {
@@ -140,10 +156,42 @@ func Diverse(scores []float32, rows []*model.Track, k int, rng *rand.Rand, artis
 	seats := make([]int, 0, len(groupOrder))
 	for _, key := range groupOrder {
 		indices := groups[key]
-		if len(indices) > SeatCandidates {
-			indices = indices[:SeatCandidates]
+		seatCount := 1
+		if seatOf != nil && len(indices) > 0 {
+			if n := seatOf(artists[indices[0]]); n > seatCount {
+				seatCount = n
+			}
 		}
-		seats = append(seats, seatDraw(scores, indices, rng))
+		if seatCount > len(indices) {
+			seatCount = len(indices)
+		}
+		if rng == nil {
+			seats = append(seats, indices[:seatCount]...)
+			continue
+		}
+		if seatCount == 1 {
+			pool := indices
+			if len(pool) > SeatCandidates {
+				pool = pool[:SeatCandidates]
+			}
+			seats = append(seats, seatDraw(scores, pool, rng))
+			continue
+		}
+		remaining := append([]int(nil), indices...)
+		for s := 0; s < seatCount && len(remaining) > 0; s++ {
+			pool := remaining
+			if len(pool) > SeatCandidates {
+				pool = pool[:SeatCandidates]
+			}
+			chosen := seatDraw(scores, pool, rng)
+			seats = append(seats, chosen)
+			for p, idx := range remaining {
+				if idx == chosen {
+					remaining = append(remaining[:p], remaining[p+1:]...)
+					break
+				}
+			}
+		}
 	}
 	sort.SliceStable(seats, func(a, b int) bool {
 		return scores[seats[a]] > scores[seats[b]]
@@ -186,7 +234,9 @@ func Diverse(scores []float32, rows []*model.Track, k int, rng *rand.Rand, artis
 	return chosen
 }
 
-func TopCandidates(scores []float32, station *config.Station, rows []*model.Track, rng *rand.Rand, artists []string) []int {
+// TopCandidates returns the sampling pool. shape supplies catalog shares for
+// multi-seat allocation when the station has catalog weighting enabled.
+func TopCandidates(scores []float32, station *config.Station, rows []*model.Track, rng *rand.Rand, artists []string, shape *Shape) []int {
 	if len(scores) == 1 {
 		return []int{0}
 	}
@@ -210,7 +260,7 @@ func TopCandidates(scores []float32, station *config.Station, rows []*model.Trac
 		order := argsortDesc(scores)
 		return order[:k]
 	}
-	return Diverse(scores, rows, k, rng, artists)
+	return DiverseWeighted(scores, rows, k, rng, artists, SeatCountFunc(station, shape))
 }
 
 func Draw(scores []float32, top []int, station *config.Station, rng *rand.Rand) int {

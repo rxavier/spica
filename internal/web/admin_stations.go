@@ -501,32 +501,33 @@ func handleAdminStationForm(w http.ResponseWriter, r *http.Request) {
 }
 
 type stationFormData struct {
-	name                  string
-	tagline               string
-	tags                  string
-	language              string
-	country               string
-	genres                []string
-	excludeGenres         []string
-	pickMode              string
-	pickK                 string
-	pickTemperature       string
-	alwaysPick            string
-	penalizeArtist        string
-	penalizeTransition    string
-	preventStyleAnchoring string
-	cuePreset             string
-	cueMaxIntroTrim       string
-	cueMaxOutroTrim       string
-	cueMaxOverlap         string
-	yearFrom              string
-	yearTo                string
-	minDuration           string
-	maxDuration           string
-	minPopularity         string
-	maxPopularity         string
-	tagRanges             map[string]config.TagRange
-	streamCodec           []string
+	name                   string
+	tagline                string
+	tags                   string
+	language               string
+	country                string
+	genres                 []string
+	excludeGenres          []string
+	pickMode               string
+	pickK                  string
+	pickTemperature        string
+	alwaysPick             string
+	penalizeArtist         string
+	penalizeTransition     string
+	preventStyleAnchoring  string
+	weightArtistsByCatalog string
+	cuePreset              string
+	cueMaxIntroTrim        string
+	cueMaxOutroTrim        string
+	cueMaxOverlap          string
+	yearFrom               string
+	yearTo                 string
+	minDuration            string
+	maxDuration            string
+	minPopularity          string
+	maxPopularity          string
+	tagRanges              map[string]config.TagRange
+	streamCodec            []string
 }
 
 func parseOptionalFloat(value string) *float64 {
@@ -559,32 +560,33 @@ func parseStationTagRanges(r *http.Request) map[string]config.TagRange {
 
 func stationFormFromRequest(r *http.Request) stationFormData {
 	return stationFormData{
-		name:                  postValue(r, "name"),
-		tagline:               postValue(r, "tagline"),
-		tags:                  postValue(r, "tags"),
-		language:              postValue(r, "language"),
-		country:               postValue(r, "country"),
-		genres:                postValues(r, "genres"),
-		excludeGenres:         postValues(r, "exclude_genres"),
-		pickMode:              postValue(r, "pick_mode"),
-		pickK:                 postValue(r, "pick_k"),
-		pickTemperature:       postValue(r, "pick_temperature"),
-		alwaysPick:            postValue(r, "always_pick"),
-		penalizeArtist:        postValue(r, "penalize_artist"),
-		penalizeTransition:    postValue(r, "penalize_transition"),
-		preventStyleAnchoring: postValue(r, "prevent_style_anchoring"),
-		cuePreset:             postValue(r, "cue_preset"),
-		cueMaxIntroTrim:       postValue(r, "cue_max_intro_trim"),
-		cueMaxOutroTrim:       postValue(r, "cue_max_outro_trim"),
-		cueMaxOverlap:         postValue(r, "cue_max_overlap"),
-		yearFrom:              postValue(r, "year_from"),
-		yearTo:                postValue(r, "year_to"),
-		minDuration:           postValue(r, "min_duration"),
-		maxDuration:           postValue(r, "max_duration"),
-		minPopularity:         postValue(r, "min_popularity"),
-		maxPopularity:         postValue(r, "max_popularity"),
-		tagRanges:             parseStationTagRanges(r),
-		streamCodec:           postValues(r, "stream_codec"),
+		name:                   postValue(r, "name"),
+		tagline:                postValue(r, "tagline"),
+		tags:                   postValue(r, "tags"),
+		language:               postValue(r, "language"),
+		country:                postValue(r, "country"),
+		genres:                 postValues(r, "genres"),
+		excludeGenres:          postValues(r, "exclude_genres"),
+		pickMode:               postValue(r, "pick_mode"),
+		pickK:                  postValue(r, "pick_k"),
+		pickTemperature:        postValue(r, "pick_temperature"),
+		alwaysPick:             postValue(r, "always_pick"),
+		penalizeArtist:         postValue(r, "penalize_artist"),
+		penalizeTransition:     postValue(r, "penalize_transition"),
+		preventStyleAnchoring:  postValue(r, "prevent_style_anchoring"),
+		weightArtistsByCatalog: postValue(r, "weight_artists_by_catalog"),
+		cuePreset:              postValue(r, "cue_preset"),
+		cueMaxIntroTrim:        postValue(r, "cue_max_intro_trim"),
+		cueMaxOutroTrim:        postValue(r, "cue_max_outro_trim"),
+		cueMaxOverlap:          postValue(r, "cue_max_overlap"),
+		yearFrom:               postValue(r, "year_from"),
+		yearTo:                 postValue(r, "year_to"),
+		minDuration:            postValue(r, "min_duration"),
+		maxDuration:            postValue(r, "max_duration"),
+		minPopularity:          postValue(r, "min_popularity"),
+		maxPopularity:          postValue(r, "max_popularity"),
+		tagRanges:              parseStationTagRanges(r),
+		streamCodec:            postValues(r, "stream_codec"),
 	}
 }
 
@@ -787,6 +789,7 @@ func applyStationForm(item map[string]any, stationID string, f stationFormData, 
 	item["penalize_artist"] = flagValue(f.penalizeArtist)
 	item["penalize_transition"] = flagValue(f.penalizeTransition)
 	item["prevent_style_anchoring"] = flagValue(f.preventStyleAnchoring)
+	item["weight_artists_by_catalog"] = flagValue(f.weightArtistsByCatalog)
 	item["cue_preset"] = cuePreset(f.cuePreset)
 	item["cue_max_intro_trim"] = cueSeconds(f.cueMaxIntroTrim, 3600)
 	item["cue_max_outro_trim"] = cueSeconds(f.cueMaxOutroTrim, 3600)
@@ -1122,33 +1125,34 @@ func handleAdminStationCreate(w http.ResponseWriter, r *http.Request) {
 		cleanName = stationID
 	}
 	raw = append(raw, map[string]any{
-		"id":                      stationID,
-		"name":                    cleanName,
-		"tagline":                 "",
-		"tags":                    []string{},
-		"language":                "",
-		"country":                 "",
-		"logo":                    "",
-		"include_genres":          []string{},
-		"exclude_genres":          []string{},
-		"include_artists":         []string{},
-		"exclude_artists":         []string{},
-		"include_tracks":          []string{},
-		"exclude_tracks":          []string{},
-		"pick_mode":               "topk",
-		"pick_k":                  config.DefaultPickK,
-		"pick_temperature":        config.DefaultPickTemperature,
-		"always_pick":             true,
-		"penalize_artist":         true,
-		"penalize_transition":     false,
-		"prevent_style_anchoring": true,
-		"cue_preset":              "standard",
-		"year_from":               nil,
-		"year_to":                 nil,
-		"min_duration":            nil,
-		"max_duration":            nil,
-		"min_popularity":          nil,
-		"max_popularity":          nil,
+		"id":                        stationID,
+		"name":                      cleanName,
+		"tagline":                   "",
+		"tags":                      []string{},
+		"language":                  "",
+		"country":                   "",
+		"logo":                      "",
+		"include_genres":            []string{},
+		"exclude_genres":            []string{},
+		"include_artists":           []string{},
+		"exclude_artists":           []string{},
+		"include_tracks":            []string{},
+		"exclude_tracks":            []string{},
+		"pick_mode":                 "topk",
+		"pick_k":                    config.DefaultPickK,
+		"pick_temperature":          config.DefaultPickTemperature,
+		"always_pick":               true,
+		"penalize_artist":           true,
+		"penalize_transition":       false,
+		"prevent_style_anchoring":   true,
+		"weight_artists_by_catalog": false,
+		"cue_preset":                "standard",
+		"year_from":                 nil,
+		"year_to":                   nil,
+		"min_duration":              nil,
+		"max_duration":              nil,
+		"min_popularity":            nil,
+		"max_popularity":            nil,
 	})
 	if err := writeStations(raw); err != nil {
 		serverError(w, r, "could not save stations", err)

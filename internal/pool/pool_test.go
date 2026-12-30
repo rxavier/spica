@@ -1,6 +1,7 @@
 package pool
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -29,7 +30,7 @@ func TestOrderKeepsAlbumAndArtistSpacing(t *testing.T) {
 		})
 	}
 	st := &config.Station{ID: "s", Name: "S"}
-	got := Order(st, rows, 42, nil, "", 3)
+	got := Order(st, rows, 42, nil, "", picker.Shape{ArtistWindow: 3})
 	if len(got) != len(rows) {
 		t.Fatalf("got %d rows", len(got))
 	}
@@ -43,7 +44,7 @@ func TestOrderKeepsAlbumAndArtistSpacing(t *testing.T) {
 		}
 		lastAlbum, lastArtist = r.AlbumID, r.AlbumArtist
 	}
-	again := Order(st, rows, 42, nil, "", 3)
+	again := Order(st, rows, 42, nil, "", picker.Shape{ArtistWindow: 3})
 	for i := range got {
 		if got[i].ID != again[i].ID {
 			t.Fatalf("order not deterministic for salt")
@@ -343,5 +344,39 @@ func TestConcurrentPoolMutationsSerialize(t *testing.T) {
 	}
 	if len(temps) != 0 {
 		t.Fatalf("temporary pool files left behind: %v", temps)
+	}
+}
+
+func TestOrderCatalogWeightShortensArtistSpacing(t *testing.T) {
+	rows := make([]*model.Track, 0, 75)
+	for i := 0; i < 15; i++ {
+		rows = append(rows, &model.Track{
+			ID: fmt.Sprintf("a%d", i), Artist: "Big", AlbumArtist: "Big",
+			AlbumID: fmt.Sprintf("aa%d", i), URI: fmt.Sprintf("http://n/a%d", i),
+		})
+	}
+	for i := 0; i < 60; i++ {
+		name := fmt.Sprintf("Other %d", i)
+		rows = append(rows, &model.Track{
+			ID: fmt.Sprintf("o%d", i), Artist: name, AlbumArtist: name,
+			AlbumID: fmt.Sprintf("oa%d", i), URI: fmt.Sprintf("http://n/o%d", i),
+		})
+	}
+	shape := picker.ShapeOf(rows)
+	weighted := &config.Station{ID: "s", Name: "S", WeightArtistsByCatalogVal: true}
+	got := Order(weighted, rows, 42, nil, "", shape)
+	cooldown := shape.ArtistCooldown("big", shape.ArtistWindow)
+	if cooldown >= shape.ArtistWindow {
+		t.Fatalf("weighted cooldown = %d, want shorter than %d", cooldown, shape.ArtistWindow)
+	}
+	last := -1000
+	for i, row := range got {
+		if row.Artist != "Big" {
+			continue
+		}
+		if i-last < cooldown+1 {
+			t.Fatalf("Big tracks at %d and %d, want gap >= %d", last, i, cooldown+1)
+		}
+		last = i
 	}
 }
