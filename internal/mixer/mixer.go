@@ -339,17 +339,6 @@ func ClearWaiting(station *config.Station) bool {
 	return true
 }
 
-// SkipStage skips the staging clock's current track. A synthetic handoff uses
-// this right after starting the staging output, before the output reports
-// "on"; waiting for status would miss its brief startup window.
-func SkipStage(station *config.Station) bool {
-	reply, err := Command(fmt.Sprintf("stage_%s.skip", station.ID))
-	if err != nil {
-		return false
-	}
-	return !strings.HasPrefix(reply, "ERROR")
-}
-
 // Skip skips the station's current track on whichever output is actually
 // running: the staging clock during a synthetic handoff, or the live encoder
 // output. A stopped output accepts .skip with "Done" and does nothing, so the

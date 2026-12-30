@@ -748,8 +748,7 @@ func GoLive(st *config.Station, codec string) bool {
 		discardHandoff(st)
 		return false
 	}
-	rid, ok := mixer.WaitNewRequest(before, uri)
-	if !ok {
+	if _, ok := mixer.WaitNewRequest(before, uri); !ok {
 		Logf("[%s] synthetic handoff request was not ready", st.ID)
 		discardHandoff(st)
 		return false
@@ -758,21 +757,6 @@ func GoLive(st *config.Station, codec string) bool {
 		Logf("[%s] synthetic handoff could not start staging", st.ID)
 		discardHandoff(st)
 		return false
-	}
-	waiting := mixer.PendingRIDs(st)
-	if waiting == nil {
-		Logf("[%s] synthetic handoff could not read the waiting queue", st.ID)
-		discardHandoff(st)
-		return false
-	}
-	contains := false
-	for _, w := range waiting {
-		if w == fmt.Sprintf("%d", rid) {
-			contains = true
-		}
-	}
-	if contains {
-		mixer.SkipStage(st)
 	}
 	if !waitLiveLine(st, e.TrackID, e.Line, 2.0) {
 		Logf("[%s] synthetic handoff did not switch the source", st.ID)
