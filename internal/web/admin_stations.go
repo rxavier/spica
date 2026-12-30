@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -1031,13 +1032,18 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 	}
 	counts, err := rebuildPools()
 	if err != nil {
+		var rollbackErrs []error
 		if stationID != originalID {
 			if _, rerr := moveState(stationID, originalID); rerr != nil {
 				log.Printf("web: rollback station state failed: %v", rerr)
+				rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback station state: %w", rerr))
 			}
 		}
-		restoreStations(rollbackRaw)
-		serverError(w, r, "could not rebuild pools", err)
+		if rerr := restoreStations(rollbackRaw); rerr != nil {
+			log.Printf("web: rollback station config failed: %v", rerr)
+			rollbackErrs = append(rollbackErrs, fmt.Errorf("rollback stations.json: %w", rerr))
+		}
+		serverError(w, r, "could not rebuild pools", errors.Join(append([]error{err}, rollbackErrs...)...))
 		return
 	}
 	if stationID != originalID || note != "" || scriptChanged {
@@ -1075,7 +1081,7 @@ func handleAdminStationSave(w http.ResponseWriter, r *http.Request) {
 		if conn, connErr := state.Conn(); connErr != nil {
 			log.Printf("web: index after station save: %v", connErr)
 		} else {
-			itemCtx := copyItemMap(baseItem)
+			itemCtx := copyItemMap(item)
 			itemCtx["id"] = stationID
 			itemCtx = itemWithLineup(itemCtx, sets)
 			if view, viewErr := buildLibrary(conn, stationID, savedSt, sets, requestParams(r)); viewErr != nil {
@@ -1275,6 +1281,7 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		action = "upload"
 	}
 	note := ""
+	newLogoPath := ""
 	if action == "delete" {
 		target["logo"] = ""
 		note = "Logo removed."
@@ -1305,7 +1312,8 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		}
 		sum := sha256.Sum256(data)
 		name := hex.EncodeToString(sum[:])[:16] + "." + ext
-		if err := writeLogo(filepath.Join(config.ConfigDir, "logos", name), data); err != nil {
+		newLogoPath = filepath.Join(config.ConfigDir, "logos", name)
+		if err := writeLogo(newLogoPath, data); err != nil {
 			log.Printf("web: save station logo failed: %v", err)
 			logoBack(w, stationID, "Could not save that image.", true)
 			return
@@ -1314,6 +1322,9 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		note = "Logo updated."
 	}
 	if err := writeStations(raw); err != nil {
+		if newLogoPath != "" {
+			_ = os.Remove(newLogoPath)
+		}
 		log.Printf("web: save stations failed: %v", err)
 		logoBack(w, stationID, "Could not save stations.", true)
 		return

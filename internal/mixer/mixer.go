@@ -672,9 +672,10 @@ func NowLines(station *config.Station) []string {
 }
 
 // Close asks Liquidsoap to exit and drops the shared control connection.
-func Close() {
-	_, _ = Command("shutdown")
+func Close() error {
+	_, err := Command("shutdown")
 	CloseSession()
+	return err
 }
 
 // CloseSession drops the shared control connection without stopping the mixer.

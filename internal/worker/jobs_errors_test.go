@@ -25,14 +25,14 @@ func TestReportProgressLogsError(t *testing.T) {
 		t.Fatal(err)
 	}
 	var logs []string
-	reporter := newProgressReporter(conn, 1, 2, func(s string) { logs = append(logs, s) })
+	reporter := newProgressReporter(context.Background(), conn, 1, 2, func(s string) { logs = append(logs, s) })
 	reporter.report(1)
 	reporter.report(2)
 	if len(logs) != 1 || !strings.Contains(logs[0], "progress:") {
 		t.Fatalf("progress failure was not logged once: %v", logs)
 	}
 	// A nil logger must not panic when progress cannot be written.
-	newProgressReporter(conn, 1, 2, nil).report(1)
+	newProgressReporter(context.Background(), conn, 1, 2, nil).report(1)
 }
 
 func TestRunPopularityProviderErrorFails(t *testing.T) {

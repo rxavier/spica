@@ -48,15 +48,15 @@ func Claim(conn *sql.DB, owners ...string) (*store.Job, error) {
 	return store.ClaimJob(conn, time.Now().Unix(), owners...)
 }
 
-func Requeue(conn *sql.DB, jobID int64) error {
-	return store.RequeueJob(conn, jobID)
+func Requeue(conn *sql.DB, jobID int64, owner string) error {
+	return store.RequeueJob(conn, jobID, owner)
 }
 
-func Progress(conn *sql.DB, jobID int64, done, total int) error {
-	return store.ProgressJob(conn, jobID, done, total)
+func Progress(conn *sql.DB, jobID int64, owner string, done, total int) error {
+	return store.ProgressJob(conn, jobID, owner, done, total)
 }
 
-func Finish(conn *sql.DB, jobID int64, result map[string]any) error {
+func Finish(conn *sql.DB, jobID int64, owner string, result map[string]any) error {
 	if result == nil {
 		result = map[string]any{}
 	}
@@ -64,14 +64,14 @@ func Finish(conn *sql.DB, jobID int64, result map[string]any) error {
 	if err != nil {
 		return err
 	}
-	return store.FinishJob(conn, jobID, time.Now().Unix(), string(data))
+	return store.FinishJob(conn, jobID, owner, time.Now().Unix(), string(data))
 }
 
-func Fail(conn *sql.DB, jobID int64, message string) error {
+func Fail(conn *sql.DB, jobID int64, owner string, message string) error {
 	if len(message) > 500 {
 		message = message[:500]
 	}
-	return store.FailJob(conn, jobID, time.Now().Unix(), message)
+	return store.FailJob(conn, jobID, owner, time.Now().Unix(), message)
 }
 
 func Last(conn *sql.DB, kind string) (*store.Job, error) {

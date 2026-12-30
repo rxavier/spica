@@ -333,7 +333,7 @@ func RunMusicbrainz(ctx context.Context, conn *sql.DB, jobID int64, log func(str
 	if len(batch) > batchSize {
 		batch = batch[:batchSize]
 	}
-	reporter := newProgressReporter(conn, jobID, len(batch), log)
+	reporter := newProgressReporter(ctx, conn, jobID, len(batch), log)
 	reporter.report(0)
 	found, releaseFound, releaseTracks := 0, 0, 0
 	artistsDone, releasesDone, failures, requests, streak := 0, 0, 0, 0, 0

@@ -250,6 +250,24 @@ func VetoLabelsTx(tx *sql.Tx, pairs []LabelPair) error {
 	return nil
 }
 
+func DeleteVetoesTx(tx *sql.Tx, pairs []LabelPair) error {
+	if len(pairs) == 0 {
+		return nil
+	}
+	stmt, err := tx.Prepare(
+		"DELETE FROM track_genre_veto WHERE track_id = ? AND label = ?")
+	if err != nil {
+		return err
+	}
+	defer stmt.Close()
+	for _, pair := range pairs {
+		if _, err := stmt.Exec(pair.TrackID, pair.Label); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func DeleteNonTagLabelsTx(tx *sql.Tx, trackIDs []string) error {
 	for start := 0; start < len(trackIDs); start += 400 {
 		end := start + 400

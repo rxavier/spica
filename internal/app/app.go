@@ -16,6 +16,7 @@ import (
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/bootstrap"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
@@ -82,7 +83,7 @@ var (
 	quietMu    sync.Mutex
 	quietSince = map[string]time.Time{}
 	indexMu    sync.Mutex
-	indexStamp int64
+	indexStamp string
 	loopRNG    = rand.New(rand.NewSource(time.Now().UnixNano()))
 )
 
@@ -150,19 +151,16 @@ func loop(ctx context.Context) {
 }
 
 func runLoopIteration() {
-	info, statErr := os.Stat(state.DBPath())
-	if statErr == nil {
-		stamp := info.ModTime().UnixNano()
-		indexMu.Lock()
-		if stamp != 0 && stamp != indexStamp {
-			if indexStamp != 0 {
-				state.ForgetTracks()
-				log.Printf("index changed on disk — reloaded the track lookup")
-			}
-			indexStamp = stamp
+	stamp := db.FileStamp(state.DBPath())
+	indexMu.Lock()
+	if stamp != indexStamp {
+		if indexStamp != "" {
+			state.ForgetTracks()
+			log.Printf("index changed on disk — reloaded the track lookup")
 		}
-		indexMu.Unlock()
+		indexStamp = stamp
 	}
+	indexMu.Unlock()
 	stations, err := state.Stations()
 	if err != nil {
 		log.Printf("loop error: %v", err)

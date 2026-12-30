@@ -989,7 +989,7 @@ func buildLibrary(conn *sql.DB, stationID string, st *config.Station, sets lineu
 			var key, actionKey, label, sub string
 			if view == "artist" {
 				key = row.ArtistKey
-				actionKey = row.Artist
+				actionKey = row.ArtistKey
 				label = row.Artist
 			} else {
 				key = row.AlbumKey
@@ -1262,8 +1262,24 @@ func applyLibraryAction(view *libView, params url.Values, sets lineupSets) lineu
 		return sets
 	case "artist_include", "artist_exclude", "artist_clear":
 		mode := strings.TrimPrefix(action, "artist_")
-		sets.IncludeArtists, sets.ExcludeArtists = applyOne(
-			sets.IncludeArtists, sets.ExcludeArtists, key, mode)
+		clean := func(values []string) []string {
+			want := rules.ArtistKey(key)
+			out := make([]string, 0, len(values))
+			for _, value := range values {
+				if rules.ArtistKey(value) != want {
+					out = append(out, value)
+				}
+			}
+			return out
+		}
+		inc := clean(sets.IncludeArtists)
+		exc := clean(sets.ExcludeArtists)
+		if mode == "include" {
+			inc = append(inc, key)
+		} else if mode == "exclude" {
+			exc = append(exc, key)
+		}
+		sets.IncludeArtists, sets.ExcludeArtists = config.NormalizeLineup(inc, exc)
 		return sets
 	case "album_include", "album_exclude", "album_clear":
 		mode := strings.TrimPrefix(action, "album_")

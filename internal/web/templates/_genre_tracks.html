@@ -1,5 +1,6 @@
 {{define "_genre_tracks.html"}}
 <div class="explorer" id="explorer">
+  {{if .warning}}<p class="flash bad">{{.warning}}</p>{{end}}
   {{if not .labels}}
     <p class="sub">Pick one or more genres above.</p>
   {{else}}

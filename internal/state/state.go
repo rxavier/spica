@@ -8,6 +8,7 @@ import (
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
@@ -25,10 +26,11 @@ type trackIndex struct {
 }
 
 type state struct {
-	conn     *sql.DB
-	stations []*config.Station
-	tracks   *trackIndex
-	library  *picker.Library
+	conn        *sql.DB
+	stations    []*config.Station
+	tracks      *trackIndex
+	tracksStamp string
+	library     *picker.Library
 }
 
 var (
@@ -131,10 +133,12 @@ func buildTrackIndex(idx []store.IndexEntry) *trackIndex {
 }
 
 func tracks() (*trackIndex, error) {
+	stamp := db.FileStamp(DBPath())
 	mu.Lock()
 	ti := cur.tracks
+	tiStamp := cur.tracksStamp
 	mu.Unlock()
-	if ti != nil {
+	if ti != nil && tiStamp == stamp {
 		return ti, nil
 	}
 
@@ -142,12 +146,13 @@ func tracks() (*trackIndex, error) {
 	defer tracksBuildMu.Unlock()
 	mu.Lock()
 	ti = cur.tracks
+	tiStamp = cur.tracksStamp
 	conn, err := connLocked()
 	mu.Unlock()
 	if err != nil {
 		return nil, err
 	}
-	if ti != nil {
+	if ti != nil && tiStamp == stamp {
 		return ti, nil
 	}
 	idx, err := store.AllForIndex(conn)
@@ -157,6 +162,7 @@ func tracks() (*trackIndex, error) {
 	ti = buildTrackIndex(idx)
 	mu.Lock()
 	cur.tracks = ti
+	cur.tracksStamp = stamp
 	mu.Unlock()
 	return ti, nil
 }
@@ -166,6 +172,7 @@ func ForgetTracks() {
 	defer tracksBuildMu.Unlock()
 	mu.Lock()
 	cur.tracks = nil
+	cur.tracksStamp = ""
 	mu.Unlock()
 }
 
@@ -186,6 +193,8 @@ func FindTrackByID(id string) (*model.Track, error) {
 }
 
 // FindTrack looks up a track named by Icecast in the in-memory title index.
+// Artist-aware matches are tried before title-only matches so a duplicate title
+// by another artist cannot win over a looser match for the named artist.
 func FindTrack(artist, title string) (*model.Track, error) {
 	ti, err := tracks()
 	if err != nil {
@@ -194,25 +203,25 @@ func FindTrack(artist, title string) (*model.Track, error) {
 	if title == "" {
 		return nil, nil
 	}
-	var hit model.Track
-	var ok bool
-	if t, exists := ti.byBoth[[2]string{names.Norm(artist), names.Norm(title)}]; exists {
-		hit, ok = t, true
-	} else if t, exists := ti.byTitle[names.Norm(title)]; exists {
-		hit, ok = t, true
-	} else if t, exists := ti.loose[[2]string{names.NormLoose(artist), names.NormLoose(title)}]; exists {
-		hit, ok = t, true
-	} else if t, exists := ti.looseTitle[names.NormLoose(title)]; exists {
-		hit, ok = t, true
-	}
-	if ok {
-		return &hit, nil
-	}
-	for _, row := range ti.byArtist[names.Norm(artist)] {
-		if names.WildcardMatch(title, row.Title) {
-			copyRow := row
-			return &copyRow, nil
+	if artist != "" {
+		if t, exists := ti.byBoth[[2]string{names.Norm(artist), names.Norm(title)}]; exists {
+			return &t, nil
 		}
+		if t, exists := ti.loose[[2]string{names.NormLoose(artist), names.NormLoose(title)}]; exists {
+			return &t, nil
+		}
+		for _, row := range ti.byArtist[names.Norm(artist)] {
+			if names.WildcardMatch(title, row.Title) {
+				copyRow := row
+				return &copyRow, nil
+			}
+		}
+	}
+	if t, exists := ti.byTitle[names.Norm(title)]; exists {
+		return &t, nil
+	}
+	if t, exists := ti.looseTitle[names.NormLoose(title)]; exists {
+		return &t, nil
 	}
 	return nil, nil
 }

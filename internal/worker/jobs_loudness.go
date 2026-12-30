@@ -21,6 +21,7 @@ import (
 var (
 	errLoudnessDownload = errors.New("loudness download")
 	errLoudnessTemp     = errors.New("loudness temp file")
+	errLoudnessPrepare  = errors.New("loudness prepare audio")
 	errLoudnessStore    = errors.New("loudness store write")
 )
 
@@ -28,7 +29,8 @@ func permanentLoudnessError(ctx context.Context, err error) bool {
 	if err == nil || ctx.Err() != nil || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return false
 	}
-	if errors.Is(err, cues.ErrNoFFmpeg) || errors.Is(err, errLoudnessStore) || errors.Is(err, errLoudnessTemp) {
+	if errors.Is(err, cues.ErrNoFFmpeg) || errors.Is(err, errLoudnessStore) ||
+		errors.Is(err, errLoudnessTemp) || errors.Is(err, errLoudnessPrepare) {
 		return false
 	}
 	if errors.Is(err, errLoudnessDownload) {
@@ -61,7 +63,7 @@ func RunLoudness(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return nil, err
 	}
 	total := len(rows)
-	reporter := newProgressReporter(conn, jobID, total, log)
+	reporter := newProgressReporter(ctx, conn, jobID, total, log)
 	reporter.report(0)
 	if total == 0 {
 		return map[string]any{"tracks": 0, "failed": 0, "remaining": 0}, nil
@@ -189,11 +191,11 @@ func loudnessOne(ctx context.Context, featureStore *sql.DB, storeMu *sync.Mutex,
 		}
 		prepared, err := analyzer.PrepareAudio(path, suffix)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errLoudnessPrepare, err)
 		}
 		md5, err := analyzer.FileMD5(prepared)
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: %v", errLoudnessPrepare, err)
 		}
 		scan, err := cues.Extract(ctx, prepared)
 		if err != nil {

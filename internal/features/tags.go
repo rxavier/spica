@@ -3,12 +3,11 @@ package features
 import (
 	"database/sql"
 	"fmt"
-	"os"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
+	"github.com/rxavier/spica/internal/db"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/tags"
 )
@@ -40,17 +39,7 @@ var currentTagsCache struct {
 
 // StoreStamp identifies the current feature store file version.
 func StoreStamp() string {
-	path := StorePath()
-	info, err := os.Stat(path)
-	if err != nil {
-		return path + "|missing"
-	}
-	stamp := path + "|" + strconv.FormatInt(info.ModTime().UnixNano(), 10) + ":" + strconv.FormatInt(info.Size(), 10)
-	if st, ok := info.Sys().(*syscall.Stat_t); ok {
-		stamp += ":" + strconv.FormatUint(st.Ino, 10) + ":" +
-			strconv.FormatInt(st.Ctim.Sec, 10) + ":" + strconv.FormatInt(st.Ctim.Nsec, 10)
-	}
-	return stamp
+	return db.FileStamp(StorePath())
 }
 
 // CurrentTags returns every track's tag vector for the installed tagger model

@@ -39,15 +39,16 @@ func permanentAnalysisError(ctx context.Context, err error) bool {
 	if errors.Is(err, errAnalysisTemp) {
 		return false
 	}
+	var unavailable *analyzer.ExtractorUnavailableError
+	if errors.As(err, &unavailable) {
+		return false
+	}
 	var silent *analyzer.SilentAudioError
 	if errors.As(err, &silent) {
 		return true
 	}
 	var extractor *analyzer.ExtractorError
 	if errors.As(err, &extractor) {
-		return true
-	}
-	if errors.Is(err, errAnalysisPrepare) {
 		return true
 	}
 	return false
@@ -107,7 +108,7 @@ func RunReembed(ctx context.Context, conn *sql.DB, jobID int64, log func(string)
 		return nil, errors.New("open feature store: unavailable")
 	}
 	defer featureStore.Close()
-	reporter := newProgressReporter(conn, jobID, 2, log)
+	reporter := newProgressReporter(ctx, conn, jobID, 2, log)
 	reporter.report(0)
 	updated, err := features.SyncYears(conn, featureStore, "")
 	if err != nil {
@@ -186,7 +187,7 @@ func RunRetag(ctx context.Context, conn *sql.DB, jobID int64, log func(string)) 
 		return nil, err
 	}
 	version := features.TagVersion(modelID)
-	reporter := newProgressReporter(conn, jobID, 2, log)
+	reporter := newProgressReporter(ctx, conn, jobID, 2, log)
 	reporter.report(0)
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -226,7 +227,7 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 	var binary string
 	if config.ExtractorBinary != "" {
 		if info, err := os.Stat(config.ExtractorBinary); err != nil || info.IsDir() {
-			return nil, &analyzer.ExtractorError{Msg: "SPICA_EXTRACTOR points to " + config.ExtractorBinary + ", which does not exist"}
+			return nil, &analyzer.ExtractorUnavailableError{Msg: "SPICA_EXTRACTOR points to " + config.ExtractorBinary + ", which does not exist"}
 		}
 		binary = config.ExtractorBinary
 	} else if !analyzer.Available("", config.BundledExtractor) {
@@ -289,7 +290,7 @@ func RunAnalysis(ctx context.Context, conn *sql.DB, jobID int64, log func(string
 		return nil, err
 	}
 	total := len(rows)
-	reporter := newProgressReporter(conn, jobID, total, log)
+	reporter := newProgressReporter(ctx, conn, jobID, total, log)
 	reporter.report(0)
 	done, failed, skipped := 0, 0, 0
 	firstErr := ""

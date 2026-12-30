@@ -38,6 +38,12 @@ func TestPermanentErrorClassification(t *testing.T) {
 	if permanentAnalysisError(ctx, fmt.Errorf("sqlite busy")) {
 		t.Fatal("plain store error should stay transient")
 	}
+	if permanentAnalysisError(ctx, fmt.Errorf("%w: disk full", errAnalysisPrepare)) {
+		t.Fatal("temporary prepare failure must stay transient")
+	}
+	if permanentAnalysisError(ctx, &analyzer.ExtractorUnavailableError{Msg: "exec failed"}) {
+		t.Fatal("extractor start failure must stay transient")
+	}
 	loud404 := fmt.Errorf("%w: %w", errLoudnessDownload, &subsonic.HTTPError{StatusCode: 404})
 	loud401 := fmt.Errorf("%w: %w", errLoudnessDownload, &subsonic.HTTPError{StatusCode: 401})
 	if !permanentLoudnessError(ctx, loud404) || permanentLoudnessError(ctx, loud401) {
@@ -48,6 +54,9 @@ func TestPermanentErrorClassification(t *testing.T) {
 	}
 	if permanentLoudnessError(ctx, cues.ErrNoFFmpeg) {
 		t.Fatal("missing ffmpeg should stay transient/fatal")
+	}
+	if permanentLoudnessError(ctx, fmt.Errorf("%w: disk full", errLoudnessPrepare)) {
+		t.Fatal("temporary loudness prepare failure must stay transient")
 	}
 	cancelled, cancel := context.WithCancel(context.Background())
 	cancel()

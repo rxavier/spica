@@ -92,6 +92,24 @@ func fileKey(path string, info os.FileInfo) string {
 	return fmt.Sprintf("%s:%d:%d:%d", path, inode, size, mtime)
 }
 
+func pathStamp(path string) string {
+	info, err := os.Stat(path)
+	if err != nil {
+		return path + "|missing"
+	}
+	stamp := fileKey(path, info)
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		stamp += fmt.Sprintf(":%d:%d", st.Ctim.Sec, st.Ctim.Nsec)
+	}
+	return stamp
+}
+
+// FileStamp identifies a SQLite database version including its WAL file, whose
+// writes do not change the main database file until a checkpoint.
+func FileStamp(path string) string {
+	return pathStamp(path) + "|" + pathStamp(path+"-wal")
+}
+
 // OpenStore opens an optional store: nil when it does not exist and create is
 // false, or when it is opened read-only and missing. ensure runs once per
 // (path, inode) on writable opens so legacy stores migrate consistently.

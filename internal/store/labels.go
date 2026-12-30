@@ -276,11 +276,36 @@ func InsertLabels(conn *sql.DB, pairs []LabelPair, source string) error {
 
 // AssignTrackLabel adds one label to tracks with the given source.
 func AssignTrackLabel(conn *sql.DB, trackIDs []string, label, source string) error {
+	return AssignTrackLabelWithVetoMatch(conn, trackIDs, label, source, nil)
+}
+
+// AssignTrackLabelWithVetoMatch adds one label and clears vetoes that match the
+// assigned label according to the caller's normalization.
+func AssignTrackLabelWithVetoMatch(conn *sql.DB, trackIDs []string, label, source string, match func(string) bool) error {
 	pairs := make([]LabelPair, 0, len(trackIDs))
+	trackSet := make(map[string]bool, len(trackIDs))
 	for _, trackID := range trackIDs {
 		pairs = append(pairs, LabelPair{TrackID: trackID, Label: label})
+		trackSet[trackID] = true
 	}
-	return InsertLabels(conn, pairs, source)
+	return withTx(conn, func(tx *sql.Tx) error {
+		if match != nil {
+			vetoes, err := VetoesTx(tx)
+			if err != nil {
+				return err
+			}
+			doomed := make([]LabelPair, 0)
+			for _, veto := range vetoes {
+				if trackSet[veto.TrackID] && match(veto.Label) {
+					doomed = append(doomed, veto)
+				}
+			}
+			if err := DeleteVetoesTx(tx, doomed); err != nil {
+				return err
+			}
+		}
+		return InsertLabelsTx(tx, pairs, source)
+	})
 }
 
 // UnassignTrackLabel removes one label from tracks and records the veto in the

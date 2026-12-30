@@ -46,7 +46,18 @@ func newWorkerID() string {
 	return fmt.Sprintf("worker-%d-%d", os.Getpid(), time.Now().UnixNano())
 }
 
-func startLeaseHeartbeat(ctx context.Context, conn *sql.DB, jobID int64, owner string, logf func(string)) func() {
+type jobOwnerKey struct{}
+
+func withJobOwner(ctx context.Context, owner string) context.Context {
+	return context.WithValue(ctx, jobOwnerKey{}, owner)
+}
+
+func jobOwner(ctx context.Context) string {
+	owner, _ := ctx.Value(jobOwnerKey{}).(string)
+	return owner
+}
+
+func startLeaseHeartbeat(ctx context.Context, conn *sql.DB, jobID int64, owner string, logf func(string)) (context.Context, func()) {
 	leaseCtx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
@@ -58,13 +69,19 @@ func startLeaseHeartbeat(ctx context.Context, conn *sql.DB, jobID int64, owner s
 			case <-leaseCtx.Done():
 				return
 			case <-ticker.C:
-				if err := store.TouchLease(conn, jobID, owner, time.Now().Unix()); err != nil && logf != nil {
-					logf("worker lease: " + err.Error())
+				if err := store.TouchLease(conn, jobID, owner, time.Now().Unix()); err != nil {
+					if logf != nil {
+						logf("worker lease: " + err.Error())
+					}
+					if errors.Is(err, store.ErrLeaseNotHeld) {
+						cancel()
+						return
+					}
 				}
 			}
 		}
 	}()
-	return func() {
+	return leaseCtx, func() {
 		cancel()
 		<-done
 	}
@@ -222,20 +239,23 @@ func mapBool(m map[string]any, key string) bool {
 type progressReporter struct {
 	conn  *sql.DB
 	jobID int64
+	owner string
 	total int
 	log   func(string)
 	warn  sync.Once
 }
 
-func newProgressReporter(conn *sql.DB, jobID int64, total int, log func(string)) *progressReporter {
+func newProgressReporter(ctx context.Context, conn *sql.DB, jobID int64, total int, log func(string)) *progressReporter {
 	if log == nil {
 		log = func(string) {}
 	}
-	return &progressReporter{conn: conn, jobID: jobID, total: total, log: log}
+	return &progressReporter{
+		conn: conn, jobID: jobID, owner: jobOwner(ctx), total: total, log: log,
+	}
 }
 
 func (p *progressReporter) report(done int) {
-	if err := jobs.Progress(p.conn, p.jobID, done, p.total); err != nil {
+	if err := jobs.Progress(p.conn, p.jobID, p.owner, done, p.total); err != nil {
 		p.warn.Do(func() { p.log("progress: " + err.Error()) })
 	}
 }
@@ -257,9 +277,15 @@ func StaleReason(conn *sql.DB) (string, error) {
 	if lastScan != "" && lastScan != indexedScan {
 		return "Subsonic server scanned at " + lastScan, nil
 	}
-	failed, _ := store.Meta(conn, "scan_failed", "")
+	failed, err := store.Meta(conn, "scan_failed", "")
+	if err != nil {
+		return "", err
+	}
 	if failed != "" {
-		retryAfterRaw, _ := store.Meta(conn, "scan_retry_after", "0")
+		retryAfterRaw, err := store.Meta(conn, "scan_retry_after", "0")
+		if err != nil {
+			return "", err
+		}
 		var retryAfter int64
 		fmt.Sscanf(retryAfterRaw, "%d", &retryAfter)
 		if retryAfter > time.Now().Unix() {
@@ -301,50 +327,48 @@ func queueModelBacklog(conn *sql.DB) error {
 		return nil
 	}
 	defer fs.Close()
+	var errs []error
 	model, err := models.RankerModelID(config.RankerDir)
 	if err != nil {
-		return err
-	}
-	remaining, err := features.CountEmbeddingTodo(fs, model, "")
-	if err != nil {
-		return err
-	}
-	if remaining > 0 {
-		fmt.Printf("%d track(s) to embed for %s — queueing\n", remaining, model)
-		if _, err := jobs.Create(conn, "reembed"); err != nil {
-			return err
+		errs = append(errs, fmt.Errorf("ranker model: %w", err))
+	} else {
+		remaining, err := features.CountEmbeddingTodo(fs, model, "")
+		if err != nil {
+			errs = append(errs, fmt.Errorf("embedding backlog: %w", err))
+		} else if remaining > 0 {
+			fmt.Printf("%d track(s) to embed for %s — queueing\n", remaining, model)
+			if _, err := jobs.Create(conn, "reembed"); err != nil {
+				errs = append(errs, fmt.Errorf("queue reembed: %w", err))
+			}
 		}
 	}
 	taggerID, err := models.TaggerModelID(config.TaggerDir)
 	if err != nil {
-		return err
-	}
-	if taggerID != "" {
+		errs = append(errs, fmt.Errorf("tagger model: %w", err))
+	} else if taggerID != "" {
 		version := features.TagVersion(taggerID)
 		pending, err := features.PendingTags(fs, version)
 		if err != nil {
-			return err
-		}
-		if pending > 0 {
+			errs = append(errs, fmt.Errorf("tag backlog: %w", err))
+		} else if pending > 0 {
 			fmt.Printf("%d track(s) to tag for %s — queueing\n", pending, version)
 			if _, err := jobs.Create(conn, "retag"); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("queue retag: %w", err))
 			}
 		}
 	}
 	if cues.Available() {
 		missing, err := missingLoudnessCount(conn, fs)
 		if err != nil {
-			return err
-		}
-		if missing > 0 {
+			errs = append(errs, fmt.Errorf("loudness backlog: %w", err))
+		} else if missing > 0 {
 			fmt.Printf("%d track(s) without loudness scans — queueing\n", missing)
 			if _, err := jobs.Create(conn, "loudness"); err != nil {
-				return err
+				errs = append(errs, fmt.Errorf("queue loudness: %w", err))
 			}
 		}
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // QueueModelWork queues the work a changed model implies: re-embed and re-tag.
@@ -617,38 +641,39 @@ func MainContext(ctx context.Context) int {
 		handler := Handlers[kind]
 		if handler == nil {
 			msg := "no handler for job kind " + kind
-			if failErr := jobs.Fail(conn, jobID, msg); failErr != nil {
+			if failErr := jobs.Fail(conn, jobID, owner, msg); failErr != nil {
 				fmt.Printf("job %d %s: FAILED %s (could not record failure: %v)\n", jobID, kind, msg, failErr)
 			} else {
 				fmt.Printf("job %d %s: FAILED no handler\n", jobID, kind)
 			}
 			continue
 		}
-		stopLease := startLeaseHeartbeat(ctx, conn, jobID, owner, func(s string) { log.Print(s) })
+		jobCtx := withJobOwner(ctx, owner)
+		leaseCtx, stopLease := startLeaseHeartbeat(jobCtx, conn, jobID, owner, func(s string) { log.Print(s) })
 		err = func() (runErr error) {
 			defer func() {
 				if r := recover(); r != nil {
 					runErr = fmt.Errorf("panic: %v", r)
 				}
 			}()
-			result, runErr = handler(ctx, conn, jobID, func(s string) { log.Print(s) })
+			result, runErr = handler(leaseCtx, conn, jobID, func(s string) { log.Print(s) })
 			return runErr
 		}()
 		stopLease()
 		if err != nil && (ctx.Err() != nil || errors.Is(err, context.Canceled)) {
 			result = nil
-			if qerr := jobs.Requeue(conn, jobID); qerr != nil {
+			if qerr := jobs.Requeue(conn, jobID, owner); qerr != nil {
 				fmt.Printf("job %d %s: interrupted (could not requeue: %v)\n", jobID, kind, qerr)
 			} else {
 				fmt.Printf("job %d %s: interrupted\n", jobID, kind)
 			}
 		} else if err != nil {
-			if failErr := jobs.Fail(conn, jobID, err.Error()); failErr != nil {
+			if failErr := jobs.Fail(conn, jobID, owner, err.Error()); failErr != nil {
 				fmt.Printf("job %d %s: FAILED %v (could not record failure: %v)\n", jobID, kind, err, failErr)
 			} else {
 				fmt.Printf("job %d %s: FAILED %v\n", jobID, kind, err)
 			}
-		} else if finishErr := jobs.Finish(conn, jobID, result); finishErr != nil {
+		} else if finishErr := jobs.Finish(conn, jobID, owner, result); finishErr != nil {
 			fmt.Printf("job %d %s: could not record completion: %v\n", jobID, kind, finishErr)
 		} else {
 			fmt.Printf("job %d %s: done %v\n", jobID, kind, result)

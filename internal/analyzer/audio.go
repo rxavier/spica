@@ -40,6 +40,12 @@ type ExtractorError struct{ Msg string }
 
 func (e *ExtractorError) Error() string { return e.Msg }
 
+// ExtractorUnavailableError reports a binary/startup problem rather than a
+// per-track audio failure.
+type ExtractorUnavailableError struct{ Msg string }
+
+func (e *ExtractorUnavailableError) Error() string { return e.Msg }
+
 type SilentAudioError struct{ Msg string }
 
 func (e *SilentAudioError) Error() string { return e.Msg }
@@ -147,7 +153,8 @@ func FetchContext(ctx context.Context, directory string, log func(string)) (stri
 		log = func(string) {}
 	}
 	binary := filepath.Join(directory, BinaryName)
-	if info, err := os.Stat(binary); err == nil && !info.IsDir() && info.Size() > 0 {
+	if info, err := os.Stat(binary); err == nil && !info.IsDir() &&
+		info.Size() > 0 && info.Mode()&0o111 != 0 {
 		return binary, nil
 	}
 	m, err := machine()
@@ -250,7 +257,7 @@ func RunContext(parent context.Context, binary, audio, output string, timeout ti
 		if errors.As(err, &ee) {
 			exitCode = ee.ExitCode()
 		} else {
-			return nil, &ExtractorError{fmt.Sprintf("extractor failed: %v", err)}
+			return nil, &ExtractorUnavailableError{fmt.Sprintf("extractor failed to start: %v", err)}
 		}
 	}
 	if _, statErr := os.Stat(output); statErr != nil || exitCode != 0 {

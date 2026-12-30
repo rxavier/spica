@@ -167,7 +167,11 @@ func Refresh() map[string]MountState {
 		if changed {
 			log.Printf("icecast: status refresh failed (%s): %v", config.IcecastURL, err)
 		}
-		call.out = previousSnapshot()
+		if SnapshotIsCurrent() {
+			call.out = previousSnapshot()
+		} else {
+			call.out = map[string]MountState{}
+		}
 	} else {
 		stateMu.Lock()
 		recovered := lastRefreshErr != ""

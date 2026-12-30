@@ -40,8 +40,8 @@ func TestFollowupsQueueOnlyOnGrowthAndRetry(t *testing.T) {
 		t.Fatal("years job not queued")
 	}
 	// Finish the queued job; unchanged backlog must not requeue.
-	job, _ := jobs.Claim(conn)
-	_ = jobs.Finish(conn, job.ID, nil)
+	job, _ := jobs.Claim(conn, "test")
+	_ = jobs.Finish(conn, job.ID, "test", nil)
 	calls = 0
 	if QueueFollowups(conn, seen) {
 		t.Fatal("unchanged backlog must not requeue")

@@ -9,6 +9,43 @@ import (
 	"github.com/rxavier/spica/internal/store"
 )
 
+func TestTracksRefreshAcrossWALWritesAndPreferArtistMatches(t *testing.T) {
+	dir := t.TempDir()
+	oldState, oldConfig := config.StateDir, config.ConfigDir
+	config.StateDir = dir
+	config.ConfigDir = filepath.Join(dir, "config")
+	defer func() {
+		Reset()
+		config.StateDir, config.ConfigDir = oldState, oldConfig
+	}()
+	Reset()
+	conn, err := Conn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "a", URI: "http://n/a", Title: "Same Song", Artist: "Alpha", AlbumID: "aa"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hit, err := FindTrack("Alpha", "Same Song"); err != nil || hit == nil || hit.ID != "a" {
+		t.Fatalf("initial find: %v %v", hit, err)
+	}
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "a", URI: "http://n/a", Title: "Same Song", Artist: "Alpha", AlbumID: "aa"},
+		{ID: "b", URI: "http://n/b", Title: "Same Song", Artist: "Beta", AlbumID: "ab"},
+		{ID: "c", URI: "http://n/c", Title: "New Track", Artist: "Gamma", AlbumID: "ac"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if hit, err := FindTrack("Beta", "Same Song"); err != nil || hit == nil || hit.ID != "b" {
+		t.Fatalf("new WAL row should be visible and artist match preferred: %v %v", hit, err)
+	}
+	if hit, err := FindTrack("Gamma", "New Track"); err != nil || hit == nil || hit.ID != "c" {
+		t.Fatalf("new track not visible without ForgetTracks: %v %v", hit, err)
+	}
+}
+
 func TestTracksReuseConnectionAndLibraryAcrossForget(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldConfig := config.StateDir, config.ConfigDir

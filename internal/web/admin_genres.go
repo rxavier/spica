@@ -243,10 +243,17 @@ func genreTracksContext(conn *sql.DB, labels []string) (map[string]any, error) {
 }
 
 func renderGenreTracks(w http.ResponseWriter, r *http.Request, conn *sql.DB, labels []string) {
+	renderGenreTracksNote(w, r, conn, labels, "")
+}
+
+func renderGenreTracksNote(w http.ResponseWriter, r *http.Request, conn *sql.DB, labels []string, warning string) {
 	ctx, err := genreTracksContext(conn, labels)
 	if err != nil {
 		serverError(w, r, "could not load genre tracks", err)
 		return
+	}
+	if warning != "" {
+		ctx["warning"] = warning
 	}
 	renderFragment(w, r, "_genre_tracks.html", ctx)
 }
@@ -273,12 +280,16 @@ func handleAdminGenresAssign(w http.ResponseWriter, r *http.Request) {
 	labels := postValues(r, "labels")
 	name := genres.Pretty(strings.TrimSpace(label))
 	if len(tracks) > 0 && name != "" {
-		if err := store.AssignTrackLabel(conn, tracks, name, "manual"); err != nil {
+		target := genres.Fold(genres.Canonical(name, true))
+		match := func(prev string) bool {
+			return genres.Fold(genres.Canonical(prev, true)) == target
+		}
+		if err := store.AssignTrackLabelWithVetoMatch(conn, tracks, name, "manual", match); err != nil {
 			serverError(w, r, "could not assign label", err)
 			return
 		}
 		if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
-			renderGenresUpdate(w, r, conn, warn)
+			renderGenreTracksNote(w, r, conn, labels, warn)
 			return
 		}
 	}
@@ -303,7 +314,7 @@ func handleAdminGenresUnassign(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if warn := rebuildPoolsAfterGenreChange(conn); warn != "" {
-			renderGenresUpdate(w, r, conn, warn)
+			renderGenreTracksNote(w, r, conn, labels, warn)
 			return
 		}
 	}
