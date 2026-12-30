@@ -162,7 +162,9 @@ Guards are built from the play ledger and the live mixer queue
 (`internal/picker/memory.go`). Picker picks and fallback rotations keep
 **separate histories**: a picker entry counts as a pick when its `source` is
 `"picker"` or empty, and a fallback-rotation entry counts as a rotation when its
-`source` is `"fallback_rotation"`. Picker guard windows count only picker picks;
+`source` is `"fallback_rotation"`. Picker guard windows count picker picks plus
+the ledger entry marked `boundary: true` (the track that was on air when a
+listener joined live), even when that entry came from fallback rotation;
 rotation guard windows count only rotation airings. The newest play entry is the
 **current track**, whatever its source, and all queued track ids come from the
 mixer queue; those boundary guards block both modes.
@@ -406,7 +408,9 @@ picks; their reference is the track on air when the admin pressed the button.
 - **Also skip current** (optional, under Energy/Style): applies the directive,
   queues its first pick and cuts the current track to it in one action instead
   of waiting for the current track to end. It keeps its pick and directive step
-  to one; only that first pick is made.
+  to one; only that first pick is made. Its directive reference stays on the
+  track that was on air when the button was pressed (it is not re-anchored to
+  the earlier play).
 - **Energy up / down** is a hard candidate-pool filter using the station-relative
   distribution of the analysed rows' `energy` tag. The current track's percentile
   `p` sets the target `p ± 0.20`; candidates must be at or above (up) or at or

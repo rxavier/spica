@@ -169,6 +169,22 @@ func ForgetTracks() {
 	mu.Unlock()
 }
 
+// FindTrackByID looks up an exact library row in the in-memory index.
+func FindTrackByID(id string) (*model.Track, error) {
+	if id == "" {
+		return nil, nil
+	}
+	ti, err := tracks()
+	if err != nil {
+		return nil, err
+	}
+	hit, ok := ti.byID[id]
+	if !ok {
+		return nil, nil
+	}
+	return &hit, nil
+}
+
 // FindTrack looks up a track named by Icecast in the in-memory title index.
 func FindTrack(artist, title string) (*model.Track, error) {
 	ti, err := tracks()

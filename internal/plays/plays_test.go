@@ -2,6 +2,7 @@ package plays
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -46,6 +47,18 @@ func lines(t *testing.T, st *config.Station) []map[string]any {
 	return out
 }
 
+func titleLookup(fn func(artist, title string) (TrackInfo, bool)) LookupFuncs {
+	return LookupFuncs{
+		ByTitle: func(artist, title string) (TrackInfo, bool, error) {
+			row, ok := fn(artist, title)
+			return row, ok, nil
+		},
+		ByID: func(string) (TrackInfo, bool, error) {
+			return TrackInfo{}, false, nil
+		},
+	}
+}
+
 func TestEachMixerLineIsOneAiringEvenWhenRepeated(t *testing.T) {
 	st := setupStation(t)
 	Record(st, "Roosevelt - Getaway")
@@ -77,12 +90,12 @@ func TestObserveOncePerChangeAndSeedsFromLedger(t *testing.T) {
 
 func TestRotationPlayKeepsTrackID(t *testing.T) {
 	st := setupStation(t)
-	SetLookupFunc(func(artist, title string) (TrackInfo, bool) {
+	SetLookup(titleLookup(func(artist, title string) (TrackInfo, bool) {
 		if artist == "Roosevelt" && title == "Getaway" {
 			return TrackInfo{ID: "track-1", Title: "Getaway", Artist: "Roosevelt"}, true
 		}
 		return TrackInfo{}, false
-	})
+	}))
 	Record(st, "Roosevelt - Getaway")
 	got := lines(t, st)
 	if len(got) != 1 {
@@ -94,6 +107,74 @@ func TestRotationPlayKeepsTrackID(t *testing.T) {
 	}
 }
 
+func TestNowLineIDWinsOverDuplicateTitleLookup(t *testing.T) {
+	st := setupStation(t)
+	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.RecordPick(st, "row-2", "Dust on the Ground", "Bombay Bicycle Club", "Ranker", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	SetLookup(LookupFuncs{
+		ByTitle: func(artist, title string) (TrackInfo, bool, error) {
+			return TrackInfo{ID: "row-1", Title: title, Artist: artist}, true, nil
+		},
+		ByID: func(id string) (TrackInfo, bool, error) {
+			if id != "row-2" {
+				return TrackInfo{}, false, nil
+			}
+			return TrackInfo{ID: "row-2", Title: "Dust on the Ground", Artist: "Bombay Bicycle Club"}, true, nil
+		},
+	})
+	Record(st, queue.NowLine("row-2", "Bombay Bicycle Club", "Dust on the Ground"))
+	got := lines(t, st)
+	entry := got[len(got)-1]
+	if entry["id"] != "row-2" || entry["source"] != "picker" || entry["why"] != "Ranker" {
+		t.Fatalf("entry=%v", entry)
+	}
+}
+
+func TestNowLineIDMissDoesNotFallBackToTitle(t *testing.T) {
+	st := setupStation(t)
+	SetLookup(LookupFuncs{
+		ByTitle: func(artist, title string) (TrackInfo, bool, error) {
+			return TrackInfo{ID: "row-1", Title: title, Artist: artist}, true, nil
+		},
+		ByID: func(string) (TrackInfo, bool, error) {
+			return TrackInfo{}, false, nil
+		},
+	})
+	Record(st, queue.NowLine("row-2", "Bombay Bicycle Club", "Dust on the Ground"))
+	got := lines(t, st)
+	entry := got[len(got)-1]
+	if entry["id"] != "row-2" || entry["source"] != "fallback_rotation" {
+		t.Fatalf("entry=%v", entry)
+	}
+}
+
+func TestLookupErrorSkipsHistoryWrite(t *testing.T) {
+	st := setupStation(t)
+	SetLookup(LookupFuncs{
+		ByTitle: func(string, string) (TrackInfo, bool, error) {
+			return TrackInfo{}, false, nil
+		},
+		ByID: func(string) (TrackInfo, bool, error) {
+			return TrackInfo{}, false, errors.New("index unavailable")
+		},
+	})
+	var reported error
+	oldOnError := OnError
+	OnError = func(err error) { reported = err }
+	defer func() { OnError = oldOnError }()
+	Record(st, queue.NowLine("row-2", "Bombay Bicycle Club", "Dust on the Ground"))
+	if reported == nil {
+		t.Fatal("lookup error was not reported")
+	}
+	if _, err := os.Stat(st.HistoryFile()); !os.IsNotExist(err) {
+		t.Fatalf("history written despite lookup error: %v", err)
+	}
+}
+
 func TestPickerPickKeepsItsLine(t *testing.T) {
 	st := setupStation(t)
 	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
@@ -102,9 +183,9 @@ func TestPickerPickKeepsItsLine(t *testing.T) {
 	if err := queue.RecordPick(st, "track-1", "Getaway", "Roosevelt", "Same line", "", nil); err != nil {
 		t.Fatal(err)
 	}
-	SetLookupFunc(func(artist, title string) (TrackInfo, bool) {
+	SetLookup(titleLookup(func(artist, title string) (TrackInfo, bool) {
 		return TrackInfo{ID: "track-1", Title: "Getaway", Artist: "Roosevelt"}, true
-	})
+	}))
 	Record(st, "Roosevelt - Getaway")
 	got := lines(t, st)
 	entry := got[len(got)-1]
@@ -115,9 +196,9 @@ func TestPickerPickKeepsItsLine(t *testing.T) {
 
 func TestObserveRetriesAfterFailedLedgerWrite(t *testing.T) {
 	st := setupStation(t)
-	SetLookupFunc(func(artist, title string) (TrackInfo, bool) {
+	SetLookup(titleLookup(func(artist, title string) (TrackInfo, bool) {
 		return TrackInfo{}, false
-	})
+	}))
 	if err := os.MkdirAll(st.HistoryFile(), 0o755); err != nil {
 		t.Fatal(err)
 	}

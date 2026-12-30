@@ -372,6 +372,41 @@ func TestSyntheticSkipNowReplacesPickAndReanchorsDirective(t *testing.T) {
 	}
 }
 
+func TestSyntheticDirectiveWithSkipKeepsReference(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	seedTrack(t, conn, "t2", "Two", "B", "Record", 2021, 200)
+	stamp := time.Now().UTC().Format(ledger.StampFormat)
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
+		{"t": stamp, "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
+	})
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	synthetic.Enter(st)
+	if synthetic.CurrentTrackID(st) != "t1" {
+		t.Fatalf("synthetic current = %q", synthetic.CurrentTrackID(st))
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/directive/example",
+		`{"kind":"energy","direction":"up","skip":true}`, "application/json", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("directive+skip => %d %s", rec.Code, rec.Body.String())
+	}
+	dir, err := directive.Load(st)
+	if err != nil || dir == nil {
+		t.Fatalf("directive after skip = %+v, %v", dir, err)
+	}
+	if dir.ReferenceID != "t1" {
+		t.Fatalf("directive reference = %q, want skipped current t1", dir.ReferenceID)
+	}
+}
+
 func TestLiveSkipPromotesQueuedTrackWithoutPicking(t *testing.T) {
 	e := setupWeb(t, twoStations)
 	addr, sent := startTelnetWithLog(t, map[string]string{
@@ -522,7 +557,7 @@ func TestDirectiveWithSkipCutsToItsFirstPick(t *testing.T) {
 		t.Fatalf("directive pick reason = %v", last["reason"])
 	}
 	dir, err := directive.Load(st)
-	if err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 || dir.ReferenceID != "tprev" {
+	if err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 || dir.ReferenceID != "t0" {
 		t.Fatalf("directive after skip = %+v, %v", dir, err)
 	}
 }
@@ -603,8 +638,8 @@ func TestDirectiveWithSkipAPIReportsPostSkipDirective(t *testing.T) {
 	if body["cut"] != true || pyStr(body["why"]) != "Energy up" || pyStr(body["id"]) == "" {
 		t.Fatalf("directive+skip API response = %v", body)
 	}
-	if dir == nil || pyStr(dir["reference_id"]) != "tprev" || dir["remaining"] != float64(picker.ContextSize-1) {
-		t.Fatalf("directive+skip API directive = %v (want reference tprev, remaining %d)", body["directive"], picker.ContextSize-1)
+	if dir == nil || pyStr(dir["reference_id"]) != "t0" || dir["remaining"] != float64(picker.ContextSize-1) {
+		t.Fatalf("directive+skip API directive = %v (want reference t0, remaining %d)", body["directive"], picker.ContextSize-1)
 	}
 }
 

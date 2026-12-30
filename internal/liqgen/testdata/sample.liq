@@ -46,7 +46,8 @@ def stamp_example(m) =
   a = m["artist"]
   t = m["title"]
   if a != "" and t != "" then
-    line = a ^ " - " ^ t
+    tid = m["liq_track_id"]
+    line = if tid != "" then a ^ " - " ^ t ^ "\t" ^ tid else a ^ " - " ^ t end
     last_example := line
     marker = "state/now/example.handoff"
     if not file.exists(marker) then
@@ -116,7 +117,8 @@ def stamp_jazz(m) =
   a = m["artist"]
   t = m["title"]
   if a != "" and t != "" then
-    line = a ^ " - " ^ t
+    tid = m["liq_track_id"]
+    line = if tid != "" then a ^ " - " ^ t ^ "\t" ^ tid else a ^ " - " ^ t end
     last_jazz := line
     marker = "state/now/jazz.handoff"
     if not file.exists(marker) then

@@ -66,6 +66,23 @@ func TestGuardHistoriesAreSeparate(t *testing.T) {
 	if !rotationGuards.Allows(&model.Track{ID: "z", Artist: "Artist D", AlbumArtist: "Artist D"}) {
 		t.Fatal("rotation guard over-blocked an unrelated artist")
 	}
+
+	// A rotation airing marked as the listener-join boundary counts for picker
+	// hard guards like a picker airing.
+	recent = Recent{Plays: []map[string]any{
+		{"id": "r1", "source": "fallback_rotation", "boundary": true},
+		{"id": "p4", "source": "picker"},
+	}}
+	pickerGuards, err = GuardsFor(src, st, nil, nil, true, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if pickerGuards.Allows(&model.Track{ID: "p3", Artist: "Artist A", AlbumArtist: "Artist A"}) {
+		t.Fatal("picker guard ignored the boundary rotation track")
+	}
+	if pickerGuards.Allows(&model.Track{ID: "r1", Artist: "Artist A", AlbumArtist: "Artist A"}) {
+		t.Fatal("picker guard ignored the boundary rotation track id")
+	}
 }
 
 func TestRotationTrackUsesPoolOrderAndRelaxesLikePicker(t *testing.T) {

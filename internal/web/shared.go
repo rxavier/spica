@@ -27,6 +27,7 @@ import (
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/liqgen"
 	"github.com/rxavier/spica/internal/mixer"
+	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/pool"
@@ -492,28 +493,18 @@ func buildNowPlaying(st *config.Station, mountState icecast.MountState, live boo
 	if strings.Contains(raw, "://") {
 		raw = ""
 	}
-	artist, song := queue.SplitTitle(raw)
+	nowID, artist, song := queue.SplitNowLine(raw)
+	raw = queue.WithoutNowID(raw)
 
-	var found *struct {
-		ID      string
-		Artist  string
-		Title   string
-		AlbumID string
+	var tr *model.Track
+	if nowID != "" {
+		tr, _ = state.FindTrackByID(nowID)
+	} else if raw != "" {
+		tr, _ = state.FindTrack(artist, song)
 	}
-	if tr, _ := state.FindTrack(artist, song); tr != nil {
+	if tr != nil {
 		artist, song = tr.Artist, tr.Title
-		found = &struct {
-			ID      string
-			Artist  string
-			Title   string
-			AlbumID string
-		}{ID: tr.ID, Artist: tr.Artist, Title: tr.Title, AlbumID: tr.AlbumID}
 	}
-	albumID := ""
-	if found != nil {
-		albumID = found.AlbumID
-	}
-
 	var last map[string]any
 	if len(recent) > 0 {
 		last = recent[len(recent)-1]
@@ -522,24 +513,32 @@ func buildNowPlaying(st *config.Station, mountState icecast.MountState, live boo
 	if raw == "" && last != nil {
 		artist = pyStr(last["artist"])
 		song = pyStr(last["title"])
-		albumID = state.AlbumFor(pyStr(last["id"]))
 		entry = last
 	} else if last != nil {
-		if names.Norm(pyStr(last["artist"])+" "+pyStr(last["title"])) ==
+		if nowID != "" {
+			if pyStr(last["id"]) == nowID {
+				entry = last
+			}
+		} else if names.Norm(pyStr(last["artist"])+" "+pyStr(last["title"])) ==
 			names.Norm(artist+" "+song) {
 			entry = last
 		}
 	}
 
-	trackID := pyStr(entry["id"])
-	if trackID == "" && found != nil {
-		trackID = found.ID
+	trackID := nowID
+	if trackID == "" {
+		if id := pyStr(entry["id"]); id != "" {
+			trackID = id
+		} else if tr != nil {
+			trackID = tr.ID
+		}
 	}
-	if albumID == "" && trackID != "" {
+	albumID := ""
+	if trackID != "" {
 		albumID = state.AlbumFor(trackID)
 	}
-	if albumID == "" && found != nil {
-		albumID = found.AlbumID
+	if albumID == "" && tr != nil {
+		albumID = tr.AlbumID
 	}
 
 	if len(entry) == 0 && (song != "" || raw != "") {

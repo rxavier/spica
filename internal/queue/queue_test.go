@@ -135,6 +135,13 @@ func TestSplitTitle(t *testing.T) {
 	if a, s := SplitTitle(""); a != "" || s != "" {
 		t.Fatalf("got %q %q", a, s)
 	}
+	line := NowLine("track-id", "Artist", "Song")
+	if id, a, s := SplitNowLine(line); id != "track-id" || a != "Artist" || s != "Song" {
+		t.Fatalf("SplitNowLine(%q) = %q %q %q", line, id, a, s)
+	}
+	if a, s := SplitTitle(line); a != "Artist" || s != "Song" {
+		t.Fatalf("SplitTitle with id = %q %q", a, s)
+	}
 }
 
 func TestRecordWritesHistoryAndTrimKeepsTail(t *testing.T) {
@@ -273,6 +280,24 @@ func TestRecentCollapsesReannounceAndGrowsTail(t *testing.T) {
 	got := Recent(st, 2)
 	if len(got) != 1 || got[0]["id"] != "a" {
 		t.Fatalf("reannounce not collapsed: %v", got)
+	}
+	// Distinct ids with the same artist/title are two plays, not a reannounce.
+	write([]map[string]any{
+		{"t": ledger.UTCStamp(1700000000), "id": "a1", "artist": "A", "title": "same", "source": "picker"},
+		{"t": ledger.UTCStamp(1700000010), "id": "a2", "artist": "A", "title": "same", "source": "picker"},
+	})
+	got = Recent(st, 2)
+	if len(got) != 2 || got[0]["id"] != "a1" || got[1]["id"] != "a2" {
+		t.Fatalf("distinct duplicate rows collapsed: %v", got)
+	}
+	// A boundary flag on a collapsed reannounce survives on the kept entry.
+	write([]map[string]any{
+		{"t": ledger.UTCStamp(1700000000), "id": "a", "artist": "A", "title": "same", "source": "fallback_rotation"},
+		{"t": ledger.UTCStamp(1700000010), "id": "a", "artist": "A", "title": "same", "source": "fallback_rotation", "boundary": true},
+	})
+	got = Recent(st, 2)
+	if len(got) != 1 || got[0]["boundary"] != true {
+		t.Fatalf("boundary lost on collapse: %v", got)
 	}
 	// Far enough apart are two real plays.
 	write([]map[string]any{

@@ -450,7 +450,6 @@ func controlDirectiveSkipLive(st *config.Station, kind, direction string) (skipO
 	if err != nil {
 		return skipOutcome{}, err
 	}
-	previousID := queue.LatestUnskippedID(st, ref)
 	next := directive.State{Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize}
 	pending := mixer.PendingURIs(st)
 	if pending == nil {
@@ -485,8 +484,7 @@ func controlDirectiveSkipLive(st *config.Station, kind, direction string) (skipO
 	if next.Kind == directive.KindStyle && next.AnchorID == "" {
 		next.AnchorID = pick.Track.ID
 	}
-	savedDir, err := directive.Save(st, next)
-	if err != nil {
+	if _, err := directive.Save(st, next); err != nil {
 		return skipOutcome{}, err
 	}
 	if !mixer.ClearWaiting(st) {
@@ -511,9 +509,8 @@ func controlDirectiveSkipLive(st *config.Station, kind, direction string) (skipO
 	if err := queue.MarkSkipped(st, ref); err != nil {
 		log.Printf("[%s] skip: mark %s skipped: %v", st.ID, ref, err)
 	}
-	if _, rerr := directive.ReanchorOnSkip(st, ref, previousID, savedDir.Generation); rerr != nil {
-		log.Printf("[%s] skip: reanchor directive: %v", st.ID, rerr)
-	}
+	// "Also skip current" pressed during the reference track keeps the
+	// directive anchored to that track rather than the earlier play.
 	return skipOutcome{Pick: pick, Cut: true}, nil
 }
 
@@ -526,7 +523,8 @@ func applyDirectiveControl(st *config.Station, kind, direction string, skip bool
 		if _, err := controlDirective(st, kind, direction); err != nil {
 			return skipOutcome{}, err
 		}
-		return skipCurrent(st)
+		pick, err := synthetic.SkipNowKeepingReference(st)
+		return skipOutcome{Pick: pick, Cut: err == nil}, err
 	}
 	return controlDirectiveSkipLive(st, kind, direction)
 }
@@ -684,11 +682,7 @@ func handleStationControl(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			if skip {
 				if outcome.Cut {
-					if currentDirectiveView(st) == nil {
-						message = "Current track skipped; the directive ended because there is no earlier track to anchor it to."
-					} else {
-						message = "Pick directive set and current track skipped."
-					}
+					message = "Pick directive set and current track skipped."
 				} else {
 					message = "Pick directive set; the mixer did not confirm cutting the current track."
 				}
