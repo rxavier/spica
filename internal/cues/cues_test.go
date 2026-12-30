@@ -315,6 +315,7 @@ func TestURIsWithStoredLoudness(t *testing.T) {
 	for _, part := range []string{
 		"annotate:", "liq_cue_in=6.4", "liq_cue_out=261.5",
 		"liq_cross_start_duration=0.2", "liq_fade_out=6",
+		`liq_track_id="night-owl"`,
 	} {
 		if !strings.Contains(got, part) {
 			t.Fatalf("queue URI missing %q: %s", part, got)

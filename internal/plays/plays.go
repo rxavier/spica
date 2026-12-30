@@ -5,6 +5,7 @@
 package plays
 
 import (
+	"fmt"
 	"log"
 	"strings"
 	"sync"
@@ -23,17 +24,27 @@ type TrackInfo struct {
 	Artist string
 }
 
-// TrackLookup resolves an Icecast/now-file artist and title to a library row.
+// TrackLookup resolves a now-file track id, or an Icecast/now-file artist and
+// title, to a library row.
 type TrackLookup interface {
-	FindTrack(artist, title string) (TrackInfo, bool)
+	FindTrack(artist, title string) (TrackInfo, bool, error)
+	FindTrackByID(id string) (TrackInfo, bool, error)
 }
 
-// LookupFunc adapts a function to TrackLookup.
-type LookupFunc func(artist, title string) (TrackInfo, bool)
+// LookupFuncs adapts title and exact-id lookup functions to TrackLookup.
+type LookupFuncs struct {
+	ByTitle func(artist, title string) (TrackInfo, bool, error)
+	ByID    func(id string) (TrackInfo, bool, error)
+}
 
 // FindTrack implements TrackLookup.
-func (f LookupFunc) FindTrack(artist, title string) (TrackInfo, bool) {
-	return f(artist, title)
+func (l LookupFuncs) FindTrack(artist, title string) (TrackInfo, bool, error) {
+	return l.ByTitle(artist, title)
+}
+
+// FindTrackByID implements TrackLookup.
+func (l LookupFuncs) FindTrackByID(id string) (TrackInfo, bool, error) {
+	return l.ByID(id)
 }
 
 // OnError reports ledger write failures; nil logs through the standard logger.
@@ -62,19 +73,27 @@ func SetLookup(l TrackLookup) {
 	lookupMu.Unlock()
 }
 
-// SetLookupFunc installs a lookup function.
-func SetLookupFunc(f func(artist, title string) (TrackInfo, bool)) {
-	SetLookup(LookupFunc(f))
-}
-
-func findTrack(artist, title string) (TrackInfo, bool) {
+func findTrack(artist, title string) (TrackInfo, bool, error) {
 	lookupMu.RLock()
 	l := lookup
 	lookupMu.RUnlock()
 	if l == nil {
-		return TrackInfo{}, false
+		return TrackInfo{}, false, nil
 	}
 	return l.FindTrack(artist, title)
+}
+
+func findTrackByID(id string) (TrackInfo, bool, error) {
+	if id == "" {
+		return TrackInfo{}, false, nil
+	}
+	lookupMu.RLock()
+	l := lookup
+	lookupMu.RUnlock()
+	if l == nil {
+		return TrackInfo{}, false, nil
+	}
+	return l.FindTrackByID(id)
 }
 
 var (
@@ -94,19 +113,32 @@ func keyFor(artist, title string) string {
 }
 
 func recordResolved(st *config.Station, raw string) error {
-	artist, song := queue.SplitTitle(raw)
+	nowID, artist, song := queue.SplitNowLine(raw)
 	titleForLookup := song
 	if titleForLookup == "" {
 		titleForLookup = raw
 	}
-	row, found := findTrack(artist, titleForLookup)
 	rowID := ""
 	rowTitle := ""
 	rowArtist := ""
-	if found {
-		rowID = row.ID
-		rowTitle = row.Title
-		rowArtist = row.Artist
+	found := false
+	if nowID != "" {
+		row, ok, err := findTrackByID(nowID)
+		if err != nil {
+			return fmt.Errorf("lookup track %s: %w", nowID, err)
+		}
+		rowID = nowID
+		if ok {
+			rowID, rowTitle, rowArtist, found = row.ID, row.Title, row.Artist, true
+		}
+	} else {
+		row, ok, err := findTrack(artist, titleForLookup)
+		if err != nil {
+			return fmt.Errorf("lookup track %q: %w", titleForLookup, err)
+		}
+		if ok {
+			rowID, rowTitle, rowArtist, found = row.ID, row.Title, row.Artist, true
+		}
 	}
 	why, err := ledger.ReasonForE(st, rowID, titleForLookup)
 	if err != nil {
@@ -117,7 +149,7 @@ func recordResolved(st *config.Station, raw string) error {
 		title = rowTitle
 	}
 	if title == "" {
-		title = raw
+		title = queue.WithoutNowID(raw)
 	}
 	artistOut := artist
 	if found {

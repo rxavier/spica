@@ -6,6 +6,7 @@ import (
 	"log"
 	"math"
 	"os"
+	"strings"
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
@@ -121,18 +122,32 @@ func CueFor(st *config.Station, trackID string) (Cue, bool) {
 	return Compute(scan, p)
 }
 
-// ForQueueURI annotates a picker-queue request with the station's cue points.
-// Tracks without a loudness scan get no cues (the fixed crossfade and raw
-// synthetic timeline); a disabled station gets the same treatment.
+// TrackIDAnnotation is the request metadata key carrying the exact library
+// track id through Liquidsoap to the mixer's now file.
+const TrackIDAnnotation = "liq_track_id"
+
+func withTrackID(uri, trackID string) string {
+	trackID = strings.TrimSpace(trackID)
+	if uri == "" || trackID == "" {
+		return uri
+	}
+	trackID = strings.NewReplacer("\\", "\\\\", `"`, `\"`, "\t", "", "\r", "", "\n", "").Replace(trackID)
+	return gain.WithAnnotations(uri, TrackIDAnnotation+`="`+trackID+`"`)
+}
+
+// ForQueueURI annotates a picker-queue request with the station's cue points
+// and exact library track id. Tracks without a loudness scan get no cues (the
+// fixed crossfade and raw synthetic timeline); a disabled station gets the same
+// treatment.
 func ForQueueURI(st *config.Station, trackID, uri string) string {
 	if uri == "" {
 		return uri
 	}
 	c, ok := CueFor(st, trackID)
 	if !ok {
-		return gain.WithoutAutocue(uri)
+		return withTrackID(gain.WithoutAutocue(uri), trackID)
 	}
-	return gain.WithAnnotations(uri, c.Metadata())
+	return withTrackID(gain.WithAnnotations(uri, c.Metadata()), trackID)
 }
 
 // ForHandoffURI builds a synthetic off-air handoff request. With a loudness
@@ -152,9 +167,9 @@ func ForHandoffURI(st *config.Station, trackID, uri string, elapsed float64) str
 		if rawStart > c.CueOut {
 			rawStart = c.CueOut
 		}
-		return gain.WithAnnotations(uri, c.HandoffMetadata(rawStart))
+		return withTrackID(gain.WithAnnotations(uri, c.HandoffMetadata(rawStart)), trackID)
 	}
-	return gain.WithHandoffCue(uri, elapsed)
+	return withTrackID(gain.WithHandoffCue(uri, elapsed), trackID)
 }
 
 // OnAirDuration returns how many seconds a track occupies the station clock

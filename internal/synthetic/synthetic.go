@@ -171,8 +171,14 @@ func currentFromNow(st *config.Station, lib *picker.Library, at float64) (*model
 	if raw == "" {
 		return nil, 0, 0
 	}
-	artist, title := queue.SplitTitle(raw)
-	hit, err := state.FindTrack(artist, title)
+	id, artist, title := queue.SplitNowLine(raw)
+	var hit *model.Track
+	var err error
+	if id != "" {
+		hit, err = state.FindTrackByID(id)
+	} else {
+		hit, err = state.FindTrack(artist, title)
+	}
 	if err != nil || hit == nil {
 		return nil, 0, 0
 	}
@@ -282,7 +288,7 @@ func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
 		Logf("%v", err)
 	}
 	line := track.Artist + " - " + track.Title
-	pending, err := mixer.WriteNow(st, line)
+	pending, err := mixer.WriteNow(st, queue.NowLine(track.ID, track.Artist, track.Title))
 	if err != nil {
 		Logf("[%s] synthetic now write failed: %v", st.ID, err)
 		return nil, fmt.Errorf("synthetic now write: %w", err)
@@ -338,6 +344,16 @@ func CurrentTrackID(st *config.Station) string {
 // SkipNow cuts the synthetic current track and advances straight to the next
 // picker choice, without the skipped track.
 func SkipNow(st *config.Station) (*picker.Pick, error) {
+	return skipNow(st, false)
+}
+
+// SkipNowKeepingReference is SkipNow for "also skip current" on a directive:
+// the directive stays anchored to the track that was on air when it was set.
+func SkipNowKeepingReference(st *config.Station) (*picker.Pick, error) {
+	return skipNow(st, true)
+}
+
+func skipNow(st *config.Station, keepReference bool) (*picker.Pick, error) {
 	unlock := state.LockStation(st.ID)
 	defer unlock()
 	e := entryFor(st)
@@ -353,7 +369,7 @@ func SkipNow(st *config.Station) (*picker.Pick, error) {
 	var pickDir *directive.State
 	if dir != nil {
 		copied := *dir
-		if skipped != "" {
+		if skipped != "" && !keepReference {
 			previous = queue.LatestUnskippedID(st, skipped)
 			copied.OnSkip(skipped, previous)
 		}
@@ -375,7 +391,7 @@ func SkipNow(st *config.Station) (*picker.Pick, error) {
 		}
 	}
 	committed := dir
-	if committed != nil && skipped != "" {
+	if !keepReference && committed != nil && skipped != "" {
 		committed, err = directive.ReanchorOnSkip(st, skipped, previous, dir.Generation)
 		if err != nil {
 			return nil, err
@@ -554,13 +570,19 @@ func discardHandoff(st *config.Station) {
 	}
 }
 
-func waitLiveLine(st *config.Station, line string, timeout float64) bool {
+func waitLiveLine(st *config.Station, trackID, line string, timeout float64) bool {
 	if timeout == 0 {
 		timeout = 2.0
 	}
+	_, wantArtist, wantTitle := queue.SplitNowLine(line)
 	deadline := time.Now().Add(time.Duration(timeout * float64(time.Second)))
 	for time.Now().Before(deadline) {
-		if mixer.LiveLine(st) == line {
+		id, artist, title := queue.SplitNowLine(mixer.LiveLine(st))
+		if trackID != "" {
+			if id == trackID && artist == wantArtist && title == wantTitle {
+				return true
+			}
+		} else if artist == wantArtist && title == wantTitle {
 			return true
 		}
 		time.Sleep(50 * time.Millisecond)
@@ -576,6 +598,10 @@ func GoLive(st *config.Station, codec string) bool {
 	if e.Mode != "synth" {
 		started := mixer.Start(st, codec)
 		if started {
+			onAirID, _, _ := queue.SplitNowLine(mixer.NowTail(st))
+			if err := queue.MarkBoundary(st, onAirID); err != nil {
+				Logf("[%s] boundary track: %v", st.ID, err)
+			}
 			e.Mode = "live"
 			e.LiveAt = now()
 			storeState(st.ID, e)
@@ -660,7 +686,7 @@ func GoLive(st *config.Station, codec string) bool {
 	if waiting == nil || contains {
 		mixer.SkipStage(st)
 	}
-	if !waitLiveLine(st, e.Line, 2.0) {
+	if !waitLiveLine(st, e.TrackID, e.Line, 2.0) {
 		Logf("[%s] synthetic handoff did not switch the source", st.ID)
 		discardHandoff(st)
 		return false
@@ -677,6 +703,9 @@ func GoLive(st *config.Station, codec string) bool {
 		Logf("[%s] synthetic handoff could not remove marker: %v", st.ID, err)
 		discardHandoff(st)
 		return false
+	}
+	if err := queue.MarkBoundary(st, e.TrackID); err != nil {
+		Logf("[%s] boundary track: %v", st.ID, err)
 	}
 	e.Mode = "live"
 	e.LiveAt = now()

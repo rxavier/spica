@@ -249,7 +249,10 @@ func indexOf(lines []string, trackID string) int {
 }
 
 func onAirID(st *config.Station, rows []*model.Track) string {
-	artist, title := queue.SplitTitle(mixer.NowTail(st))
+	id, artist, title := queue.SplitNowLine(mixer.NowTail(st))
+	if id != "" {
+		return id
+	}
 	if title == "" {
 		return ""
 	}

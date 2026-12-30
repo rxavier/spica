@@ -171,7 +171,7 @@ func TestBackgroundPickPushesAndLogs(t *testing.T) {
 		t.Fatalf("why=%q", aired.Why)
 	}
 	body, err := os.ReadFile(st.QueueFile())
-	wantQueue := "annotate:liq_disable_autocue=\"1\":http://subsonic/t1\n"
+	wantQueue := "annotate:liq_track_id=\"t1\",liq_disable_autocue=\"1\":http://subsonic/t1\n"
 	if err != nil || string(body) != wantQueue {
 		t.Fatalf("queue=%q err=%v", body, err)
 	}

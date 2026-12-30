@@ -60,12 +60,21 @@ func Wire() {
 	}
 	picker.RankerModelID = models.RankerModelID
 	picker.TaggerModelID = models.TaggerModelID
-	plays.SetLookupFunc(func(artist, title string) (plays.TrackInfo, bool) {
-		row, err := state.FindTrack(artist, title)
-		if err != nil || row == nil {
-			return plays.TrackInfo{}, false
-		}
-		return plays.TrackInfo{ID: row.ID, Title: row.Title, Artist: row.Artist}, true
+	plays.SetLookup(plays.LookupFuncs{
+		ByTitle: func(artist, title string) (plays.TrackInfo, bool, error) {
+			row, err := state.FindTrack(artist, title)
+			if err != nil || row == nil {
+				return plays.TrackInfo{}, false, err
+			}
+			return plays.TrackInfo{ID: row.ID, Title: row.Title, Artist: row.Artist}, true, nil
+		},
+		ByID: func(id string) (plays.TrackInfo, bool, error) {
+			row, err := state.FindTrackByID(id)
+			if err != nil || row == nil {
+				return plays.TrackInfo{}, false, err
+			}
+			return plays.TrackInfo{ID: row.ID, Title: row.Title, Artist: row.Artist}, true, nil
+		},
 	})
 }
 

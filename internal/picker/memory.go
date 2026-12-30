@@ -34,6 +34,12 @@ func IsSkipped(entry map[string]any) bool {
 	return jsonval.Truthy(entry["skipped"])
 }
 
+// IsBoundary reports the play that was on air when a listener joined. It counts
+// for picker hard guards like a picker airing, but not for soft penalties.
+func IsBoundary(entry map[string]any) bool {
+	return jsonval.Truthy(entry["boundary"])
+}
+
 func (r Recent) Picks() []map[string]any {
 	out := make([]map[string]any, 0, len(r.Plays))
 	for _, entry := range r.Plays {
@@ -122,9 +128,11 @@ type GuardSources interface {
 }
 
 // GuardsFor builds the picker's exclusion set from an already-read Recent.
-// Fallback-rotation airings are transport and do not enter the pick windows.
+// Fallback-rotation airings are transport and do not enter the pick windows;
+// the listener-join boundary entry does, even when it came from rotation.
 func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
-	return guardsFor(src, station, trackPicks, artistPicks, albums, recent, IsPick)
+	return guardsFor(src, station, trackPicks, artistPicks, albums, recent,
+		func(entry map[string]any) bool { return IsPick(entry) || IsBoundary(entry) })
 }
 
 // RotationGuardsFor builds the rotation's exclusion set from an already-read
