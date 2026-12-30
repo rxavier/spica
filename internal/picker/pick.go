@@ -21,6 +21,15 @@ type Pick struct {
 	Top           []map[string]any
 	// DirectiveApplied records that an admin directive filtered this pick.
 	DirectiveApplied bool
+	// DirectiveGeneration identifies the persisted directive generation this
+	// pick consumed, for refunding a displaced queued pick.
+	DirectiveGeneration int64
+	// DirectiveUnusable reports that an active directive referenced missing
+	// feature data and was ignored for this pick.
+	DirectiveUnusable bool
+	// ResetStyleAnchor asks Advance to replace a style anchor that no longer
+	// resolves in the current embedding store.
+	ResetStyleAnchor bool
 }
 
 // Detail is the pick-log detail object (omitting nil values as Python does).
@@ -58,6 +67,9 @@ func (p *Pick) Detail() map[string]any {
 	}
 	if p.ArtistRank != nil {
 		out["artist_rank"] = *p.ArtistRank
+	}
+	if p.DirectiveGeneration != 0 {
+		out["directive_generation"] = p.DirectiveGeneration
 	}
 	out["candidates"] = p.Candidates
 	penalties := p.Penalties

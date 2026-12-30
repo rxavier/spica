@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"math"
 	"math/rand"
@@ -15,9 +16,12 @@ import (
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/jobs"
+	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/liqgen"
+	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/picker"
+	"github.com/rxavier/spica/internal/plays"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
@@ -141,21 +145,50 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := state.LockStation(st.ID)
 	defer unlock()
+	if err := plays.SyncNow(st); err != nil {
+		apiServerError(w, r, "could not read play history", err)
+		return
+	}
 	lib, err := state.Library()
 	if err != nil {
 		apiServerError(w, r, "index unavailable", err)
 		return
 	}
-	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	pending := mixer.PendingURIs(st)
+	if pending == nil {
+		apiServerError(w, r, "could not read the waiting mixer queue", errors.New("mixer did not answer"))
+		return
+	}
+	localURI, localLabel := localQueueSnapshot(st)
+	waitingBefore := append([]string(nil), pending...)
+	excluded, displacedID := exclusionState(st, "", pending)
+	if id, err := currentTrackID(st); err != nil {
+		apiServerError(w, r, "could not read current track", err)
+		return
+	} else if id != "" {
+		excluded[id] = true
+	}
 	dir, err := directive.Load(st)
 	if err != nil {
 		log.Printf("web: load directive for %s: %v", st.ID, err)
 	}
-	var opts *picker.PickOptions
-	if dir != nil {
-		opts = &picker.PickOptions{Directive: dir}
+	var displacedDirectiveGen int64
+	if displacedID != "" && dir != nil {
+		entries, pickErr := ledger.RecentPicksE(st, 1)
+		if pickErr != nil {
+			log.Printf("web: read last pick for %s: %v", st.ID, pickErr)
+		} else if len(entries) > 0 && pyStr(entries[len(entries)-1]["id"]) == displacedID {
+			if gen, ok := asInt(entries[len(entries)-1]["directive_generation"]); ok {
+				displacedDirectiveGen = int64(gen)
+			}
+		}
 	}
-	p, err := picker.PickNextWithOptions(lib, st, rng, nil, nil, true, nil, opts)
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	var opts *picker.PickOptions
+	if dir != nil || len(excluded) > 0 {
+		opts = &picker.PickOptions{Directive: dir, ExcludeIDs: excluded}
+	}
+	p, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, nil, opts)
 	if err != nil {
 		apiServerError(w, r, "could not pick a track", err)
 		return
@@ -164,16 +197,36 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusUnprocessableEntity, "pick failed (nothing playable)")
 		return
 	}
+	if !mixer.ClearWaiting(st) {
+		restoreWaiting(st, localURI, localLabel, waitingBefore)
+		fastAPIError(w, http.StatusConflict, "could not clear the waiting mixer queue")
+		return
+	}
 	aired := air.AirPick(st, air.Pick{
 		Track: p.Track, Reason: p.Reason, Detail: p.Detail(),
 	}, true, func(s string) { log.Printf("%s", s) })
 	if !aired.OK {
+		restoreWaiting(st, localURI, localLabel, waitingBefore)
 		fastAPIError(w, http.StatusConflict, aired.Why)
 		return
 	}
-	if dir != nil && p.DirectiveApplied {
-		if err := directive.Advance(st, dir.Generation, p.Track.ID); err != nil {
-			log.Printf("web: advance directive for %s: %v", st.ID, err)
+	if dir != nil {
+		if p.DirectiveUnusable {
+			if err := directive.Clear(st); err != nil {
+				log.Printf("web: clear unusable directive for %s: %v", st.ID, err)
+			}
+		} else {
+			if displacedID != "" && displacedDirectiveGen == dir.Generation &&
+				dir.Remaining < picker.ContextSize {
+				if err := directive.Refund(st, dir.Generation, displacedID); err != nil {
+					log.Printf("web: refund displaced directive step for %s: %v", st.ID, err)
+				}
+			}
+			if p.DirectiveApplied {
+				if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
+					log.Printf("web: advance directive for %s: %v", st.ID, err)
+				}
+			}
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{

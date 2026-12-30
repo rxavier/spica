@@ -1,5 +1,8 @@
 {{define "_station_list.html"}}
-<div class="station-list" id="station-list">
+<div class="station-list" id="station-list"
+     hx-get="/admin/partials/stations"
+     hx-trigger="every 10s [document.visibilityState === 'visible' && !document.body.dataset.controlBusy && !document.querySelector('#station-list .flash')]"
+     hx-swap="outerMorph" hx-sync="body:drop">
   {{range .items}}
     <article class="station-card">
       <img class="station-logo" src="/logo/{{.id}}.png?v={{.logo_tag}}" alt="">
@@ -40,20 +43,20 @@
           {{end}}
         </div>
         <div class="station-control-buttons">
-          <button type="button" class="danger small" hx-post="/admin/stations/{{.id}}/control"
+          <button type="button" class="danger small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"skip","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Skip now</button>
-          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1"> also skip current (Energy/Style)</label>
-          <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
+          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1" hx-preserve> also skip current (Energy/Style)</label>
+          <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"energy","direction":"up","surface":"list"}' hx-include="#skip-{{.id}}"
                   hx-target="#station-list" hx-swap="outerHTML">Energy up</button>
-          <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
+          <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"energy","direction":"down","surface":"list"}' hx-include="#skip-{{.id}}"
                   hx-target="#station-list" hx-swap="outerHTML">Energy down</button>
-          <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
+          <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"style","surface":"list"}' hx-include="#skip-{{.id}}"
                   hx-target="#station-list" hx-swap="outerHTML">Change style</button>
           {{if .directive}}
-            <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control"
+            <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                     hx-vals='{"action":"clear","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Clear directive</button>
           {{end}}
         </div>

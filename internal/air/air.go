@@ -107,61 +107,85 @@ func LastSet(stationID string, entry map[string]any) { Last.Set(stationID, entry
 // LastClear forgets every station's summary.
 func LastClear() { Last.Clear() }
 
-// AirPick puts pick on st, records it, and updates the station's last summary.
-func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string)) Aired {
+// StagedPick is a pick written into the queue slot but not yet committed to the
+// pool, pick ledger or last summary. A skip can stage, cut, then commit, or
+// restore the queue without leaving pick/pool side effects behind.
+type StagedPick struct {
+	station   *config.Station
+	pick      Pick
+	track     *model.Track
+	line      string
+	displace  bool
+	displaced string
+	logf      func(string)
+}
+
+// StagePick writes pick into the station queue slot.
+func StagePick(st *config.Station, pick Pick, displace bool, logs ...func(string)) (*StagedPick, Aired) {
 	logf := func(s string) { fmt.Println(s) }
 	if len(logs) > 0 && logs[0] != nil {
 		logf = logs[0]
 	}
 	if pick.Track == nil {
-		return Aired{OK: false, Why: "pick has no track"}
+		return nil, Aired{OK: false, Why: "pick has no track"}
 	}
 	track := pick.Track
 	uri := cues.ForQueueURI(st, track.ID, track.URI)
 	line := track.AsLine()
-	displaced := ""
-
-	if displace {
-		var err error
-		displaced, err = queue.Replace(st, uri, line)
-		if err != nil {
-			return Aired{OK: false, Why: err.Error()}
-		}
-		if displaced != "" {
-			pool.RewindTo(st, displaced, logf)
-		} else if err := pool.SkipPast([]*config.Station{st}, track.ID, logf); err != nil {
-			logf(err.Error())
-		}
-	} else {
-		pushed, err := queue.Push(st, uri, line)
-		if err != nil {
-			return Aired{OK: false, Why: err.Error()}
-		}
-		if !pushed {
-			return Aired{OK: false, Why: "one already waiting — pick dropped"}
-		}
-		if err := pool.SkipPast([]*config.Station{st}, track.ID, logf); err != nil {
-			logf(err.Error())
-		}
+	staged := &StagedPick{
+		station: st, pick: pick, track: track, line: line,
+		displace: displace, logf: logf,
 	}
+	if displace {
+		displaced, err := queue.Replace(st, uri, line)
+		if err != nil {
+			return nil, Aired{OK: false, Why: err.Error()}
+		}
+		staged.displaced = displaced
+		return staged, Aired{OK: true}
+	}
+	pushed, err := queue.Push(st, uri, line)
+	if err != nil {
+		return nil, Aired{OK: false, Why: err.Error()}
+	}
+	if !pushed {
+		return nil, Aired{OK: false, Why: "one already waiting — pick dropped"}
+	}
+	return staged, Aired{OK: true}
+}
 
+// Commit moves the staged pick's queue/pool/pick/last state forward.
+func (s *StagedPick) Commit() Aired {
+	if s.displace && s.displaced != "" {
+		pool.RewindTo(s.station, s.displaced, s.logf)
+	}
+	if err := pool.SkipPast([]*config.Station{s.station}, s.track.ID, s.logf); err != nil {
+		s.logf(err.Error())
+	}
 	states := icecast.ListenStates()
-	listeners := icecast.TotalListeners(states, st)
-	if err := queue.RecordPick(st, track.ID, track.Title, track.Artist, pick.Reason,
-		presence.Reason(st.ID, listeners), pick.Detail); err != nil {
-		// The queue/pool already moved; the track will air, but the pick ledger
-		// missed this record. Report it without claiming the pick was dropped.
-		logf("pick ledger: " + err.Error())
+	listeners := icecast.TotalListeners(states, s.station)
+	if err := queue.RecordPick(s.station, s.track.ID, s.track.Title, s.track.Artist,
+		s.pick.Reason, presence.Reason(s.station.ID, listeners), s.pick.Detail); err != nil {
+		s.logf("pick ledger: " + err.Error())
 	}
 	now := time.Now()
-	Last.Set(st.ID, map[string]any{
+	Last.Set(s.station.ID, map[string]any{
 		"listeners": listeners,
 		"pushed":    float64(now.UnixNano()) / 1e9,
-		"queued":    line,
-		"why":       pick.Reason,
+		"queued":    s.line,
+		"why":       s.pick.Reason,
 		"at":        now.UTC().Format("15:04:05"),
 	})
-	return Aired{OK: true, Position: 0, Displaced: displaced}
+	return Aired{OK: true, Position: 0, Displaced: s.displaced}
+}
+
+// AirPick puts pick on st, records it, and updates the station's last summary.
+func AirPick(st *config.Station, pick Pick, displace bool, logs ...func(string)) Aired {
+	staged, aired := StagePick(st, pick, displace, logs...)
+	if !aired.OK {
+		return aired
+	}
+	return staged.Commit()
 }
 
 // AirRotation queues a guard-selected fallback rotation track. It moves the

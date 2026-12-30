@@ -305,6 +305,15 @@ func stationStreamsText(st *config.Station) string {
 	return strings.Join(labels, " · ")
 }
 
+func handleStationListFragment(w http.ResponseWriter, r *http.Request) {
+	items, err := stationListItems()
+	if err != nil {
+		serverError(w, r, "could not load stations", err)
+		return
+	}
+	renderFragment(w, r, "_station_list.html", map[string]any{"items": items})
+}
+
 func stationListItems() ([]map[string]any, error) {
 	raw, err := rawStations()
 	if err != nil {

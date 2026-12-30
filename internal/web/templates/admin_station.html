@@ -55,16 +55,20 @@
       {{template "_station_picker.html" .}}
     </section>
 
-    <section class="tabpanel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"
-             data-tab-panel="queue"{{if ne $tab "queue"}} hidden{{end}}>
-      <label class="checkline queue-rotation-toggle">
-        <input type="checkbox" id="show-rotations"> Show rotations
-      </label>
-      <div id="queue-view">{{template "_station_queue.html" .}}</div>
-    </section>
-
     <div id="save-result"></div>
   </form>
+
+  <section class="tabpanel" id="panel-queue" role="tabpanel" aria-labelledby="tab-queue"
+           data-tab-panel="queue"{{if ne $tab "queue"}} hidden{{end}}>
+    <label class="checkline queue-rotation-toggle">
+      <input type="checkbox" id="show-rotations"> Show rotations
+    </label>
+    <div id="queue-view" hx-get="/admin/stations/{{.item.id}}/queue"
+         hx-trigger="every 5s [document.visibilityState === 'visible' && !document.body.dataset.controlBusy && !document.getElementById('panel-queue').hidden && !document.querySelector('#queue-view .flash')]"
+         hx-swap="innerMorph" hx-sync="body:drop">
+      {{template "_station_queue.html" .}}
+    </div>
+  </section>
 </div>
 
 <form id="station-logo-form" method="post" action="/admin/stations/{{.item.id}}/logo"

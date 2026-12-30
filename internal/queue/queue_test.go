@@ -68,6 +68,25 @@ func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
 	}
 }
 
+func TestPushAfterClearReusesTheEmptySlot(t *testing.T) {
+	st := setupStation(t)
+	if ok, err := Push(st, "http://subsonic/rest/stream?id=abc123", "Artist - Title"); err != nil || !ok {
+		t.Fatalf("first push: ok=%v err=%v", ok, err)
+	}
+	if err := Clear(st); err != nil {
+		t.Fatal(err)
+	}
+	if got := Queued(st); got != "" {
+		t.Fatalf("cleared queue label = %q", got)
+	}
+	if ok, err := Push(st, "http://subsonic/rest/stream?id=def456", "Next"); err != nil || !ok {
+		t.Fatalf("push after clear: ok=%v err=%v", ok, err)
+	}
+	if got := Queued(st); got != "Next" {
+		t.Fatalf("queued label after clear = %q", got)
+	}
+}
+
 func TestPushFirstWriterWinsAndLabelExistsFirst(t *testing.T) {
 	st := setupStation(t)
 	uri := "http://subsonic/rest/stream?id=abc123"

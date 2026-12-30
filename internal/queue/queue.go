@@ -59,8 +59,12 @@ func _write(station *config.Station, uri, label string) error {
 func Push(station *config.Station, uri, label string) (bool, error) {
 	unlock := lockSlot(station)
 	defer unlock()
-	if _, err := os.Stat(station.QueueFile()); err == nil {
-		return false, nil
+	if data, err := os.ReadFile(station.QueueFile()); err == nil {
+		if strings.TrimSpace(string(data)) != "" {
+			return false, nil
+		}
+	} else if !os.IsNotExist(err) {
+		return false, err
 	}
 	if err := _write(station, uri, label); err != nil {
 		_ = os.Remove(station.QueueLabelFile())
@@ -272,6 +276,7 @@ type pickEntry struct {
 	PenaltyDetail map[string]float64 `json:"penalty_detail,omitempty"`
 	YearEscape    bool               `json:"year_escape,omitempty"`
 	StyleEscape   bool               `json:"style_escape,omitempty"`
+	DirectiveGen  int64              `json:"directive_generation,omitempty"`
 	ArtistRank    *int               `json:"artist_rank,omitempty"`
 	Candidates    any                `json:"candidates,omitempty"`
 	Penalties     any                `json:"penalties,omitempty"`
@@ -321,6 +326,11 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 		}
 		if v, ok := detail["style_escape"]; ok && jsonval.Truthy(v) {
 			entry.StyleEscape = true
+		}
+		if v, ok := detail["directive_generation"]; ok {
+			if n, ok := toInt(v); ok {
+				entry.DirectiveGen = int64(n)
+			}
 		}
 		if v, ok := detail["artist_rank"]; ok && v != nil {
 			if n, ok := toInt(v); ok {
@@ -394,80 +404,49 @@ func editHistoryLocked(path string, edit func(lines [][]byte) (bool, error)) err
 	return atomic.WriteBytes(path, out, &mode)
 }
 
-// MarkSkipped flags the most recent play of trackID as skipped in the history
-// ledger so the picker can leave it out of the ranking context.
+// MarkSkipped flags the newest play as skipped when it is trackID, along with
+// a contiguous duplicate-announce tail of the same id. An older matching airing
+// separated by another track is never rewritten.
 func MarkSkipped(station *config.Station, trackID string) error {
+	return editLatestRun(station, trackID, "skipped", "")
+}
+
+// MarkSkippedBefore flags the play immediately before newerID when it is
+// trackID. Synthetic skips record the replacement before marking the old play.
+func MarkSkippedBefore(station *config.Station, trackID, newerID string) error {
+	return editLatestRun(station, trackID, "skipped", newerID)
+}
+
+// MarkBoundary flags the newest play as the boundary track a listener joined
+// during, so the picker's hard guards keep counting that airing after it leaves
+// the current-track slot. Empty trackID marks the newest play.
+func MarkBoundary(station *config.Station, trackID string) error {
+	if strings.TrimSpace(trackID) != "" {
+		if err := editLatestRun(station, trackID, "boundary", ""); err != nil {
+			return err
+		}
+		if tail, err := ledger.ReadTail(station.HistoryFile(), 1); err == nil && len(tail) == 1 {
+			var entry map[string]any
+			if json.Unmarshal([]byte(tail[0]), &entry) == nil &&
+				jsonval.Truthy(entry["boundary"]) && jsonval.MapString(entry, "id") == trackID {
+				return nil
+			}
+		}
+		log.Printf("queue: boundary track %s is not the newest history play", trackID)
+		return nil
+	}
+	return editLatestRun(station, "", "boundary", "")
+}
+
+func editLatestRun(station *config.Station, trackID, field, newerID string) error {
 	trackID = strings.TrimSpace(trackID)
-	if trackID == "" {
+	if trackID == "" && field != "boundary" {
 		return nil
 	}
 	return editHistory(station, func(lines [][]byte) (bool, error) {
-		latest := -1
-		var latestStamp *float64
-		for i := len(lines) - 1; i >= 0; i-- {
-			var entry map[string]any
-			if err := json.Unmarshal(lines[i], &entry); err != nil {
-				continue
-			}
-			if jsonval.MapString(entry, "id") != trackID {
-				continue
-			}
-			latest = i
-			latestStamp = ledger.ParseStamp(jsonval.String(entry["t"]))
-			break
-		}
-		if latest < 0 {
-			return false, nil
-		}
-		changed := false
-		for i := latest; i >= 0; i-- {
-			var entry map[string]any
-			if err := json.Unmarshal(lines[i], &entry); err != nil {
-				continue
-			}
-			if jsonval.MapString(entry, "id") != trackID {
-				continue
-			}
-			if i != latest {
-				if latestStamp == nil {
-					break
-				}
-				stamp := ledger.ParseStamp(jsonval.String(entry["t"]))
-				if stamp == nil || math.Abs(*latestStamp-*stamp) > DupeAnnounceS {
-					break
-				}
-			}
-			entry["skipped"] = true
-			encoded, err := encodeJSONLine(entry)
-			if err != nil {
-				return false, err
-			}
-			lines[i] = bytes.TrimSuffix(encoded, []byte("\n"))
-			changed = true
-		}
-		return changed, nil
-	})
-}
-
-// MarkBoundary flags the on-air play as the boundary track a listener joined
-// during, so the picker's hard guards keep counting that airing after it leaves
-// the current-track slot. Empty trackID falls back to the newest play.
-func MarkBoundary(station *config.Station, trackID string) error {
-	trackID = strings.TrimSpace(trackID)
-	historyLock.Lock()
-	defer historyLock.Unlock()
-	path := station.HistoryFile()
-	if tail, err := ledger.ReadTail(path, 1); err == nil && len(tail) == 1 {
-		var entry map[string]any
-		if json.Unmarshal([]byte(tail[0]), &entry) == nil && jsonval.Truthy(entry["boundary"]) &&
-			(trackID == "" || jsonval.MapString(entry, "id") == trackID) {
-			return nil
-		}
-	}
-	return editHistoryLocked(path, func(lines [][]byte) (bool, error) {
-		latest := -1
-		var latestStamp *float64
-		for i := len(lines) - 1; i >= 0; i-- {
+		indexes := make([]int, 0, 2)
+		entries := make([]map[string]any, 0, 2)
+		for i := len(lines) - 1; i >= 0 && len(indexes) < 2; i-- {
 			if len(bytes.TrimSpace(lines[i])) == 0 {
 				continue
 			}
@@ -475,29 +454,33 @@ func MarkBoundary(station *config.Station, trackID string) error {
 			if err := json.Unmarshal(lines[i], &entry); err != nil {
 				continue
 			}
-			if trackID != "" && jsonval.MapString(entry, "id") != trackID {
-				continue
-			}
-			latest = i
-			latestStamp = ledger.ParseStamp(jsonval.String(entry["t"]))
-			break
+			indexes = append(indexes, i)
+			entries = append(entries, entry)
 		}
-		if latest < 0 {
-			if trackID != "" {
-				log.Printf("queue: boundary track %s not in history", trackID)
-			}
+		if len(indexes) == 0 {
 			return false, nil
 		}
+		target := indexes[0]
+		targetEntry := entries[0]
+		if trackID != "" && jsonval.MapString(targetEntry, "id") != trackID {
+			if newerID == "" || len(indexes) < 2 || jsonval.MapString(targetEntry, "id") != newerID ||
+				jsonval.MapString(entries[1], "id") != trackID {
+				return false, nil
+			}
+			target = indexes[1]
+			targetEntry = entries[1]
+		}
+		latestStamp := ledger.ParseStamp(jsonval.String(targetEntry["t"]))
 		changed := false
-		for i := latest; i >= 0; i-- {
+		for i := target; i >= 0; i-- {
 			var entry map[string]any
 			if err := json.Unmarshal(lines[i], &entry); err != nil {
-				continue
+				break
 			}
 			if trackID != "" && jsonval.MapString(entry, "id") != trackID {
-				continue
+				break
 			}
-			if i != latest {
+			if i != target {
 				if trackID == "" || latestStamp == nil {
 					break
 				}
@@ -506,10 +489,10 @@ func MarkBoundary(station *config.Station, trackID string) error {
 					break
 				}
 			}
-			if jsonval.Truthy(entry["boundary"]) {
+			if jsonval.Truthy(entry[field]) {
 				continue
 			}
-			entry["boundary"] = true
+			entry[field] = true
 			encoded, err := encodeJSONLine(entry)
 			if err != nil {
 				return false, err
@@ -523,7 +506,7 @@ func MarkBoundary(station *config.Station, trackID string) error {
 
 // LatestUnskippedID returns the id of the most recent play not marked skipped,
 // optionally ignoring the given ids.
-func LatestUnskippedID(station *config.Station, exclude ...string) string {
+func LatestUnskippedID(station *config.Station, exclude ...string) (string, error) {
 	ignored := map[string]bool{}
 	for _, id := range exclude {
 		if id != "" {
@@ -532,18 +515,17 @@ func LatestUnskippedID(station *config.Station, exclude ...string) string {
 	}
 	entries, err := RecentE(station, 16)
 	if err != nil {
-		log.Printf("queue: read history for latest unskipped: %v", err)
-		return ""
+		return "", err
 	}
 	for i := len(entries) - 1; i >= 0; i-- {
 		if jsonval.Truthy(entries[i]["skipped"]) {
 			continue
 		}
 		if id := jsonval.MapString(entries[i], "id"); id != "" && !ignored[id] {
-			return id
+			return id, nil
 		}
 	}
-	return ""
+	return "", nil
 }
 
 func samePlay(a, b map[string]any) bool {

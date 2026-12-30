@@ -932,6 +932,8 @@ details summary { cursor: pointer; }
 /* htmx */
 .htmx-indicator { display: none; font: .68rem/1.3 var(--mono); letter-spacing: .1em; color: var(--soft); }
 .htmx-request .htmx-indicator, .htmx-request.htmx-indicator { display: inline; }
+.queue-controls .queue-actions button:disabled,
+.station-controls .station-control-buttons button:disabled { opacity: .55; cursor: progress; }
 input:disabled, textarea:disabled { opacity: .55; }
 
 /* --------------------------------------------------------------- responsive */

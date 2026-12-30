@@ -13,6 +13,7 @@
       pending = null;
       old(false);
     }
+    if (dialog.open) dialog.close("cancel");
     message.textContent = text;
     dialog.returnValue = "";
     return new Promise(function (resolve) {
@@ -22,7 +23,7 @@
   }
 
   dialog.addEventListener("close", function () {
-    if (!pending) return;
+    if (!pending || dialog.open) return;
     const resolve = pending;
     pending = null;
     resolve(dialog.returnValue === "confirm");
@@ -54,8 +55,14 @@
     ask(form.dataset.confirm).then(function (ok) {
       if (!ok) return;
       form.dataset.confirmed = "1";
-      if (form.requestSubmit) form.requestSubmit();
-      else form.submit();
+      if (form.requestSubmit) {
+        form.addEventListener("invalid", function () {
+          delete form.dataset.confirmed;
+        }, { capture: true, once: true });
+        form.requestSubmit();
+      } else {
+        form.submit();
+      }
     });
   }, true);
 })();

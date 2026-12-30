@@ -38,7 +38,8 @@ var currentTagsCache struct {
 	data   map[string][]float32
 }
 
-func featureStoreStamp() string {
+// StoreStamp identifies the current feature store file version.
+func StoreStamp() string {
 	path := StorePath()
 	info, err := os.Stat(path)
 	if err != nil {
@@ -67,7 +68,7 @@ func CurrentTagsE(modelID string) (map[string][]float32, error) {
 	if modelID == "" {
 		return nil, nil
 	}
-	key := featureStoreStamp() + "|" + modelID
+	key := StoreStamp() + "|" + modelID
 	now := time.Now()
 	currentTagsCache.Lock()
 	if currentTagsCache.loaded && currentTagsCache.key == key && now.Sub(currentTagsCache.at) <= currentTagsTTL {
@@ -96,7 +97,7 @@ func CurrentTagsE(modelID string) (map[string][]float32, error) {
 		out[trackID] = slice
 	}
 
-	if featureStoreStamp()+"|"+modelID != key {
+	if StoreStamp()+"|"+modelID != key {
 		return out, nil
 	}
 	currentTagsCache.Lock()

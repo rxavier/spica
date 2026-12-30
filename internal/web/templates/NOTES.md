@@ -264,10 +264,11 @@ Base/page context keys:
 - Forms/JS hooks preserved: `data-multiselect`, stream/delete forms,
   `/static/multiselect.js`, `/static/station-library.js`, `/static/station-tabs.js`.
 - Tabs: `.active_tab` picks the visible panel (`general`, `tracks`, `picker`,
-  `queue`). The form wraps all panels; the logo and delete forms live outside it
-  and their controls reference them with `form="..."`. Queue pick-control buttons
-  use `hx-post="/admin/stations/{id}/control"` with `hx-vals` for `skip`, `energy`
-  (`direction` up/down), `style` and `clear`, targeting `#queue-view`.
+  `queue`). The form wraps the editable panels; the Queue panel, logo and delete
+  forms live outside it, so Queue controls never submit station fields. Queue
+  pick-control buttons use `hx-post="/admin/stations/{id}/control"` with
+  `hx-vals` for `skip`, `energy` (`direction` up/down), `style` and `clear`,
+  targeting `#queue-view`; that view polls `/admin/stations/{id}/queue`.
 
 ### `admin_stations.html` / `_station_list.html`
 

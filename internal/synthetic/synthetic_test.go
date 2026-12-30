@@ -88,7 +88,10 @@ func TestSyntheticRotationUsesRotationGuardHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chosen := choose(st, lib, nil, "")
+	chosen, err := choose(st, lib, nil, "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if chosen == nil || chosen.Track == nil || chosen.Track.ID != "t3" {
 		t.Fatalf("rotation choice = %+v, want t3 after artist guard skipped t1/t2", chosen)
 	}

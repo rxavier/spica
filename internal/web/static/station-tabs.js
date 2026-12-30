@@ -1,6 +1,6 @@
-// Station sections as client-side tabs: every panel stays in the form so saving
-// from any tab submits the whole station. The active tab is mirrored into the
-// hidden field (for rename redirects) and the URL query string.
+// Station sections as client-side tabs. The editable panels stay in the form;
+// the Queue panel is outside it and uses independent htmx requests. The active
+// tab is mirrored into the hidden field (for rename redirects) and the URL.
 (function () {
   const root = document.querySelector("[data-station-tabs]");
   if (!root) return;
@@ -10,7 +10,10 @@
   const activeInput = document.getElementById("station-active-tab");
 
   function activate(name, remember) {
-    if (!tabs.some((tab) => tab.dataset.tab === name)) name = tabs[0].dataset.tab;
+    if (!tabs.some((tab) => tab.dataset.tab === name)) {
+      name = tabs[0].dataset.tab;
+      remember = true;
+    }
     tabs.forEach(function (tab) {
       const on = tab.dataset.tab === name;
       tab.classList.toggle("on", on);
@@ -44,7 +47,10 @@
     });
   });
 
-  const initial = new URLSearchParams(window.location.search).get("tab") ||
+  const rawTab = new URLSearchParams(window.location.search).get("tab");
+  const normalized = rawTab === null ? "" : rawTab.trim().toLowerCase();
+  const initial = normalized ||
     (tabs.find((tab) => tab.classList.contains("on")) || tabs[0]).dataset.tab;
-  activate(initial, false);
+  const canonical = initial === "general" ? "" : initial;
+  activate(initial, rawTab !== null && rawTab !== canonical);
 })();

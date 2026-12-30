@@ -61,6 +61,7 @@ type Library struct {
 	featureConn *sql.DB
 	featureAt   time.Time
 	embeddings  *EmbeddingsView
+	embStamp    string
 	embAt       time.Time
 	rankModel   string
 	ranker      Scorer
@@ -426,8 +427,9 @@ func (l *Library) Embeddings() (*EmbeddingsView, error) {
 	if model == "" {
 		return nil, nil
 	}
+	stamp := features.StoreStamp()
 	l.mu.Lock()
-	if l.embeddings != nil && time.Since(l.embAt) <= time.Minute {
+	if l.embeddings != nil && l.embStamp == stamp && time.Since(l.embAt) <= time.Minute {
 		v := l.embeddings
 		l.mu.Unlock()
 		return v, nil
@@ -448,6 +450,7 @@ func (l *Library) Embeddings() (*EmbeddingsView, error) {
 	view := &EmbeddingsView{IDs: emb.IDs, Rows: emb.Rows, Vectors: emb.Vectors, Width: emb.Width}
 	l.mu.Lock()
 	l.embeddings = view
+	l.embStamp = stamp
 	l.embAt = time.Now()
 	l.mu.Unlock()
 	return view, nil

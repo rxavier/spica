@@ -483,12 +483,16 @@ func mountSnapshot(states ...map[string]icecast.MountState) map[string]icecast.M
 // buildNowPlaying shapes the on-air description from precomputed mount state
 // and an optional pre-read recent-plays tail.
 func buildNowPlaying(st *config.Station, mountState icecast.MountState, live bool, recent []map[string]any) map[string]any {
+	tail := mixer.NowTail(st)
 	raw := ""
-	if live {
+	if id, _, _ := queue.SplitNowLine(tail); id != "" {
+		raw = tail
+	}
+	if raw == "" && live {
 		raw = strings.TrimSpace(mountState.Title)
 	}
 	if raw == "" {
-		raw = mixer.NowTail(st)
+		raw = tail
 	}
 	if strings.Contains(raw, "://") {
 		raw = ""
@@ -980,6 +984,7 @@ var stationStatePairs = []stationStatePair{
 	{"now", ".txt"},
 	{"now", ".handoff"},
 	{"now", ".offset"},
+	{"directives", ".json"},
 }
 
 func stationStatePath(stationID string, pair stationStatePair) string {

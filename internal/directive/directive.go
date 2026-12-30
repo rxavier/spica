@@ -31,12 +31,26 @@ type State struct {
 	Generation  int64  `json:"generation"`
 }
 
-// Same reports whether two directives describe the same command, ignoring the
-// generation stamped by persistence.
-func Same(a, b *State) bool {
-	if a == nil || b == nil {
-		return a == nil && b == nil
+// AdvanceTarget returns the persisted state to advance after a skip pick, or
+// nil when no directive should be advanced. picked is the copy used to choose
+// the pick; committed is what ReanchorOnSkip returned. A generation change is
+// only accepted when the skip actually re-anchored the directive.
+func AdvanceTarget(previous, picked, committed *State, skipped, previousID string) *State {
+	if previous == nil || picked == nil || committed == nil || !sameCommand(committed, picked) {
+		return nil
 	}
+	reanchored := false
+	if skipped != "" {
+		probe := *previous
+		reanchored = probe.OnSkip(skipped, previousID)
+	}
+	if reanchored != (committed.Generation != previous.Generation) {
+		return nil
+	}
+	return committed
+}
+
+func sameCommand(a, b *State) bool {
 	return a.Kind == b.Kind && a.Direction == b.Direction &&
 		a.ReferenceID == b.ReferenceID && a.AnchorID == b.AnchorID &&
 		a.Remaining == b.Remaining
@@ -44,8 +58,16 @@ func Same(a, b *State) bool {
 
 // Active reports whether the directive still applies.
 func (s *State) Active() bool {
-	return s != nil && s.Remaining > 0 && s.ReferenceID != "" &&
-		(s.Kind == KindEnergy || s.Kind == KindStyle)
+	if s == nil || s.Remaining <= 0 || s.ReferenceID == "" {
+		return false
+	}
+	switch s.Kind {
+	case KindEnergy:
+		return s.Direction == DirUp || s.Direction == DirDown
+	case KindStyle:
+		return true
+	}
+	return false
 }
 
 // Label is the human-readable name used by the console and pick reasons.
@@ -140,6 +162,18 @@ func Clear(station *config.Station) error {
 	return removeLocked(station)
 }
 
+// Restore puts back a previously loaded state, preserving its generation, or
+// removes the directive when previous is nil.
+func Restore(station *config.Station, previous *State) error {
+	mu.Lock()
+	defer mu.Unlock()
+	if previous == nil {
+		return removeLocked(station)
+	}
+	_, err := saveLocked(station, *previous, false)
+	return err
+}
+
 func removeLocked(station *config.Station) error {
 	err := os.Remove(station.DirectiveFile())
 	if err != nil && !os.IsNotExist(err) {
@@ -149,21 +183,39 @@ func removeLocked(station *config.Station) error {
 }
 
 // Advance consumes one pick from the same directive generation, recording the
-// first style pick as the anchor. Concurrent picks share the generation and both
-// count; a directive replaced by the admin has a new generation and is left alone.
-func Advance(station *config.Station, generation int64, pickedID string) error {
+// first style pick as the anchor (or replacing a stale one when resetAnchor is
+// set). Concurrent picks share the generation and both count; a directive
+// replaced by the admin has a new generation and is left alone.
+func Advance(station *config.Station, generation int64, pickedID string, resetAnchor bool) error {
 	mu.Lock()
 	defer mu.Unlock()
 	state, err := loadLocked(station)
 	if err != nil || state == nil || state.Generation != generation {
 		return err
 	}
-	if state.Kind == KindStyle && state.AnchorID == "" {
+	if state.Kind == KindStyle && (state.AnchorID == "" || resetAnchor) {
 		state.AnchorID = pickedID
 	}
 	state.Remaining--
 	if state.Remaining <= 0 {
 		return removeLocked(station)
+	}
+	_, err = saveLocked(station, *state, false)
+	return err
+}
+
+// Refund returns one consumed step when a queued directive pick is displaced
+// before it airs, clearing a style anchor that pointed at the displaced pick.
+func Refund(station *config.Station, generation int64, displacedID string) error {
+	mu.Lock()
+	defer mu.Unlock()
+	state, err := loadLocked(station)
+	if err != nil || state == nil || state.Generation != generation {
+		return err
+	}
+	state.Remaining++
+	if state.Kind == KindStyle && state.AnchorID == displacedID {
+		state.AnchorID = ""
 	}
 	_, err = saveLocked(station, *state, false)
 	return err

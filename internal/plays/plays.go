@@ -5,14 +5,17 @@
 package plays
 
 import (
+	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/names"
 	"github.com/rxavier/spica/internal/queue"
 )
@@ -171,6 +174,55 @@ func Record(st *config.Station, rawTitle string) {
 	if err := recordResolved(st, raw); err != nil {
 		reportErr(err)
 	}
+}
+
+// SyncNow consumes the mixer's newly stamped now lines and records them. On a
+// fresh station with an existing now file, the current tail is recorded first
+// so the first observed track is not mistaken for an old airing. Callers that
+// also mutate skip/directive state must hold state.LockStation.
+func SyncNow(st *config.Station) error {
+	if _, err := os.Stat(st.NowFile()); err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	fresh := mixer.NowLines(st)
+	var errs []error
+	for _, line := range fresh {
+		raw := strings.TrimSpace(line)
+		if raw == "" || strings.Contains(raw, "://") {
+			continue
+		}
+		if err := recordResolved(st, raw); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	tail := strings.TrimSpace(mixer.NowTail(st))
+	if tail != "" && !strings.Contains(tail, "://") {
+		recent, err := queue.RecentE(st, 1)
+		if err != nil {
+			errs = append(errs, err)
+		} else if !historyMatchesTail(recent, tail) {
+			if err := recordResolved(st, tail); err != nil {
+				errs = append(errs, err)
+			}
+		}
+	}
+	return errors.Join(errs...)
+}
+
+func historyMatchesTail(entries []map[string]any, tail string) bool {
+	if len(entries) == 0 {
+		return false
+	}
+	last := entries[len(entries)-1]
+	id, artist, title := queue.SplitNowLine(tail)
+	if id != "" {
+		return jsonval.MapString(last, "id") == id
+	}
+	lastKey := names.Norm(jsonval.MapString(last, "artist") + " " + jsonval.MapString(last, "title"))
+	return lastKey == names.Norm(artist+" "+title)
 }
 
 // RecordTrack records an airing when the caller already resolved the track. A nil

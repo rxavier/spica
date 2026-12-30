@@ -426,10 +426,13 @@ picks; their reference is the track on air when the admin pressed the button.
   quantiles and becomes the new anchor `A`; the remaining picks must be at least
   the `q75` distance from the original reference and within the `q30` distance of
   `A`. The same ladder relaxes the band and hold before dropping the filter.
-- While an energy or style directive is active, the **year** penalty/budget escape,
-  **transition** penalty and **style anchoring** penalty/guardrail are suppressed
-  so they cannot fight the operator's turn. The **artist** and **track** soft
-  penalties and all hard guards remain.
+- While an energy or style directive is applied to a pick, the **year**
+  penalty/budget escape, **transition** penalty and **style anchoring**
+  penalty/guardrail are suppressed so they cannot fight the operator's turn. An
+  unusable directive (missing reference tag/embedding) does not suppress them.
+  The **artist** and **track** soft penalties and all hard guards remain.
+- Fallback rotation airings are a transport fallback rather than picker picks, so
+  they do not apply or consume a directive.
 
 ## Logging and diagnostics
 
