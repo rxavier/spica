@@ -11,17 +11,14 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
-	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
-	"github.com/rxavier/spica/internal/synthetic"
 	"github.com/rxavier/spica/internal/tags"
 )
 
@@ -326,159 +323,6 @@ func TestDirectiveFailsWhenWaitingQueueUnreadable(t *testing.T) {
 	}
 	if dir, err := directive.Load(&config.Station{ID: "example"}); err != nil || dir != nil {
 		t.Fatalf("directive saved despite failure: %+v, %v", dir, err)
-	}
-}
-
-func TestSyntheticSkipNowReplacesPickAndReanchorsDirective(t *testing.T) {
-	e := setupWeb(t, twoStations)
-	conn := e.conn(t)
-	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
-	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
-	seedTrack(t, conn, "t2", "Two", "B", "Record", 2021, 200)
-	seedTrack(t, conn, "t3", "Three", "C", "Record", 2022, 200)
-	featConn, err := features.Connect("", true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer featConn.Close()
-	for _, id := range []string{"t0", "t1", "t2", "t3"} {
-		if err := features.SaveTags(featConn, id, [tags.TargetCount]float32{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, features.TagVersion("test")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	oldTagger := picker.TaggerModelID
-	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
-	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
-	stamp := time.Now().UTC().Format(ledger.StampFormat)
-	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
-		{"t": stamp, "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
-	})
-	stations, err := state.Stations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := stations[0]
-	synthetic.Enter(st)
-	if !synthetic.IsSynthetic(st) || synthetic.CurrentTrackID(st) != "t1" {
-		t.Fatalf("synthetic setup = %q", synthetic.CurrentTrackID(st))
-	}
-	cookie := e.login(t)
-
-	rec := e.do(http.MethodPost, "/admin/api/directive/example",
-		`{"kind":"energy","direction":"up"}`, "application/json", cookie)
-	if rec.Code != 200 {
-		t.Fatalf("set energy => %d %s", rec.Code, rec.Body.String())
-	}
-	rec = e.do(http.MethodPost, "/admin/api/skip/example", "", "", cookie)
-	if rec.Code != 200 {
-		t.Fatalf("skip => %d %s", rec.Code, rec.Body.String())
-	}
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	picked := pyStr(body["id"])
-	if picked == "" || picked == "t1" || picked == "t0" {
-		t.Fatalf("skip pick = %q (%s)", picked, rec.Body.String())
-	}
-	if got := synthetic.CurrentTrackID(st); got != picked {
-		t.Fatalf("synthetic current = %q, picked = %q", got, picked)
-	}
-	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
-	marked := false
-	for _, row := range history {
-		if row["id"] == "t1" {
-			marked = row["skipped"] == true
-		}
-	}
-	if !marked {
-		t.Fatalf("history after skip = %v", history)
-	}
-	dir, err := directive.Load(&config.Station{ID: "example"})
-	if err != nil || dir == nil {
-		t.Fatalf("directive after skip = %+v, %v", dir, err)
-	}
-	if dir.ReferenceID != "t0" || dir.Remaining != picker.ContextSize-1 {
-		t.Fatalf("directive after skip = %+v", dir)
-	}
-	picks, err := os.ReadFile(filepath.Join(e.state, "history", "example.picks.jsonl"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dropLines := strings.Split(strings.TrimSpace(string(picks)), "\n")
-	var lastPick map[string]any
-	if err := json.Unmarshal([]byte(dropLines[len(dropLines)-1]), &lastPick); err != nil {
-		t.Fatal(err)
-	}
-	if lastPick["id"] != picked || lastPick["reason"] != "Energy up" {
-		t.Fatalf("skip pick ledger = %v, want id %s", lastPick, picked)
-	}
-}
-
-func TestSyntheticDirectiveWithSkipKeepsReference(t *testing.T) {
-	e := setupWeb(t, twoStations)
-	conn := e.conn(t)
-	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
-	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
-	seedTrack(t, conn, "t2", "Two", "B", "Record", 2021, 200)
-	featConn, err := features.Connect("", true, false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer featConn.Close()
-	for _, id := range []string{"t0", "t1", "t2"} {
-		if err := features.SaveTags(featConn, id, [tags.TargetCount]float32{0.5, 0.5, 0.5, 0.5, 0.5, 0.5}, features.TagVersion("test")); err != nil {
-			t.Fatal(err)
-		}
-	}
-	oldTagger := picker.TaggerModelID
-	picker.TaggerModelID = func(string) (string, error) { return "test", nil }
-	t.Cleanup(func() { picker.TaggerModelID = oldTagger })
-	stamp := time.Now().UTC().Format(ledger.StampFormat)
-	writeHistoryRows(t, e, "example", []map[string]any{
-		{"t": stamp, "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
-		{"t": stamp, "id": "t1", "title": "One", "artist": "A", "source": "picker", "why": "Ranker"},
-	})
-	stations, err := state.Stations()
-	if err != nil {
-		t.Fatal(err)
-	}
-	st := stations[0]
-	synthetic.Enter(st)
-	if synthetic.CurrentTrackID(st) != "t1" {
-		t.Fatalf("synthetic current = %q", synthetic.CurrentTrackID(st))
-	}
-	cookie := e.login(t)
-	rec := e.do(http.MethodPost, "/admin/api/directive/example",
-		`{"kind":"energy","direction":"up","skip":true}`, "application/json", cookie)
-	if rec.Code != 200 {
-		t.Fatalf("directive+skip => %d %s", rec.Code, rec.Body.String())
-	}
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	picked := pyStr(body["id"])
-	if body["cut"] != true || picked == "" || picked == "t1" || synthetic.CurrentTrackID(st) != picked {
-		t.Fatalf("directive+skip response = %v current=%q", body, synthetic.CurrentTrackID(st))
-	}
-	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
-	marked := false
-	for _, row := range history {
-		if row["id"] == "t1" {
-			marked = row["skipped"] == true
-		}
-	}
-	if !marked {
-		t.Fatalf("history after directive+skip = %v", history)
-	}
-	dir, err := directive.Load(st)
-	if err != nil || dir == nil {
-		t.Fatalf("directive after skip = %+v, %v", dir, err)
-	}
-	if dir.ReferenceID != "t1" || dir.Remaining != picker.ContextSize-1 {
-		t.Fatalf("directive reference = %+v, want reference t1 and remaining %d", dir, picker.ContextSize-1)
 	}
 }
 

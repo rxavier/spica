@@ -114,7 +114,6 @@ func TestOutputsAndPathsEscapeUntrustedValues(t *testing.T) {
 			`password="pa\"ss\\word\nnext"`,
 			`mount="/example.mp3"`,
 			`url="https://radio.example/with\"quote/s/example"`,
-			`file.exists("state\"dir/queue/example.txt")`,
 			`description="tag\"line\nnext"`,
 		} {
 			if !strings.Contains(script, want) {
@@ -231,6 +230,44 @@ func TestHandoffTransitionCutsOldTrack(t *testing.T) {
 		}
 	})
 }
+
+func TestControlHandlerUsesBootGenerationAndTokens(t *testing.T) {
+	withConfig(t, func() {
+		config.StateDir, config.ConfigDir = "state", "config"
+		st := &config.Station{ID: "example", Name: "Example", StreamSet: []string{"mp3", "opus"}}
+		script := Render([]*config.Station{st}, "secret")
+		for _, want := range []string{
+			`mixer_boot = "boot-" ^ string_of(time())`,
+			`last_slot_example = ref("")`,
+			`last_attach_example = ref("")`,
+			`sid = m["liq_slot_id"]`,
+			`aid = m["liq_attach_id"]`,
+			`if sid != "" then last_slot_example := sid end`,
+			`if aid != "" then last_attach_example := aid end`,
+			`server.register(description="station control", "ctl_example", ctl_example)`,
+			`q_example.set_queue([])`,
+			`q_example.skip()`,
+			`ignore(q_example.push(request.create(auri)))`,
+			`string.contains(substring=",mp3,", amount)`,
+			`server.execute("out_example_mp3.start")`,
+			`server.execute("out_example_opus.start")`,
+			`server.execute("out_example_mp3.stop")`,
+			`ctl_example_reply("error", "stale_boot")`,
+			`ctl_example_reply("error", "stale_generation")`,
+		} {
+			if !strings.Contains(script, want) {
+				t.Errorf("control handler missing %q:\n%s", want, script)
+			}
+		}
+		for _, want := range []string{"attach", "detach", "start_mount", "stop_mount", "clear_waiting", "enqueue", "skip", "status"} {
+			if !strings.Contains(script, wantedOP(want)) {
+				t.Errorf("control handler missing op %q", want)
+			}
+		}
+	})
+}
+
+func wantedOP(op string) string { return `op == "` + op + `"` }
 
 func TestWriteHonoursEnvAndReplaces(t *testing.T) {
 	dir := t.TempDir()

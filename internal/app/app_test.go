@@ -1,32 +1,33 @@
 package app
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
-	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
-	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/station"
+	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/store"
 )
 
-func TestQueueGuardedRotationUsesPoolOrderAndRotationHistory(t *testing.T) {
+func TestPickerSelectorRotationUsesGuardHistory(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
 	config.StateDir = dir
 	config.ConfigDir = filepath.Join(dir, "config")
 	config.Analysis = false
 	defer func() {
-		air.LastClear()
 		state.Reset()
 		config.StateDir, config.ConfigDir, config.Analysis = oldState, oldConfig, oldAnalysis
 	}()
 	state.Reset()
-	air.LastClear()
 	if err := os.MkdirAll(config.ConfigDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +35,7 @@ func TestQueueGuardedRotationUsesPoolOrderAndRotationHistory(t *testing.T) {
 		[]byte(`{"stations":[{"id":"s","name":"S"}]}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	conn, err := state.Conn()
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +47,8 @@ func TestQueueGuardedRotationUsesPoolOrderAndRotationHistory(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
+	_ = conn.Close()
+	state.Reset()
 	st := &config.Station{ID: "s", Name: "S", StreamSet: []string{"mp3"}}
 	if err := os.MkdirAll(filepath.Dir(st.PoolFile()), 0o755); err != nil {
 		t.Fatal(err)
@@ -62,19 +65,23 @@ func TestQueueGuardedRotationUsesPoolOrderAndRotationHistory(t *testing.T) {
 			`{"t":"2026-01-01T00:03:00Z","id":"t0","title":"Zero","artist":"Z","source":"fallback_rotation","why":""}`+"\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	lib, err := state.Library()
+	sel := &stationruntime.PickerSelector{Station: st, Logf: func(string) {}}
+	got, err := sel.Select(context.Background(), station.SelectionInput{
+		StationID: "s",
+		Plan: station.SelectionPlan{
+			Authority: station.AuthorityRotation,
+			Effective: station.AuthorityRotation,
+		},
+		At: time.Now(),
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	queueGuardedRotation(st, lib, 0)
-	if got := queue.QueuedID(st); got != "t2" {
-		t.Fatalf("queued rotation = %q, want t2 (t1 blocked by rotation artist guard)", got)
+	if got.TrackID != "t2" {
+		t.Fatalf("selected %q, want t2 (t1 blocked by rotation artist guard)", got.TrackID)
 	}
 	if picks, err := os.ReadFile(st.PicksFile()); err == nil && len(strings.TrimSpace(string(picks))) > 0 {
 		t.Fatalf("rotation wrote pick ledger: %s", picks)
-	}
-	if last := air.LastGet(st.ID); last["why"] != "Rotation" {
-		t.Fatalf("last=%v", last)
 	}
 }
 
