@@ -274,6 +274,26 @@ func (a *Actor) Snapshot() (Snapshot, error) {
 	return out, err
 }
 
+// SelectionPlan returns the resolved selector for the next unpicked slot.
+func (a *Actor) SelectionPlan() (SelectionPlan, error) {
+	var out SelectionPlan
+	err := a.call(func(m *Machine) error {
+		out = m.SelectionPlan(a.now())
+		return nil
+	})
+	return out, err
+}
+
+// NewSlotID allocates the next slot identifier from the station machine.
+func (a *Actor) NewSlotID(prefix string) (SlotID, error) {
+	var out SlotID
+	err := a.call(func(m *Machine) error {
+		out = m.NextSlotID(prefix)
+		return nil
+	})
+	return out, err
+}
+
 // Listen updates effective listening demand at the actor clock.
 func (a *Actor) Listen(active bool) error {
 	return a.call(func(m *Machine) error {
@@ -330,10 +350,16 @@ func (a *Actor) CommitSlot(slot Slot) error {
 	})
 }
 
-// StartAiring makes a slot current and records a logical airing.
+// StartAiring makes a slot current and records a logical airing at the actor
+// clock.
 func (a *Actor) StartAiring(id SlotID, observed, offAir bool) error {
+	return a.StartAiringAt(id, a.now(), observed, offAir)
+}
+
+// StartAiringAt makes a slot current at an explicit boundary time.
+func (a *Actor) StartAiringAt(id SlotID, at time.Time, observed, offAir bool) error {
 	return a.call(func(m *Machine) error {
-		_, err := m.StartAiring(id, a.now(), observed, offAir)
+		_, err := m.StartAiring(id, at, observed, offAir)
 		return err
 	})
 }
