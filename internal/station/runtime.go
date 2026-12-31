@@ -3,6 +3,7 @@ package station
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -39,6 +40,7 @@ type Runtime struct {
 	events    RuntimeEvents
 	seen      map[SlotID]bool
 	seenHeard map[SlotID]bool
+	tickMu    sync.Mutex
 }
 
 // NewRuntime creates a station runtime around an actor and a selector.
@@ -108,6 +110,8 @@ func (r *Runtime) ProductState() (ProductState, error) { return r.actor.ProductS
 // detached station across its wall-clock boundary, and polls attached
 // transport observations.
 func (r *Runtime) Tick() error {
+	r.tickMu.Lock()
+	defer r.tickMu.Unlock()
 	if r.selector == nil {
 		return fmt.Errorf("station runtime %s has no selector", r.id)
 	}

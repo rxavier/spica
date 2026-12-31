@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -43,7 +44,14 @@ func (p MixerPort) Attach(ctx context.Context, req AttachRequest) AttachResult {
 	}
 	status, err := mixer.StationAttach(p.StationID, cmd)
 	if err != nil {
-		return attachFailure(req, status, err)
+		var ce *mixer.ControlError
+		if errors.As(err, &ce) && ce.Reason == "stale_boot" && status.BootID != "" && status.BootID != cmd.BootID {
+			cmd.BootID = status.BootID
+			status, err = mixer.StationAttach(p.StationID, cmd)
+		}
+		if err != nil {
+			return attachFailure(req, status, err)
+		}
 	}
 	poll := p.PollEvery
 	if poll <= 0 {
@@ -121,6 +129,10 @@ func (p MixerPort) Detach(ctx context.Context, req DetachRequest) DetachResult {
 	}
 	status, err := mixer.StationDetach(p.StationID, req.Generation, req.BootID)
 	if err != nil {
+		var ce *mixer.ControlError
+		if errors.As(err, &ce) && ce.Reason == "stale_boot" && status.BootID != "" && status.BootID != req.BootID {
+			return DetachResult{BootID: status.BootID, Generation: req.Generation, Clean: true}
+		}
 		res := DetachResult{BootID: req.BootID, Generation: req.Generation, Err: err.Error(), DirtyReason: err.Error()}
 		if status.Code != "" {
 			res.BootID = status.BootID

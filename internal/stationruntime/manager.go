@@ -28,6 +28,64 @@ type Manager struct {
 	stations map[string]*config.Station
 }
 
+var (
+	defaultMu      sync.RWMutex
+	defaultManager *Manager
+)
+
+// SetDefaultManager installs the process-wide station runtime manager used by
+// web handlers.
+func SetDefaultManager(m *Manager) {
+	defaultMu.Lock()
+	defaultManager = m
+	defaultMu.Unlock()
+}
+
+// DefaultManager returns the process-wide manager, if initialized.
+func DefaultManager() *Manager {
+	defaultMu.RLock()
+	defer defaultMu.RUnlock()
+	return defaultManager
+}
+
+// StartListening marks station demand active and ticks the runtime until the
+// source is attached or a short timeout elapses.
+func (m *Manager) StartListening(stationID string) (bool, error) {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return false, fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	if err := rt.Listen(true); err != nil {
+		return false, err
+	}
+	deadline := time.Now().Add(8 * time.Second)
+	for {
+		if err := rt.Tick(); err != nil {
+			return false, err
+		}
+		tr, err := rt.Transport()
+		if err != nil {
+			return false, err
+		}
+		if tr.Phase == station.TransportAttached {
+			return true, nil
+		}
+		if time.Now().After(deadline) {
+			return false, fmt.Errorf("timed out attaching station %s", stationID)
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// EnsureListening is the package-level convenience used by web handlers.
+func EnsureListening(stationID string) (bool, error) {
+	m := DefaultManager()
+	if m == nil {
+		return false, fmt.Errorf("station runtime not initialized")
+	}
+	return m.StartListening(stationID)
+}
+
 // NewManager builds station runtimes from specs. The order of specs is kept for
 // deterministic ticks.
 func NewManager(specs []Spec, now func() time.Time) (*Manager, error) {

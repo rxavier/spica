@@ -624,7 +624,7 @@ func (a *Actor) finish(comp completion) {
 	}
 	if comp.attach != nil {
 		res := comp.attach
-		if res.Err != "" || res.Dirty || res.BootID != a.bootID ||
+		if res.Err != "" || res.Dirty || res.BootID == "" ||
 			res.Generation != pending.generation || res.Token != pending.token ||
 			res.SlotID != pending.slotID {
 			reason := res.Err
@@ -639,6 +639,7 @@ func (a *Actor) finish(comp completion) {
 			a.m.SetSourceError(reason)
 			return
 		}
+		a.bootID = res.BootID
 		a.m.ObserveTransport(TransportAttached, res.BootID, res.Token, res.SlotID, at)
 		a.m.ClearSourceDirty()
 		a.m.ClearSourceError()
@@ -650,7 +651,7 @@ func (a *Actor) finish(comp completion) {
 	if comp.detach != nil {
 		res := comp.detach
 		if res.Err != "" || !res.Clean || res.DirtyReason != "" ||
-			res.BootID != a.bootID || res.Generation != pending.generation {
+			res.BootID == "" || res.Generation != pending.generation {
 			reason := res.Err
 			if reason == "" {
 				reason = res.DirtyReason
@@ -663,6 +664,7 @@ func (a *Actor) finish(comp completion) {
 			a.m.SetSourceError(reason)
 			return
 		}
+		a.bootID = res.BootID
 		a.m.ObserveTransport(TransportParked, a.bootID, "", "", at)
 		a.m.ClearSourceDirty()
 		a.m.ClearSourceError()

@@ -5,6 +5,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"math/rand"
 	"net/http"
@@ -28,6 +29,8 @@ import (
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/station"
+	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/synthetic"
 	"github.com/rxavier/spica/internal/web"
@@ -161,25 +164,48 @@ func runLoopIteration() {
 		indexStamp = stamp
 	}
 	indexMu.Unlock()
-	stations, err := state.Stations()
-	if err != nil {
-		log.Printf("loop error: %v", err)
-		return
-	}
-	lib, err := state.Library()
-	if err != nil {
-		log.Printf("loop error: %v", err)
-		return
-	}
+}
+
+func stationBootID(stations []*config.Station) (string, error) {
+	var last error
 	for _, st := range stations {
-		func() {
-			defer func() {
-				if r := recover(); r != nil {
-					log.Printf("[%s] loop station error: %v", st.ID, r)
+		status, err := mixer.StationControlStatusFor(st.ID)
+		if err == nil && status.BootID != "" {
+			return status.BootID, nil
+		}
+		last = err
+	}
+	if last == nil {
+		last = errors.New("no stations configured")
+	}
+	return "", fmt.Errorf("mixer station control unavailable (regenerate spica.liq and restart the mixer): %w", last)
+}
+
+func runtimeLoop(ctx context.Context, manager *stationruntime.Manager) {
+	ticker := time.NewTicker(time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			stations, err := state.Stations()
+			if err != nil {
+				log.Printf("runtime loop: load stations: %v", err)
+				continue
+			}
+			states := icecast.ListenStates()
+			for _, st := range stations {
+				listeners := icecast.TotalListeners(states, st)
+				report := presence.Report(st.ID, listeners)
+				if err := manager.Listen(st.ID, report.Listening); err != nil {
+					log.Printf("[%s] runtime demand: %v", st.ID, err)
 				}
-			}()
-			runStationIteration(st, lib)
-		}()
+			}
+			if err := manager.Tick(); err != nil {
+				log.Printf("station runtime tick: %v", err)
+			}
+		}
 	}
 }
 
@@ -403,8 +429,6 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	icecast.StartRefresherContext(ctx)
-	states := icecast.Refresh()
-	confirmed := icecast.SnapshotIsCurrent()
 	stations, err := state.Stations()
 	if err != nil {
 		return err
@@ -412,7 +436,31 @@ func Run(ctx context.Context) error {
 	if err := pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) }); err != nil {
 		log.Printf("pool: %v", err)
 	}
-	synthetic.Startup(stations, states, confirmed)
+	bootID, err := stationBootID(stations)
+	if err != nil {
+		return err
+	}
+	specs := make([]stationruntime.Spec, 0, len(stations))
+	for _, st := range stations {
+		specs = append(specs, stationruntime.Spec{
+			Station: st,
+			Port:    station.MixerPort{StationID: st.ID},
+			BootID:  bootID,
+			Events:  &stationruntime.LegacyEvents{Station: st, Logf: func(message string) { log.Print(message) }},
+		})
+	}
+	manager, err := stationruntime.NewManager(specs, nil)
+	if err != nil {
+		return err
+	}
+	stationruntime.SetDefaultManager(manager)
+	defer func() {
+		stationruntime.SetDefaultManager(nil)
+		manager.Close()
+	}()
+	if err := manager.Tick(); err != nil {
+		log.Printf("station runtime initial tick: %v", err)
+	}
 	var loops sync.WaitGroup
 	loops.Add(2)
 	go func() {
@@ -421,7 +469,7 @@ func Run(ctx context.Context) error {
 	}()
 	go func() {
 		defer loops.Done()
-		syntheticLoop(ctx)
+		runtimeLoop(ctx, manager)
 	}()
 
 	addr := os.Getenv("SPICA_LISTEN")
