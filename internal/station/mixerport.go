@@ -139,21 +139,45 @@ func (p MixerPort) Detach(ctx context.Context, req DetachRequest) DetachResult {
 }
 
 // Enqueue adds the next request to the active source without resetting it.
-func (p MixerPort) Enqueue(ctx context.Context, generation uint64, bootID, token, slotID, uri string) error {
+func (p MixerPort) Enqueue(ctx context.Context, req EnqueueRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err := mixer.StationEnqueue(p.StationID, generation, bootID, token, slotID, annotateTokenURI(uri, slotID, token))
+	_, err := mixer.StationEnqueue(p.StationID, req.Generation, req.BootID, req.Token,
+		string(req.Slot.ID), annotateTokenURI(req.Slot.URI, string(req.Slot.ID), req.Token))
 	return err
 }
 
 // Skip cuts the current source track.
-func (p MixerPort) Skip(ctx context.Context, generation uint64, bootID string) error {
+func (p MixerPort) Skip(ctx context.Context, req SkipRequest) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	_, err := mixer.StationSkip(p.StationID, generation, bootID)
+	_, err := mixer.StationSkip(p.StationID, req.Generation, req.BootID)
 	return err
+}
+
+// Observe reads the station control handler readback.
+func (p MixerPort) Observe(ctx context.Context) (TransportObservation, error) {
+	if err := ctx.Err(); err != nil {
+		return TransportObservation{}, err
+	}
+	status, err := mixer.StationControlStatusFor(p.StationID)
+	if err != nil {
+		return TransportObservation{}, err
+	}
+	return TransportObservation{
+		BootID:        status.BootID,
+		Generation:    status.Generation,
+		Token:         status.Token,
+		SlotID:        SlotID(status.SlotID),
+		ObservedToken: status.ObservedToken,
+		ObservedSlot:  SlotID(status.ObservedSlot),
+		LastLine:      status.LastLine,
+		QueueLen:      status.QueueLen,
+		Current:       status.Current,
+		Elapsed:       time.Duration(status.Elapsed * float64(time.Second)),
+	}, nil
 }
 
 // StartMount starts one additional encoder mount without resetting the source.
