@@ -19,6 +19,7 @@ import (
 	"github.com/rxavier/spica/internal/plays"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 	"github.com/rxavier/spica/internal/synthetic"
@@ -352,6 +353,17 @@ func skipCurrent(st *config.Station) (skipOutcome, error) {
 }
 
 func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
+	if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+		res, err := mgr.Skip(st.ID)
+		if err != nil {
+			return skipOutcome{}, err
+		}
+		pick := queuedTrackPick(st, res.TrackID)
+		if pick != nil {
+			pick.Reason = res.Reason
+		}
+		return skipOutcome{Pick: pick, Queued: res.Queued, Cut: res.Cut}, nil
+	}
 	if synthetic.IsSynthetic(st) {
 		// A synthetic station has no mixer waiting queue; its clock is off air
 		// and SkipNow picks the next track fresh under any active directive.

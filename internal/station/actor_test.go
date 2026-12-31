@@ -33,6 +33,8 @@ type fakePort struct {
 	detachFn  func(DetachRequest) DetachResult
 	enqueueFn func(EnqueueRequest) error
 	observeFn func() (TransportObservation, error)
+	skipFn    func(SkipRequest) error
+	skips     []SkipRequest
 }
 
 func (p *fakePort) Attach(_ context.Context, req AttachRequest) AttachResult {
@@ -72,6 +74,23 @@ func (p *fakePort) Enqueue(_ context.Context, req EnqueueRequest) error {
 		return fn(req)
 	}
 	return nil
+}
+
+func (p *fakePort) Skip(_ context.Context, req SkipRequest) error {
+	p.mu.Lock()
+	p.skips = append(p.skips, req)
+	fn := p.skipFn
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	return nil
+}
+
+func (p *fakePort) skipRequests() []SkipRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]SkipRequest(nil), p.skips...)
 }
 
 func (p *fakePort) Observe(_ context.Context) (TransportObservation, error) {

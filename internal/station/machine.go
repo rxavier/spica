@@ -405,6 +405,28 @@ func (m *Machine) endAiring(id SlotID, at time.Time, reason EndReason, skipped b
 	return nil
 }
 
+// MarkAiringSkipped marks the newest airing of a slot skipped after it has
+// already ended (for example after an observed skip transition).
+func (m *Machine) MarkAiringSkipped(id SlotID, at time.Time) error {
+	for i := len(m.airings) - 1; i >= 0; i-- {
+		if m.airings[i].SlotID != id {
+			continue
+		}
+		if m.airings[i].Skipped {
+			return nil
+		}
+		m.airings[i].Skipped = true
+		if m.airings[i].EndedAt.IsZero() {
+			m.airings[i].EndedAt = at
+		}
+		if m.airings[i].EndReason == "" || m.airings[i].EndReason == EndTransitioned {
+			m.airings[i].EndReason = EndSkipped
+		}
+		return nil
+	}
+	return ErrSlotNotFound
+}
+
 // SkipCurrent marks the current airing skipped and clears current. Selection
 // of the replacement is a separate decision by the caller.
 func (m *Machine) SkipCurrent(at time.Time) (*Slot, error) {

@@ -167,11 +167,13 @@ type recordingEvents struct {
 	committed []SlotID
 	started   []SlotID
 	heard     []SlotID
+	skipped   []SlotID
 }
 
 func (e *recordingEvents) SlotCommitted(slot Slot)         { e.committed = append(e.committed, slot.ID) }
 func (e *recordingEvents) SlotStarted(slot Slot, _ Airing) { e.started = append(e.started, slot.ID) }
 func (e *recordingEvents) SlotHeard(slot Slot, _ Airing)   { e.heard = append(e.heard, slot.ID) }
+func (e *recordingEvents) SlotSkipped(slot Slot, _ Airing) { e.skipped = append(e.skipped, slot.ID) }
 
 func TestRuntimeEventsFireOnce(t *testing.T) {
 	clk := &fakeClock{t: baseTime()}
@@ -212,6 +214,92 @@ func TestRuntimeEventsFireOnce(t *testing.T) {
 	}
 	if len(events.heard) != 1 {
 		t.Fatalf("heard emitted twice: %+v", events)
+	}
+}
+
+func TestRuntimeSkipDetachedMarksSkippedAndPromotesNext(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	events := &recordingEvents{}
+	rt.SetEvents(events)
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	clk.Add(10 * time.Second)
+	res, err := rt.Skip()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TrackID != "t2" || !res.Cut || res.Queued {
+		t.Fatalf("skip result = %+v", res)
+	}
+	snap, _ := rt.Snapshot()
+	if snap.Current == nil || snap.Current.TrackID != "t2" {
+		t.Fatalf("current after detached skip = %+v", snap.Current)
+	}
+	if len(snap.Airings) != 2 || !snap.Airings[0].Skipped || snap.Airings[0].EndReason != EndSkipped {
+		t.Fatalf("skipped airing = %+v", snap.Airings)
+	}
+	if len(events.skipped) != 1 || len(events.started) != 2 {
+		t.Fatalf("events after skip = %+v", events)
+	}
+}
+
+func TestRuntimeSkipAttachedCutsAndAdoptsObservedNext(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := rt.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "next enqueued", func() bool {
+		return len(port.enqueueRequests()) == 1
+	})
+	enq := port.enqueueRequests()[0]
+	res, err := rt.Skip()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TrackID != "t2" || !res.Cut || !res.Queued {
+		t.Fatalf("skip result = %+v", res)
+	}
+	waitFor(t, "skip sent", func() bool { return len(port.skipRequests()) == 1 })
+	port.mu.Lock()
+	port.observeFn = func() (TransportObservation, error) {
+		return TransportObservation{
+			BootID: "boot-1", Generation: enq.Generation, Token: "attach-token",
+			SlotID: "s-1", ObservedToken: enq.Token, ObservedSlot: "s-2", Current: true,
+		}, nil
+	}
+	port.mu.Unlock()
+	clk.Add(10 * time.Second)
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "observed skip transition", func() bool {
+		snap, _ := rt.Snapshot()
+		return snap.Current != nil && snap.Current.TrackID == "t2"
+	})
+	snap, _ := rt.Snapshot()
+	if len(snap.Airings) != 2 || !snap.Airings[0].Skipped || !snap.Airings[1].Active() {
+		t.Fatalf("airings after attached skip = %+v", snap.Airings)
 	}
 }
 

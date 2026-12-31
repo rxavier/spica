@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/station"
 )
 
@@ -162,24 +163,62 @@ func (m *Manager) StationIDs() []string {
 	return append([]string(nil), m.order...)
 }
 
-// Tick advances every station runtime once.
+// Tick advances every station runtime once after syncing persisted operator
+// directives into each actor.
 func (m *Manager) Tick() error {
 	m.mu.Lock()
 	order := append([]string(nil), m.order...)
-	rts := make([]*station.Runtime, 0, len(order))
+	type item struct {
+		id string
+		rt *station.Runtime
+		st *config.Station
+	}
+	items := make([]item, 0, len(order))
 	for _, id := range order {
 		if rt := m.runtimes[id]; rt != nil {
-			rts = append(rts, rt)
+			items = append(items, item{id: id, rt: rt, st: m.stations[id]})
 		}
 	}
 	m.mu.Unlock()
 	var first error
-	for _, rt := range rts {
-		if err := rt.Tick(); err != nil && first == nil {
+	for _, it := range items {
+		var dir *station.Directive
+		if it.st != nil {
+			if loaded, err := directive.Load(it.st); err == nil && loaded != nil && loaded.Active() {
+				dir = &station.Directive{
+					Generation:  loaded.Generation,
+					Kind:        loaded.Kind,
+					Direction:   loaded.Direction,
+					ReferenceID: loaded.ReferenceID,
+					AnchorID:    loaded.AnchorID,
+					Remaining:   loaded.Remaining,
+				}
+			}
+		}
+		_ = it.rt.SetDirective(dir)
+		if err := it.rt.Tick(); err != nil && first == nil {
 			first = err
 		}
 	}
 	return first
+}
+
+// Skip asks the station runtime to skip its current slot.
+func (m *Manager) Skip(stationID string) (*station.SkipResult, error) {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return nil, fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.Skip()
+}
+
+// SkipStation asks the default manager to skip one station.
+func SkipStation(stationID string) (*station.SkipResult, error) {
+	m := DefaultManager()
+	if m == nil {
+		return nil, fmt.Errorf("station runtime not initialized")
+	}
+	return m.Skip(stationID)
 }
 
 // Listen updates effective listening demand for one station.

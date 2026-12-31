@@ -117,6 +117,14 @@ type completion struct {
 	detach  *DetachResult
 	enqueue *enqueueCompletion
 	observe *observeCompletion
+	skip    *skipCompletion
+}
+
+type skipCompletion struct {
+	opID   OperationID
+	from   SlotID
+	target SlotID
+	err    error
 }
 
 type enqueueCompletion struct {
@@ -155,6 +163,7 @@ type Actor struct {
 	observeRequested bool
 	enqueueBlocked   bool
 	enqueued         map[SlotID]string
+	skipFrom         SlotID
 
 	commands    chan command
 	completions chan completion
@@ -388,6 +397,65 @@ func (a *Actor) SkipCurrent() error {
 	})
 }
 
+// SkipNext sends a generation-gated source cut to the active transport. The
+// target is the first dispatched queued slot; its observed token completes the
+// transition and marks the previous airing skipped.
+func (a *Actor) SkipNext() error {
+	var callErr error
+	err := a.call(func(m *Machine) error {
+		port, ok := a.port.(SkipPort)
+		if !ok {
+			return errors.New("transport does not support skip")
+		}
+		if a.pending != nil {
+			return errors.New("transport operation already in flight")
+		}
+		cur := m.CurrentSlot()
+		if cur == nil {
+			return ErrNoCurrent
+		}
+		var target *Slot
+		for _, q := range m.QueuedSlots() {
+			copySlot := q
+			if copySlot.Status == SlotDispatched {
+				target = &copySlot
+				break
+			}
+		}
+		if target == nil {
+			return errors.New("next slot is not dispatched")
+		}
+		a.generation++
+		req := SkipRequest{
+			OperationID: a.nextOperationID("skip"),
+			Generation:  a.generation,
+			BootID:      a.bootID,
+		}
+		from := cur.ID
+		a.pending = &pendingOperation{
+			opID:       req.OperationID,
+			kind:       "skip",
+			generation: req.Generation,
+			slotID:     target.ID,
+		}
+		go func() {
+			serr := port.Skip(context.Background(), req)
+			select {
+			case a.completions <- completion{
+				opID: req.OperationID,
+				skip: &skipCompletion{opID: req.OperationID, from: from, target: target.ID, err: serr},
+			}:
+			case <-a.done:
+			}
+		}()
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return callErr
+}
+
 // EndAiring ends a slot airing with a reason.
 func (a *Actor) EndAiring(id SlotID, reason EndReason, skipped bool) error {
 	return a.call(func(m *Machine) error {
@@ -512,6 +580,12 @@ func (a *Actor) finishObserve(comp completion) {
 		return
 	}
 	at := a.now()
+	if a.skipFrom != "" {
+		if cur := a.m.CurrentSlot(); cur != nil && cur.ID == a.skipFrom {
+			_, _ = a.m.SkipCurrent(at)
+		}
+		a.skipFrom = ""
+	}
 	if _, err := a.m.StartAiring(slotID, at, true, false); err != nil {
 		return
 	}
@@ -609,6 +683,18 @@ func (a *Actor) finish(comp completion) {
 	pending := a.pending
 	a.pending = nil
 	at := a.now()
+	if comp.skip != nil {
+		if comp.skip.err != nil {
+			a.m.SetSourceError(comp.skip.err.Error())
+			return
+		}
+		if cur := a.m.CurrentSlot(); cur != nil && cur.ID == comp.skip.from {
+			a.skipFrom = comp.skip.from
+		} else {
+			_ = a.m.MarkAiringSkipped(comp.skip.from, at)
+		}
+		return
+	}
 	if comp.enqueue != nil {
 		if comp.enqueue.err != nil {
 			a.enqueueBlocked = true

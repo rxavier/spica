@@ -57,6 +57,16 @@ func (e *LegacyEvents) SlotStarted(slot station.Slot, _ station.Airing) {
 	}
 }
 
+// SlotSkipped marks the newest history entry for the skipped track.
+func (e *LegacyEvents) SlotSkipped(slot station.Slot, _ station.Airing) {
+	if e.Station == nil || slot.TrackID == "" {
+		return
+	}
+	if err := queue.MarkSkipped(e.Station, slot.TrackID); err != nil {
+		e.logf()(fmt.Sprintf("[%s] runtime mark skipped: %v", e.Station.ID, err))
+	}
+}
+
 // SlotHeard marks a joined mid-track slot as a picker guard boundary.
 func (e *LegacyEvents) SlotHeard(slot station.Slot, _ station.Airing) {
 	if e.Station == nil {
