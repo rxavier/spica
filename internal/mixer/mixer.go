@@ -318,6 +318,17 @@ func PendingRIDs(station *config.Station) []string {
 	return out
 }
 
+// FlushAndSkip clears the station's waiting queue and cuts its current track.
+// A stopped output leaves that current request loaded in the source; cutting it
+// lets the next queued handoff request play without resuming the parked track.
+func FlushAndSkip(station *config.Station) bool {
+	reply, err := Command(fmt.Sprintf("q_%s.flush_and_skip", station.ID))
+	if err != nil {
+		return false
+	}
+	return !strings.HasPrefix(reply, "ERROR")
+}
+
 // ClearWaiting removes every waiting request from the station's queue, keeping
 // the current one.
 func ClearWaiting(station *config.Station) bool {

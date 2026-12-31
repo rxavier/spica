@@ -375,6 +375,26 @@ func TestCommandTimeoutDoesNotReplay(t *testing.T) {
 	}
 }
 
+func TestFlushAndSkipUsesQueueCommand(t *testing.T) {
+	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
+		if line == "q_example.flush_and_skip" {
+			return "Done", false
+		}
+		return "ERROR unexpected", false
+	})
+	setTelnet(t, addr)
+	st := &config.Station{ID: "example", Name: "Example"}
+	if !FlushAndSkip(st) {
+		t.Fatal("FlushAndSkip failed")
+	}
+	fake.mu.Lock()
+	lines := strings.Join(fake.lines, ",")
+	fake.mu.Unlock()
+	if lines != "q_example.flush_and_skip" {
+		t.Fatalf("lines=%q", lines)
+	}
+}
+
 func TestClearWaitingContinuesPastConsumedRequest(t *testing.T) {
 	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
 		switch line {
