@@ -1,0 +1,143 @@
+package stationruntime
+
+import (
+	"fmt"
+	"sync"
+	"time"
+
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/station"
+)
+
+// Spec describes one station runtime owned by a Manager.
+type Spec struct {
+	Station  *config.Station
+	Port     station.TransportPort
+	BootID   string
+	Selector station.Selector
+	Events   station.RuntimeEvents
+	Now      func() time.Time
+	Policy   station.Policy
+}
+
+// Manager owns one station.Runtime per station and advances all of them.
+type Manager struct {
+	mu       sync.Mutex
+	order    []string
+	runtimes map[string]*station.Runtime
+	stations map[string]*config.Station
+}
+
+// NewManager builds station runtimes from specs. The order of specs is kept for
+// deterministic ticks.
+func NewManager(specs []Spec, now func() time.Time) (*Manager, error) {
+	m := &Manager{
+		runtimes: make(map[string]*station.Runtime, len(specs)),
+		stations: make(map[string]*config.Station, len(specs)),
+	}
+	for _, spec := range specs {
+		if spec.Station == nil || spec.Station.ID == "" {
+			return nil, fmt.Errorf("station runtime spec is missing station")
+		}
+		if _, exists := m.runtimes[spec.Station.ID]; exists {
+			m.Close()
+			return nil, fmt.Errorf("duplicate station runtime %q", spec.Station.ID)
+		}
+		policy := spec.Policy
+		if policy.IdleGrace == 0 {
+			policy.IdleGrace = time.Duration(config.IdleStopS) * time.Second
+		}
+		if len(policy.Codecs) == 0 {
+			if len(spec.Station.StreamSet) > 0 {
+				policy.Codecs = append([]string(nil), spec.Station.StreamSet...)
+			} else {
+				policy.Codecs = append([]string(nil), config.DefaultCodecs...)
+			}
+		}
+		policy.PickOffAir = spec.Station.AlwaysPickVal
+		machine := station.NewMachine(spec.Station.ID, policy)
+		clock := spec.Now
+		if clock == nil {
+			clock = now
+		}
+		if clock == nil {
+			clock = time.Now
+		}
+		selector := spec.Selector
+		if selector == nil {
+			selector = &PickerSelector{Station: spec.Station}
+		}
+		rt := station.NewRuntime(machine, spec.Port, spec.BootID, selector, clock)
+		if spec.Events != nil {
+			rt.SetEvents(spec.Events)
+		}
+		m.runtimes[spec.Station.ID] = rt
+		m.stations[spec.Station.ID] = spec.Station
+		m.order = append(m.order, spec.Station.ID)
+	}
+	return m, nil
+}
+
+// Close stops every station runtime actor.
+func (m *Manager) Close() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, rt := range m.runtimes {
+		rt.Close()
+	}
+	m.runtimes = make(map[string]*station.Runtime)
+	m.stations = make(map[string]*config.Station)
+	m.order = nil
+}
+
+// Runtime returns the runtime for a station.
+func (m *Manager) Runtime(stationID string) *station.Runtime {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.runtimes[stationID]
+}
+
+// StationIDs returns station ids in deterministic tick order.
+func (m *Manager) StationIDs() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]string(nil), m.order...)
+}
+
+// Tick advances every station runtime once.
+func (m *Manager) Tick() error {
+	m.mu.Lock()
+	order := append([]string(nil), m.order...)
+	rts := make([]*station.Runtime, 0, len(order))
+	for _, id := range order {
+		if rt := m.runtimes[id]; rt != nil {
+			rts = append(rts, rt)
+		}
+	}
+	m.mu.Unlock()
+	var first error
+	for _, rt := range rts {
+		if err := rt.Tick(); err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// Listen updates effective listening demand for one station.
+func (m *Manager) Listen(stationID string, active bool) error {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.Listen(active)
+}
+
+// Hold sets or clears an operator attachment hold for one station.
+func (m *Manager) Hold(stationID string, active bool) error {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.Hold(active)
+}
