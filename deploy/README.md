@@ -236,12 +236,12 @@ it; the caches refill through the jobs above.
 
 ## Building the image yourself
 
-`compose.yaml` runs `ghcr.io/rxavier/spica:0.47.1` for the picker and init, and
-`ghcr.io/rxavier/spica:0.47.1-worker` for the worker. To build from source instead,
+`compose.yaml` runs `ghcr.io/rxavier/spica:0.48.0` for the picker and init, and
+`ghcr.io/rxavier/spica:0.48.0-worker` for the worker. To build from source instead,
 replace the `image:` lines in `init`, `picker` and `worker` with:
 
 ```yaml
-    build: https://github.com/rxavier/spica.git#v0.47.1
+    build: https://github.com/rxavier/spica.git#v0.48.0
 ```
 
 and give the worker a `build.target: worker`. With a local clone, use the two `dev`
@@ -317,11 +317,15 @@ image (`ghcr.io/rxavier/spica:<tag>`) does not, and is MIT. Analysis is on by de
 the state lives in `state/analysis.db` and `state/models/`.
 
 A station nobody listens to is cheap: after 90 seconds without a listener the encoders
-close and the picker's synthetic clock advances the station by track duration without
-decoding anything, recording picks and plays as usual; a listener joining mid-track
-gets the current track cue-in'ed to its position, cutting straight from the parked
-source without crossfading the old track into the new stream. Set `always_pick: false` on a station
-to pick only while a listener is present; it still moves through its rotation off air.
+close and the station runtime advances the timeline by track duration without decoding
+anything, recording picks and plays as usual; a listener joining mid-track gets the
+current track cue-in'ed to its position from a clean tokenized source handoff. Set
+`always_pick: false` on a station to pick only while a listener is present; it still
+moves through its rotation off air.
+
+Upgrading from a release before 0.48.0: pull the new images and recreate the stack
+(`docker compose up -d --force-recreate`) so the regenerated `config/spica.liq` is
+loaded by a fresh mixer; the init step upgrades old generated scripts automatically.
 Idle, the Go picker uses roughly 20 MB and a fraction of one core with two stations
 (the Python 0.27 baseline was about 190 MB on a populated library; see
 [`docs/performance.md`](../docs/performance.md) for the measured gate). One analysis
