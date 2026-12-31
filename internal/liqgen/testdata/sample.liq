@@ -7,6 +7,7 @@ settings.request.prefetch := 1
 settings.server.telnet := true
 settings.server.telnet.port := 1234
 settings.server.telnet.bind_addr := "0.0.0.0"
+mixer_boot = "boot-" ^ string_of(time()) ^ "-" ^ string_of(random.int(min=100000, max=999999))
 
 # ---- example: A "quoted" #{name} \ x -----------
 q_example = request.queue(id="q_example")
@@ -42,7 +43,16 @@ def transition_example(a, b) =
 end
 s_example = mksafe(cross(duration=3.0, transition_example, s_example))
 last_example = ref("")
+last_slot_example = ref("")
+last_attach_example = ref("")
+ctl_example_gen = ref("0")
+ctl_example_token = ref("")
+ctl_example_slot = ref("")
 def stamp_example(m) =
+  sid = m["liq_slot_id"]
+  aid = m["liq_attach_id"]
+  if sid != "" then last_slot_example := sid end
+  if aid != "" then last_attach_example := aid end
   a = m["artist"]
   t = m["title"]
   if a != "" and t != "" then
@@ -79,6 +89,116 @@ output.icecast(%opus(bitrate=128, samplerate=48000, channels=2),
   public=false,
   s_example)
 
+def ctl_example_reply(res, reason) =
+  cur_example = q_example.current()
+  cur_example_s = if cur_example == null then "0" else "1" end
+  res ^ "|" ^ ctl_example_gen() ^ "|" ^ string.base64.encode(mixer_boot) ^ "|" ^ string.base64.encode(ctl_example_token()) ^ "|" ^ string.base64.encode(ctl_example_slot()) ^ "|" ^ string.base64.encode(last_attach_example()) ^ "|" ^ string.base64.encode(last_slot_example()) ^ "|" ^ string.base64.encode(last_example()) ^ "|" ^ string(q_example.length()) ^ "|" ^ cur_example_s ^ "|" ^ string(q_example.elapsed()) ^ "|" ^ string.base64.encode(reason)
+end
+def ctl_example(arg) =
+  try
+    parts = string.split(separator="\\|", arg)
+    op = list.nth(parts, 0)
+    if op == "status" then
+      ctl_example_reply("ok", "")
+    elsif op == "attach" then
+      agen = string.to_int(list.nth(parts, 1))
+      aboot = string.base64.decode(list.nth(parts, 2))
+      atoken = string.base64.decode(list.nth(parts, 3))
+      aslot = string.base64.decode(list.nth(parts, 4))
+      auri = string.base64.decode(list.nth(parts, 5))
+      amount = "," ^ string.base64.decode(list.nth(parts, 6)) ^ ","
+      acur = string.to_int(ctl_example_gen())
+      if aboot != mixer_boot then
+        ctl_example_reply("error", "stale_boot")
+      elsif agen < acur then
+        ctl_example_reply("error", "stale_generation")
+      elsif agen == acur then
+        if atoken == ctl_example_token() then
+          ctl_example_reply("ok", "")
+        else
+          ctl_example_reply("error", "stale_generation")
+        end
+      else
+        q_example.set_queue([])
+        q_example.skip()
+        ignore(q_example.push(request.create(auri)))
+        if string.contains(substring=",mp3,", amount) then
+          ignore(server.execute("out_example_mp3.start"))
+        else
+          ignore(server.execute("out_example_mp3.stop"))
+        end
+        if string.contains(substring=",opus,", amount) then
+          ignore(server.execute("out_example_opus.start"))
+        else
+          ignore(server.execute("out_example_opus.stop"))
+        end
+        ctl_example_gen := string(agen)
+        ctl_example_token := atoken
+        ctl_example_slot := aslot
+        ctl_example_reply("ok", "")
+      end
+    elsif op == "detach" then
+      dgen = string.to_int(list.nth(parts, 1))
+      dboot = string.base64.decode(list.nth(parts, 2))
+      dcur = string.to_int(ctl_example_gen())
+      if dboot != mixer_boot then
+        ctl_example_reply("error", "stale_boot")
+      elsif dgen < dcur then
+        ctl_example_reply("error", "stale_generation")
+      elsif dgen == dcur then
+        if ctl_example_token() == "" then
+          ctl_example_reply("ok", "")
+        else
+          ctl_example_reply("error", "stale_generation")
+        end
+      else
+        ignore(server.execute("out_example_mp3.stop"))
+        ignore(server.execute("out_example_opus.stop"))
+        q_example.set_queue([])
+        q_example.skip()
+        ctl_example_gen := string(dgen)
+        ctl_example_token := ""
+        ctl_example_slot := ""
+        ctl_example_reply("ok", "")
+      end
+    elsif op == "start_mount" or op == "stop_mount" then
+      mgen = string.to_int(list.nth(parts, 1))
+      mboot = string.base64.decode(list.nth(parts, 2))
+      mcodec = string.base64.decode(list.nth(parts, 3))
+      mcur = string.to_int(ctl_example_gen())
+      if mboot != mixer_boot then
+        ctl_example_reply("error", "stale_boot")
+      elsif mgen < mcur then
+        ctl_example_reply("error", "stale_generation")
+      else
+        if mgen > mcur then ctl_example_gen := string(mgen) end
+        if mcodec == "mp3" then
+          if op == "start_mount" then
+            ignore(server.execute("out_example_mp3.start"))
+          else
+            ignore(server.execute("out_example_mp3.stop"))
+          end
+          ctl_example_reply("ok", "")
+        elsif mcodec == "opus" then
+          if op == "start_mount" then
+            ignore(server.execute("out_example_opus.start"))
+          else
+            ignore(server.execute("out_example_opus.stop"))
+          end
+          ctl_example_reply("ok", "")
+        else
+          ctl_example_reply("error", "unknown_codec")
+        end
+      end
+    else
+      ctl_example_reply("error", "unknown_op")
+    end
+  catch err do
+    ctl_example_reply("error", "exception:" ^ error.message(err))
+  end
+end
+server.register(description="station control", "ctl_example", ctl_example)
+
 # ---- jazz: Late Night Jazz ---------------------
 q_jazz = request.queue(id="q_jazz")
 def poll_jazz() =
@@ -113,7 +233,16 @@ def transition_jazz(a, b) =
 end
 s_jazz = mksafe(cross(duration=3.0, transition_jazz, s_jazz))
 last_jazz = ref("")
+last_slot_jazz = ref("")
+last_attach_jazz = ref("")
+ctl_jazz_gen = ref("0")
+ctl_jazz_token = ref("")
+ctl_jazz_slot = ref("")
 def stamp_jazz(m) =
+  sid = m["liq_slot_id"]
+  aid = m["liq_attach_id"]
+  if sid != "" then last_slot_jazz := sid end
+  if aid != "" then last_attach_jazz := aid end
   a = m["artist"]
   t = m["title"]
   if a != "" and t != "" then
@@ -139,3 +268,100 @@ output.icecast(%ffmpeg(format="mp3", %audio(codec="libmp3lame", b="192k", ar=441
   name="Late Night Jazz", description="Slow and warm",
   public=false,
   s_jazz)
+
+def ctl_jazz_reply(res, reason) =
+  cur_jazz = q_jazz.current()
+  cur_jazz_s = if cur_jazz == null then "0" else "1" end
+  res ^ "|" ^ ctl_jazz_gen() ^ "|" ^ string.base64.encode(mixer_boot) ^ "|" ^ string.base64.encode(ctl_jazz_token()) ^ "|" ^ string.base64.encode(ctl_jazz_slot()) ^ "|" ^ string.base64.encode(last_attach_jazz()) ^ "|" ^ string.base64.encode(last_slot_jazz()) ^ "|" ^ string.base64.encode(last_jazz()) ^ "|" ^ string(q_jazz.length()) ^ "|" ^ cur_jazz_s ^ "|" ^ string(q_jazz.elapsed()) ^ "|" ^ string.base64.encode(reason)
+end
+def ctl_jazz(arg) =
+  try
+    parts = string.split(separator="\\|", arg)
+    op = list.nth(parts, 0)
+    if op == "status" then
+      ctl_jazz_reply("ok", "")
+    elsif op == "attach" then
+      agen = string.to_int(list.nth(parts, 1))
+      aboot = string.base64.decode(list.nth(parts, 2))
+      atoken = string.base64.decode(list.nth(parts, 3))
+      aslot = string.base64.decode(list.nth(parts, 4))
+      auri = string.base64.decode(list.nth(parts, 5))
+      amount = "," ^ string.base64.decode(list.nth(parts, 6)) ^ ","
+      acur = string.to_int(ctl_jazz_gen())
+      if aboot != mixer_boot then
+        ctl_jazz_reply("error", "stale_boot")
+      elsif agen < acur then
+        ctl_jazz_reply("error", "stale_generation")
+      elsif agen == acur then
+        if atoken == ctl_jazz_token() then
+          ctl_jazz_reply("ok", "")
+        else
+          ctl_jazz_reply("error", "stale_generation")
+        end
+      else
+        q_jazz.set_queue([])
+        q_jazz.skip()
+        ignore(q_jazz.push(request.create(auri)))
+        if string.contains(substring=",mp3,", amount) then
+          ignore(server.execute("out_jazz_mp3.start"))
+        else
+          ignore(server.execute("out_jazz_mp3.stop"))
+        end
+        ctl_jazz_gen := string(agen)
+        ctl_jazz_token := atoken
+        ctl_jazz_slot := aslot
+        ctl_jazz_reply("ok", "")
+      end
+    elsif op == "detach" then
+      dgen = string.to_int(list.nth(parts, 1))
+      dboot = string.base64.decode(list.nth(parts, 2))
+      dcur = string.to_int(ctl_jazz_gen())
+      if dboot != mixer_boot then
+        ctl_jazz_reply("error", "stale_boot")
+      elsif dgen < dcur then
+        ctl_jazz_reply("error", "stale_generation")
+      elsif dgen == dcur then
+        if ctl_jazz_token() == "" then
+          ctl_jazz_reply("ok", "")
+        else
+          ctl_jazz_reply("error", "stale_generation")
+        end
+      else
+        ignore(server.execute("out_jazz_mp3.stop"))
+        q_jazz.set_queue([])
+        q_jazz.skip()
+        ctl_jazz_gen := string(dgen)
+        ctl_jazz_token := ""
+        ctl_jazz_slot := ""
+        ctl_jazz_reply("ok", "")
+      end
+    elsif op == "start_mount" or op == "stop_mount" then
+      mgen = string.to_int(list.nth(parts, 1))
+      mboot = string.base64.decode(list.nth(parts, 2))
+      mcodec = string.base64.decode(list.nth(parts, 3))
+      mcur = string.to_int(ctl_jazz_gen())
+      if mboot != mixer_boot then
+        ctl_jazz_reply("error", "stale_boot")
+      elsif mgen < mcur then
+        ctl_jazz_reply("error", "stale_generation")
+      else
+        if mgen > mcur then ctl_jazz_gen := string(mgen) end
+        if mcodec == "mp3" then
+          if op == "start_mount" then
+            ignore(server.execute("out_jazz_mp3.start"))
+          else
+            ignore(server.execute("out_jazz_mp3.stop"))
+          end
+          ctl_jazz_reply("ok", "")
+        else
+          ctl_jazz_reply("error", "unknown_codec")
+        end
+      end
+    else
+      ctl_jazz_reply("error", "unknown_op")
+    end
+  catch err do
+    ctl_jazz_reply("error", "exception:" ^ error.message(err))
+  end
+end
+server.register(description="station control", "ctl_jazz", ctl_jazz)

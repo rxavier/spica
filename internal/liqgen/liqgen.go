@@ -111,6 +111,7 @@ func Render(stations []*config.Station, password string) string {
 		"settings.server.telnet := true",
 		"settings.server.telnet.port := 1234",
 		`settings.server.telnet.bind_addr := "0.0.0.0"`,
+		`mixer_boot = "boot-" ^ string_of(time()) ^ "-" ^ string_of(random.int(min=100000, max=999999))`,
 		"",
 	}
 	for _, st := range stations {
@@ -154,7 +155,16 @@ func Render(stations []*config.Station, password string) string {
 			"end",
 			fmt.Sprintf("s_%s = mksafe(cross(duration=3.0, transition_%s, s_%s))", st.ID, st.ID, st.ID),
 			fmt.Sprintf(`last_%s = ref("")`, st.ID),
+			fmt.Sprintf(`last_slot_%s = ref("")`, st.ID),
+			fmt.Sprintf(`last_attach_%s = ref("")`, st.ID),
+			fmt.Sprintf(`ctl_%s_gen = ref("0")`, st.ID),
+			fmt.Sprintf(`ctl_%s_token = ref("")`, st.ID),
+			fmt.Sprintf(`ctl_%s_slot = ref("")`, st.ID),
 			fmt.Sprintf("def stamp_%s(m) =", st.ID),
+			`  sid = m["liq_slot_id"]`,
+			`  aid = m["liq_attach_id"]`,
+			fmt.Sprintf(`  if sid != "" then last_slot_%s := sid end`, st.ID),
+			fmt.Sprintf(`  if aid != "" then last_attach_%s := aid end`, st.ID),
 			`  a = m["artist"]`,
 			`  t = m["title"]`,
 			`  if a != "" and t != "" then`,
@@ -175,8 +185,146 @@ func Render(stations []*config.Station, password string) string {
 			fmt.Sprintf(`output.dummy(id="stage_%s", start=false, fallible=true, s_%s)`, st.ID, st.ID),
 		)
 		out = append(out, OutputsFor(st, password)...)
+		out = append(out, ControlLinesFor(st)...)
 	}
 	return strings.Join(out, "\n")
+}
+
+// ControlLinesFor returns the serialized per-station control handler used by the
+// station actor transport. The handler gates commands on mixer boot id and
+// generation, clears the source deterministically, and pushes requests without
+// a polled queue file or a consuming staging output.
+func ControlLinesFor(st *config.Station) []string {
+	id := st.ID
+	codecs := st.StreamSet
+	if len(codecs) == 0 {
+		codecs = config.DefaultCodecs
+	}
+	lines := []string{
+		fmt.Sprintf("def ctl_%s_reply(res, reason) =", id),
+		fmt.Sprintf(`  cur_%s = q_%s.current()`, id, id),
+		fmt.Sprintf(`  cur_%s_s = if cur_%s == null then "0" else "1" end`, id, id),
+		fmt.Sprintf(`  res ^ "|" ^ ctl_%s_gen() ^ "|" ^ string.base64.encode(mixer_boot) ^ "|" ^ `+
+			`string.base64.encode(ctl_%s_token()) ^ "|" ^ string.base64.encode(ctl_%s_slot()) ^ "|" ^ `+
+			`string.base64.encode(last_attach_%s()) ^ "|" ^ string.base64.encode(last_slot_%s()) ^ "|" ^ `+
+			`string.base64.encode(last_%s()) ^ "|" ^ string(q_%s.length()) ^ "|" ^ cur_%s_s ^ "|" ^ `+
+			`string(q_%s.elapsed()) ^ "|" ^ string.base64.encode(reason)`,
+			id, id, id, id, id, id, id, id, id),
+		"end",
+		fmt.Sprintf("def ctl_%s(arg) =", id),
+		"  try",
+		`    parts = string.split(separator="\\|", arg)`,
+		"    op = list.nth(parts, 0)",
+		`    if op == "status" then`,
+		fmt.Sprintf(`      ctl_%s_reply("ok", "")`, id),
+		`    elsif op == "attach" then`,
+		"      agen = string.to_int(list.nth(parts, 1))",
+		"      aboot = string.base64.decode(list.nth(parts, 2))",
+		"      atoken = string.base64.decode(list.nth(parts, 3))",
+		"      aslot = string.base64.decode(list.nth(parts, 4))",
+		"      auri = string.base64.decode(list.nth(parts, 5))",
+		`      amount = "," ^ string.base64.decode(list.nth(parts, 6)) ^ ","`,
+		fmt.Sprintf(`      acur = string.to_int(ctl_%s_gen())`, id),
+		"      if aboot != mixer_boot then",
+		fmt.Sprintf(`        ctl_%s_reply("error", "stale_boot")`, id),
+		"      elsif agen < acur then",
+		fmt.Sprintf(`        ctl_%s_reply("error", "stale_generation")`, id),
+		"      elsif agen == acur then",
+		fmt.Sprintf(`        if atoken == ctl_%s_token() then`, id),
+		fmt.Sprintf(`          ctl_%s_reply("ok", "")`, id),
+		"        else",
+		fmt.Sprintf(`          ctl_%s_reply("error", "stale_generation")`, id),
+		"        end",
+		"      else",
+		fmt.Sprintf(`        q_%s.set_queue([])`, id),
+		fmt.Sprintf(`        q_%s.skip()`, id),
+		fmt.Sprintf(`        ignore(q_%s.push(request.create(auri)))`, id),
+	}
+	for _, codec := range codecs {
+		lines = append(lines,
+			fmt.Sprintf(`        if string.contains(substring=",%s,", amount) then`, codec),
+			fmt.Sprintf(`          ignore(server.execute("out_%s_%s.start"))`, id, codec),
+			"        else",
+			fmt.Sprintf(`          ignore(server.execute("out_%s_%s.stop"))`, id, codec),
+			"        end",
+		)
+	}
+	lines = append(lines,
+		fmt.Sprintf(`        ctl_%s_gen := string(agen)`, id),
+		fmt.Sprintf(`        ctl_%s_token := atoken`, id),
+		fmt.Sprintf(`        ctl_%s_slot := aslot`, id),
+		fmt.Sprintf(`        ctl_%s_reply("ok", "")`, id),
+		"      end",
+		`    elsif op == "detach" then`,
+		"      dgen = string.to_int(list.nth(parts, 1))",
+		"      dboot = string.base64.decode(list.nth(parts, 2))",
+		fmt.Sprintf(`      dcur = string.to_int(ctl_%s_gen())`, id),
+		"      if dboot != mixer_boot then",
+		fmt.Sprintf(`        ctl_%s_reply("error", "stale_boot")`, id),
+		"      elsif dgen < dcur then",
+		fmt.Sprintf(`        ctl_%s_reply("error", "stale_generation")`, id),
+		"      elsif dgen == dcur then",
+		fmt.Sprintf(`        if ctl_%s_token() == "" then`, id),
+		fmt.Sprintf(`          ctl_%s_reply("ok", "")`, id),
+		"        else",
+		fmt.Sprintf(`          ctl_%s_reply("error", "stale_generation")`, id),
+		"        end",
+		"      else",
+	)
+	for _, codec := range codecs {
+		lines = append(lines, fmt.Sprintf(`        ignore(server.execute("out_%s_%s.stop"))`, id, codec))
+	}
+	lines = append(lines,
+		fmt.Sprintf(`        q_%s.set_queue([])`, id),
+		fmt.Sprintf(`        q_%s.skip()`, id),
+		fmt.Sprintf(`        ctl_%s_gen := string(dgen)`, id),
+		fmt.Sprintf(`        ctl_%s_token := ""`, id),
+		fmt.Sprintf(`        ctl_%s_slot := ""`, id),
+		fmt.Sprintf(`        ctl_%s_reply("ok", "")`, id),
+		"      end",
+		`    elsif op == "start_mount" or op == "stop_mount" then`,
+		"      mgen = string.to_int(list.nth(parts, 1))",
+		"      mboot = string.base64.decode(list.nth(parts, 2))",
+		"      mcodec = string.base64.decode(list.nth(parts, 3))",
+		fmt.Sprintf(`      mcur = string.to_int(ctl_%s_gen())`, id),
+		"      if mboot != mixer_boot then",
+		fmt.Sprintf(`        ctl_%s_reply("error", "stale_boot")`, id),
+		"      elsif mgen < mcur then",
+		fmt.Sprintf(`        ctl_%s_reply("error", "stale_generation")`, id),
+		"      else",
+		fmt.Sprintf(`        if mgen > mcur then ctl_%s_gen := string(mgen) end`, id),
+	)
+	for i, codec := range codecs {
+		keyword := "if"
+		if i > 0 {
+			keyword = "elsif"
+		}
+		lines = append(lines,
+			fmt.Sprintf(`        %s mcodec == "%s" then`, keyword, codec),
+			`          if op == "start_mount" then`,
+			fmt.Sprintf(`            ignore(server.execute("out_%s_%s.start"))`, id, codec),
+			"          else",
+			fmt.Sprintf(`            ignore(server.execute("out_%s_%s.stop"))`, id, codec),
+			"          end",
+			fmt.Sprintf(`          ctl_%s_reply("ok", "")`, id),
+		)
+	}
+	lines = append(lines,
+		"        else",
+		fmt.Sprintf(`          ctl_%s_reply("error", "unknown_codec")`, id),
+		"        end",
+		"      end",
+		"    else",
+		fmt.Sprintf(`      ctl_%s_reply("error", "unknown_op")`, id),
+		"    end",
+		"  catch err do",
+		fmt.Sprintf(`    ctl_%s_reply("error", "exception:" ^ error.message(err))`, id),
+		"  end",
+		"end",
+		fmt.Sprintf(`server.register(description="station control", "ctl_%s", ctl_%s)`, id, id),
+		"",
+	)
+	return lines
 }
 
 // Write renders and atomically replaces the Liquidsoap script, returning its path.
