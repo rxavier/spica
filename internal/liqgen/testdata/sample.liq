@@ -97,6 +97,8 @@ def ctl_example(arg) =
       else
         q_example.set_queue([])
         q_example.skip()
+        q_example.set_queue([])
+        q_example.skip()
         ignore(q_example.push(request.create(auri)))
         if string.contains(substring=",mp3,", amount) then
           ignore(server.execute("out_example_mp3.start"))
@@ -131,6 +133,8 @@ def ctl_example(arg) =
       else
         ignore(server.execute("out_example_mp3.stop"))
         ignore(server.execute("out_example_opus.stop"))
+        q_example.set_queue([])
+        q_example.skip()
         q_example.set_queue([])
         q_example.skip()
         ctl_example_gen := string(dgen)
@@ -305,6 +309,8 @@ def ctl_jazz(arg) =
       else
         q_jazz.set_queue([])
         q_jazz.skip()
+        q_jazz.set_queue([])
+        q_jazz.skip()
         ignore(q_jazz.push(request.create(auri)))
         if string.contains(substring=",mp3,", amount) then
           ignore(server.execute("out_jazz_mp3.start"))
@@ -333,6 +339,8 @@ def ctl_jazz(arg) =
         end
       else
         ignore(server.execute("out_jazz_mp3.stop"))
+        q_jazz.set_queue([])
+        q_jazz.skip()
         q_jazz.set_queue([])
         q_jazz.skip()
         ctl_jazz_gen := string(dgen)

@@ -214,6 +214,8 @@ func ControlLinesFor(st *config.Station) []string {
 		"      else",
 		fmt.Sprintf(`        q_%s.set_queue([])`, id),
 		fmt.Sprintf(`        q_%s.skip()`, id),
+		fmt.Sprintf(`        q_%s.set_queue([])`, id),
+		fmt.Sprintf(`        q_%s.skip()`, id),
 		fmt.Sprintf(`        ignore(q_%s.push(request.create(auri)))`, id),
 	}
 	for _, codec := range codecs {
@@ -252,6 +254,8 @@ func ControlLinesFor(st *config.Station) []string {
 		lines = append(lines, fmt.Sprintf(`        ignore(server.execute("out_%s_%s.stop"))`, id, codec))
 	}
 	lines = append(lines,
+		fmt.Sprintf(`        q_%s.set_queue([])`, id),
+		fmt.Sprintf(`        q_%s.skip()`, id),
 		fmt.Sprintf(`        q_%s.set_queue([])`, id),
 		fmt.Sprintf(`        q_%s.skip()`, id),
 		fmt.Sprintf(`        ctl_%s_gen := string(dgen)`, id),
