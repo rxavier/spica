@@ -138,6 +138,24 @@ func (p MixerPort) Detach(ctx context.Context, req DetachRequest) DetachResult {
 	return DetachResult{BootID: status.BootID, Generation: status.Generation, Clean: true}
 }
 
+// Enqueue adds the next request to the active source without resetting it.
+func (p MixerPort) Enqueue(ctx context.Context, generation uint64, bootID, token, slotID, uri string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := mixer.StationEnqueue(p.StationID, generation, bootID, token, slotID, annotateTokenURI(uri, slotID, token))
+	return err
+}
+
+// Skip cuts the current source track.
+func (p MixerPort) Skip(ctx context.Context, generation uint64, bootID string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := mixer.StationSkip(p.StationID, generation, bootID)
+	return err
+}
+
 // StartMount starts one additional encoder mount without resetting the source.
 func (p MixerPort) StartMount(generation uint64, bootID, codec string) error {
 	_, err := mixer.StationStartMount(p.StationID, generation, bootID, codec)

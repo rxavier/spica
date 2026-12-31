@@ -140,6 +140,21 @@ func StationDetach(stationID string, generation uint64, bootID string) (StationC
 	return stationControl(stationID, payload)
 }
 
+// StationEnqueue asks the station handler to append the next request without
+// resetting the active source. Repeating the same generation/token is
+// idempotent.
+func StationEnqueue(stationID string, generation uint64, bootID, token, slotID, uri string) (StationControlStatus, error) {
+	payload := "enqueue|" + strconv.FormatUint(generation, 10) + "|" +
+		b64(bootID) + "|" + b64(token) + "|" + b64(slotID) + "|" + b64(uri)
+	return stationControl(stationID, payload)
+}
+
+// StationSkip asks the station handler to cut the current source track.
+func StationSkip(stationID string, generation uint64, bootID string) (StationControlStatus, error) {
+	payload := "skip|" + strconv.FormatUint(generation, 10) + "|" + b64(bootID)
+	return stationControl(stationID, payload)
+}
+
 // StationStartMount starts one additional encoder mount without resetting the
 // station source.
 func StationStartMount(stationID string, generation uint64, bootID, codec string) (StationControlStatus, error) {

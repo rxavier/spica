@@ -48,6 +48,7 @@ last_attach_example = ref("")
 ctl_example_gen = ref("0")
 ctl_example_token = ref("")
 ctl_example_slot = ref("")
+ctl_example_next_token = ref("")
 def stamp_example(m) =
   sid = m["liq_slot_id"]
   aid = m["liq_attach_id"]
@@ -135,6 +136,7 @@ def ctl_example(arg) =
         ctl_example_gen := string(agen)
         ctl_example_token := atoken
         ctl_example_slot := aslot
+        ctl_example_next_token := ""
         ctl_example_reply("ok", "")
       end
     elsif op == "detach" then
@@ -159,6 +161,7 @@ def ctl_example(arg) =
         ctl_example_gen := string(dgen)
         ctl_example_token := ""
         ctl_example_slot := ""
+        ctl_example_next_token := ""
         ctl_example_reply("ok", "")
       end
     elsif op == "start_mount" or op == "stop_mount" then
@@ -189,6 +192,42 @@ def ctl_example(arg) =
         else
           ctl_example_reply("error", "unknown_codec")
         end
+      end
+    elsif op == "enqueue" then
+      egen = string.to_int(list.nth(parts, 1))
+      eboot = string.base64.decode(list.nth(parts, 2))
+      etoken = string.base64.decode(list.nth(parts, 3))
+      euri = string.base64.decode(list.nth(parts, 5))
+      ecur = string.to_int(ctl_example_gen())
+      if eboot != mixer_boot then
+        ctl_example_reply("error", "stale_boot")
+      elsif egen < ecur then
+        ctl_example_reply("error", "stale_generation")
+      elsif egen == ecur then
+        if etoken == ctl_example_next_token() then
+          ctl_example_reply("ok", "")
+        else
+          ctl_example_reply("error", "stale_generation")
+        end
+      else
+        ignore(q_example.push(request.create(euri)))
+        ctl_example_gen := string(egen)
+        ctl_example_next_token := etoken
+        ctl_example_reply("ok", "")
+      end
+    elsif op == "skip" then
+      sgen = string.to_int(list.nth(parts, 1))
+      sboot = string.base64.decode(list.nth(parts, 2))
+      scur = string.to_int(ctl_example_gen())
+      if sboot != mixer_boot then
+        ctl_example_reply("error", "stale_boot")
+      elsif sgen <= scur then
+        ctl_example_reply("error", "stale_generation")
+      else
+        q_example.skip()
+        ctl_example_gen := string(sgen)
+        ctl_example_next_token := ""
+        ctl_example_reply("ok", "")
       end
     else
       ctl_example_reply("error", "unknown_op")
@@ -238,6 +277,7 @@ last_attach_jazz = ref("")
 ctl_jazz_gen = ref("0")
 ctl_jazz_token = ref("")
 ctl_jazz_slot = ref("")
+ctl_jazz_next_token = ref("")
 def stamp_jazz(m) =
   sid = m["liq_slot_id"]
   aid = m["liq_attach_id"]
@@ -310,6 +350,7 @@ def ctl_jazz(arg) =
         ctl_jazz_gen := string(agen)
         ctl_jazz_token := atoken
         ctl_jazz_slot := aslot
+        ctl_jazz_next_token := ""
         ctl_jazz_reply("ok", "")
       end
     elsif op == "detach" then
@@ -333,6 +374,7 @@ def ctl_jazz(arg) =
         ctl_jazz_gen := string(dgen)
         ctl_jazz_token := ""
         ctl_jazz_slot := ""
+        ctl_jazz_next_token := ""
         ctl_jazz_reply("ok", "")
       end
     elsif op == "start_mount" or op == "stop_mount" then
@@ -356,6 +398,42 @@ def ctl_jazz(arg) =
         else
           ctl_jazz_reply("error", "unknown_codec")
         end
+      end
+    elsif op == "enqueue" then
+      egen = string.to_int(list.nth(parts, 1))
+      eboot = string.base64.decode(list.nth(parts, 2))
+      etoken = string.base64.decode(list.nth(parts, 3))
+      euri = string.base64.decode(list.nth(parts, 5))
+      ecur = string.to_int(ctl_jazz_gen())
+      if eboot != mixer_boot then
+        ctl_jazz_reply("error", "stale_boot")
+      elsif egen < ecur then
+        ctl_jazz_reply("error", "stale_generation")
+      elsif egen == ecur then
+        if etoken == ctl_jazz_next_token() then
+          ctl_jazz_reply("ok", "")
+        else
+          ctl_jazz_reply("error", "stale_generation")
+        end
+      else
+        ignore(q_jazz.push(request.create(euri)))
+        ctl_jazz_gen := string(egen)
+        ctl_jazz_next_token := etoken
+        ctl_jazz_reply("ok", "")
+      end
+    elsif op == "skip" then
+      sgen = string.to_int(list.nth(parts, 1))
+      sboot = string.base64.decode(list.nth(parts, 2))
+      scur = string.to_int(ctl_jazz_gen())
+      if sboot != mixer_boot then
+        ctl_jazz_reply("error", "stale_boot")
+      elsif sgen <= scur then
+        ctl_jazz_reply("error", "stale_generation")
+      else
+        q_jazz.skip()
+        ctl_jazz_gen := string(sgen)
+        ctl_jazz_next_token := ""
+        ctl_jazz_reply("ok", "")
       end
     else
       ctl_jazz_reply("error", "unknown_op")

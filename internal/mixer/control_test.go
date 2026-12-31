@@ -85,6 +85,36 @@ func TestStationAttachWireProtocol(t *testing.T) {
 	}
 }
 
+func TestStationEnqueueAndSkipWireProtocol(t *testing.T) {
+	fake, addr := startTelnet(t, func(_ int, _ string) (string, bool) {
+		return controlReply("ok", 4, "boot-1", "cur:4", "cur", "cur:4", "cur", "A - B", 1, true, 5, ""), false
+	})
+	setTelnet(t, addr)
+	if _, err := StationEnqueue("example", 4, "boot-1", "next:4", "next", "http://example/next|uri"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := StationSkip("example", 4, "boot-1"); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	got := append([]string(nil), fake.lines...)
+	fake.mu.Unlock()
+	if len(got) != 2 {
+		t.Fatalf("commands = %v", got)
+	}
+	parts := strings.Split(strings.TrimPrefix(got[0], "ctl_example "), "|")
+	if len(parts) != 6 || parts[0] != "enqueue" || parts[1] != "4" {
+		t.Fatalf("enqueue wire = %v", parts)
+	}
+	if decodePayloadField(t, parts, 4) != "next" || decodePayloadField(t, parts, 5) != "http://example/next|uri" {
+		t.Fatalf("enqueue payload = %v", parts)
+	}
+	skipParts := strings.Split(strings.TrimPrefix(got[1], "ctl_example "), "|")
+	if len(skipParts) != 3 || skipParts[0] != "skip" || skipParts[1] != "4" {
+		t.Fatalf("skip wire = %v", skipParts)
+	}
+}
+
 func TestStationControlCommandsAndErrors(t *testing.T) {
 	fake, addr := startTelnet(t, func(_ int, line string) (string, bool) {
 		if strings.Contains(line, " detach|") {
