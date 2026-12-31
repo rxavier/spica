@@ -163,6 +163,58 @@ func TestRuntimeDetachesAfterGraceAndKeepsProjectedTimeline(t *testing.T) {
 	}
 }
 
+type recordingEvents struct {
+	committed []SlotID
+	started   []SlotID
+	heard     []SlotID
+}
+
+func (e *recordingEvents) SlotCommitted(slot Slot)         { e.committed = append(e.committed, slot.ID) }
+func (e *recordingEvents) SlotStarted(slot Slot, _ Airing) { e.started = append(e.started, slot.ID) }
+func (e *recordingEvents) SlotHeard(slot Slot, _ Airing)   { e.heard = append(e.heard, slot.ID) }
+
+func TestRuntimeEventsFireOnce(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	events := &recordingEvents{}
+	rt.SetEvents(events)
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.committed) != 2 || len(events.started) != 1 || events.started[0] == "" {
+		t.Fatalf("events after first tick: %+v", events)
+	}
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.started) != 1 || len(events.heard) != 0 {
+		t.Fatalf("duplicate events after second tick: %+v", events)
+	}
+	if err := rt.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := rt.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.heard) != 1 || len(events.started) != 1 {
+		t.Fatalf("heard events = %+v", events)
+	}
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if len(events.heard) != 1 {
+		t.Fatalf("heard emitted twice: %+v", events)
+	}
+}
+
 func TestRuntimePickerFailureFallsBackToRotation(t *testing.T) {
 	clk := &fakeClock{t: baseTime()}
 	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})

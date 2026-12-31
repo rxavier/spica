@@ -20,14 +20,25 @@ type Selector interface {
 	Select(context.Context, SelectionInput) (Slot, error)
 }
 
+// RuntimeEvents receives timeline events for compatibility adapters and
+// diagnostics. Callbacks run on the runtime caller goroutine.
+type RuntimeEvents interface {
+	SlotCommitted(Slot)
+	SlotStarted(Slot, Airing)
+	SlotHeard(Slot, Airing)
+}
+
 // Runtime drives one station actor's timeline: it materialises current and
 // next slots, advances detached wall-clock boundaries, and leaves attached
 // boundaries to observed transport transitions.
 type Runtime struct {
-	id       string
-	actor    *Actor
-	selector Selector
-	now      func() time.Time
+	id        string
+	actor     *Actor
+	selector  Selector
+	now       func() time.Time
+	events    RuntimeEvents
+	seen      map[SlotID]bool
+	seenHeard map[SlotID]bool
 }
 
 // NewRuntime creates a station runtime around an actor and a selector.
@@ -36,15 +47,47 @@ func NewRuntime(m *Machine, port TransportPort, bootID string, selector Selector
 		now = time.Now
 	}
 	return &Runtime{
-		id:       m.ID(),
-		actor:    NewActor(m, port, bootID, now),
-		selector: selector,
-		now:      now,
+		id:        m.ID(),
+		actor:     NewActor(m, port, bootID, now),
+		selector:  selector,
+		now:       now,
+		seen:      make(map[SlotID]bool),
+		seenHeard: make(map[SlotID]bool),
 	}
 }
 
+// SetEvents installs optional timeline event callbacks.
+func (r *Runtime) SetEvents(events RuntimeEvents) { r.events = events }
+
 // Close stops the runtime actor.
 func (r *Runtime) Close() { r.actor.Close() }
+
+func (r *Runtime) committed(slot Slot) {
+	slot.Status = SlotCommitted
+	if r.events != nil {
+		r.events.SlotCommitted(slot)
+	}
+}
+
+func (r *Runtime) emitAirings(snap Snapshot) {
+	if r.events == nil {
+		return
+	}
+	for _, airing := range snap.Airings {
+		slot, ok, err := r.actor.Slot(airing.SlotID)
+		if err != nil || !ok {
+			continue
+		}
+		if !r.seen[airing.SlotID] {
+			r.seen[airing.SlotID] = true
+			r.events.SlotStarted(*slot, airing)
+		}
+		if airing.Heard && !r.seenHeard[airing.SlotID] {
+			r.seenHeard[airing.SlotID] = true
+			r.events.SlotHeard(*slot, airing)
+		}
+	}
+}
 
 // Listen updates effective listener demand.
 func (r *Runtime) Listen(active bool) error { return r.actor.Listen(active) }
@@ -92,6 +135,7 @@ func (r *Runtime) Tick() error {
 		if err := r.actor.CommitSlot(slot); err != nil {
 			return err
 		}
+		r.committed(slot)
 		if err := r.actor.StartAiringAt(slot.ID, now, false, !attached); err != nil {
 			return err
 		}
@@ -124,6 +168,7 @@ func (r *Runtime) Tick() error {
 					if err := r.actor.CommitSlot(selected); err != nil {
 						return err
 					}
+					r.committed(selected)
 					next = selected
 				}
 				if err := r.actor.StartAiringAt(next.ID, start, false, true); err != nil {
@@ -144,7 +189,12 @@ func (r *Runtime) Tick() error {
 		if err := r.actor.CommitSlot(slot); err != nil {
 			return err
 		}
+		r.committed(slot)
 	}
+	if snap, err = r.actor.Snapshot(); err != nil {
+		return err
+	}
+	r.emitAirings(snap)
 	return nil
 }
 

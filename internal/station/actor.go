@@ -264,6 +264,22 @@ func (a *Actor) Transport() (Transport, error) {
 	return out, err
 }
 
+// Slot returns a copy of one slot.
+func (a *Actor) Slot(id SlotID) (*Slot, bool, error) {
+	var (
+		out *Slot
+		ok  bool
+	)
+	err := a.call(func(m *Machine) error {
+		if slot, found := m.Slot(id); found {
+			copySlot := *slot
+			out, ok = &copySlot, true
+		}
+		return nil
+	})
+	return out, ok, err
+}
+
 // Snapshot returns a copy of the projection snapshot.
 func (a *Actor) Snapshot() (Snapshot, error) {
 	var out Snapshot
