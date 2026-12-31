@@ -340,11 +340,52 @@ func handleStationState(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _, live := icecast.LiveMount(states, st)
 	_, streamLive := states[st.MountFor(chosen)]
-	writeJSON(w, http.StatusOK, map[string]any{
+	out := map[string]any{
 		"live":        live,
 		"listeners":   icecast.TotalListeners(states, st),
 		"stream":      chosen,
 		"stream_live": streamLive,
 		"streams":     StreamStates(st, states),
-	})
+	}
+	if rt := runtimeState(st); rt != nil {
+		out["runtime"] = rt
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+func runtimeState(st *config.Station) map[string]any {
+	mgr := stationruntime.DefaultManager()
+	if mgr == nil || mgr.Runtime(st.ID) == nil {
+		return nil
+	}
+	d, err := mgr.Diagnostics(st.ID)
+	if err != nil {
+		return map[string]any{"error": err.Error()}
+	}
+	out := map[string]any{
+		"pick":            d.Product.Pick,
+		"listening":       d.Product.Listening,
+		"authority":       string(d.Plan.Authority),
+		"effective":       string(d.Plan.Effective),
+		"degraded_reason": d.Plan.DegradedReason,
+		"picker_error":    d.PickerHealth.LastError,
+		"picker_ok":       d.PickerHealth.OK,
+		"transport_phase": string(d.Transport.Phase),
+		"dirty_reason":    d.Transport.DirtyReason,
+		"transport_error": d.Transport.LastError,
+		"queue_len":       len(d.Queued),
+	}
+	if d.Current != nil {
+		out["current_slot"] = string(d.Current.ID)
+		out["current_track"] = d.Current.TrackID
+		out["current_origin"] = string(d.Current.Origin)
+	}
+	if d.Directive != nil && d.Directive.Active() {
+		out["directive"] = map[string]any{
+			"kind":      d.Directive.Kind,
+			"direction": d.Directive.Direction,
+			"remaining": d.Directive.Remaining,
+		}
+	}
+	return out
 }

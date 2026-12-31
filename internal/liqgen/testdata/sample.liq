@@ -11,26 +11,6 @@ mixer_boot = "boot-" ^ string_of(time()) ^ "-" ^ string_of(random.int(min=100000
 
 # ---- example: A "quoted" #{name} \ x -----------
 q_example = request.queue(id="q_example")
-def poll_example() =
-  try
-    taken = "state/queue/example.txt.taken"
-    if file.exists(taken) then
-      file.unlink(taken)
-    end
-    if file.exists("state/queue/example.txt") then
-      file.move("state/queue/example.txt", taken)
-      contents = string.trim(file.contents(taken))
-      file.unlink(taken)
-      if contents != "" then
-        log("[example] queueing #{contents}")
-        ignore(q_example.push(request.create(contents)))
-      end
-    end
-  catch err do
-    log(level=2, label="poll_example", "queue poll failed: #{error.message(err)}")
-  end
-end
-thread.run(every=0.25, poll_example)
 s_example = mksafe(q_example)
 s_example = amplify(override="liq_amplify", 1., s_example)
 def transition_example(a, b) =
@@ -71,7 +51,6 @@ def live_line_example(_) =
   last_example()
 end
 server.register(description="current stamped line", "live_line_example", live_line_example)
-output.dummy(id="stage_example", start=false, fallible=true, s_example)
 output.icecast(%ffmpeg(format="mp3", %audio(codec="libmp3lame", b="192k", ar=44100, ac=2, compression_level=5)),
   id="out_example_mp3", start=false,
   send_icy_metadata=true,
@@ -254,26 +233,6 @@ server.register(description="station control", "ctl_example", ctl_example)
 
 # ---- jazz: Late Night Jazz ---------------------
 q_jazz = request.queue(id="q_jazz")
-def poll_jazz() =
-  try
-    taken = "state/queue/jazz.txt.taken"
-    if file.exists(taken) then
-      file.unlink(taken)
-    end
-    if file.exists("state/queue/jazz.txt") then
-      file.move("state/queue/jazz.txt", taken)
-      contents = string.trim(file.contents(taken))
-      file.unlink(taken)
-      if contents != "" then
-        log("[jazz] queueing #{contents}")
-        ignore(q_jazz.push(request.create(contents)))
-      end
-    end
-  catch err do
-    log(level=2, label="poll_jazz", "queue poll failed: #{error.message(err)}")
-  end
-end
-thread.run(every=0.25, poll_jazz)
 s_jazz = mksafe(q_jazz)
 s_jazz = amplify(override="liq_amplify", 1., s_jazz)
 def transition_jazz(a, b) =
@@ -314,7 +273,6 @@ def live_line_jazz(_) =
   last_jazz()
 end
 server.register(description="current stamped line", "live_line_jazz", live_line_jazz)
-output.dummy(id="stage_jazz", start=false, fallible=true, s_jazz)
 output.icecast(%ffmpeg(format="mp3", %audio(codec="libmp3lame", b="192k", ar=44100, ac=2, compression_level=5)),
   id="out_jazz_mp3", start=false,
   send_icy_metadata=true,

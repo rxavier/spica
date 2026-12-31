@@ -46,11 +46,35 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	for _, st := range stations {
 		ids = append(ids, st.ID)
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	runtime := map[string]any{}
+	if mgr := stationruntime.DefaultManager(); mgr != nil {
+		for _, st := range stations {
+			if mgr.Runtime(st.ID) == nil {
+				continue
+			}
+			if d, err := mgr.Diagnostics(st.ID); err == nil {
+				runtime[st.ID] = map[string]any{
+					"transport": string(d.Transport.Phase),
+					"dirty":     d.Transport.DirtyReason != "",
+					"error":     d.Transport.LastError,
+					"pick":      d.Product.Pick,
+					"listening": d.Product.Listening,
+				}
+				if d.Transport.DirtyReason != "" || d.Transport.LastError != "" {
+					runtime[st.ID].(map[string]any)["ok"] = false
+				}
+			}
+		}
+	}
+	body := map[string]any{
 		"ok":       true,
 		"analysis": config.Analysis,
 		"stations": ids,
-	})
+	}
+	if len(runtime) > 0 {
+		body["runtime"] = runtime
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 func handleStatus(w http.ResponseWriter, r *http.Request) {

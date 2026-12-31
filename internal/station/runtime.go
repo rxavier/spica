@@ -62,6 +62,20 @@ func NewRuntime(m *Machine, port TransportPort, bootID string, selector Selector
 	}
 }
 
+// Diagnostics is the observable state of one station runtime.
+type Diagnostics struct {
+	Product      ProductState
+	Plan         SelectionPlan
+	Transport    Transport
+	Current      *Slot
+	Queued       []Slot
+	Directive    *Directive
+	PickerHealth PickerHealth
+}
+
+// Diagnostics returns the current runtime/product/transport state.
+func (r *Runtime) Diagnostics() (Diagnostics, error) { return r.actor.Diagnostics() }
+
 // SetEvents installs optional timeline event callbacks.
 func (r *Runtime) SetEvents(events RuntimeEvents) { r.events = events }
 

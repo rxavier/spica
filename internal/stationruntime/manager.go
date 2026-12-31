@@ -246,6 +246,15 @@ func ConvertDirective(d *directive.State) *station.Directive {
 	}
 }
 
+// Diagnostics returns runtime diagnostics for one station.
+func (m *Manager) Diagnostics(stationID string) (station.Diagnostics, error) {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return station.Diagnostics{}, fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.Diagnostics()
+}
+
 // Skip asks the station runtime to skip its current slot.
 func (m *Manager) Skip(stationID string) (*station.SkipResult, error) {
 	rt := m.Runtime(stationID)

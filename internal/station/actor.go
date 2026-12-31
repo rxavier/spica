@@ -283,6 +283,24 @@ func (a *Actor) ProductState() (ProductState, error) {
 	return out, err
 }
 
+// Diagnostics returns a copy of the runtime-visible station state.
+func (a *Actor) Diagnostics() (Diagnostics, error) {
+	var out Diagnostics
+	err := a.call(func(m *Machine) error {
+		now := a.now()
+		out.Product = m.ProductState(now)
+		out.Plan = m.SelectionPlan(now)
+		out.Transport = m.Transport()
+		snap := m.Snapshot()
+		out.Current = snap.Current
+		out.Queued = snap.Queued
+		out.Directive = m.Directive()
+		out.PickerHealth = m.PickerHealth()
+		return nil
+	})
+	return out, err
+}
+
 // Transport returns a copy of the observed transport state.
 func (a *Actor) Transport() (Transport, error) {
 	var out Transport

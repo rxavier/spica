@@ -114,7 +114,6 @@ func TestOutputsAndPathsEscapeUntrustedValues(t *testing.T) {
 			`password="pa\"ss\\word\nnext"`,
 			`mount="/example.mp3"`,
 			`url="https://radio.example/with\"quote/s/example"`,
-			`file.exists("state\"dir/queue/example.txt")`,
 			`description="tag\"line\nnext"`,
 		} {
 			if !strings.Contains(script, want) {
