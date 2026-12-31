@@ -260,7 +260,7 @@ func TestControlHandlerUsesBootGenerationAndTokens(t *testing.T) {
 				t.Errorf("control handler missing %q:\n%s", want, script)
 			}
 		}
-		for _, want := range []string{"attach", "detach", "start_mount", "stop_mount", "status"} {
+		for _, want := range []string{"attach", "detach", "start_mount", "stop_mount", "enqueue", "skip", "status"} {
 			if !strings.Contains(script, wantedOP(want)) {
 				t.Errorf("control handler missing op %q", want)
 			}
