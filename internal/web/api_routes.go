@@ -22,10 +22,19 @@ import (
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/plays"
+	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/presence"
+	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/station"
+	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/store"
 )
+
+func mustDirective(st *config.Station) *directive.State {
+	d, _ := directive.Load(st)
+	return d
+}
 
 func handleHealth(w http.ResponseWriter, r *http.Request) {
 	stations, err := state.Stations()
@@ -195,6 +204,36 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	}
 	if p == nil {
 		fastAPIError(w, http.StatusUnprocessableEntity, "pick failed (nothing playable)")
+		return
+	}
+	if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+		if err := queue.RecordPick(st, p.Track.ID, p.Track.Title, p.Track.Artist, p.Reason, "", p.Detail()); err != nil {
+			log.Printf("web: force pick ledger %s: %v", st.ID, err)
+		}
+		if err := pool.SkipPast([]*config.Station{st}, p.Track.ID, func(s string) { log.Print(s) }); err != nil {
+			log.Printf("web: force pick pool %s: %v", st.ID, err)
+		}
+		slot := stationruntime.SlotForTrack(st, p.Track, p.Reason)
+		slot.Origin = station.OriginOperator
+		if dir != nil && p.DirectiveApplied {
+			slot.Origin = station.OriginDirective
+			slot.DirectiveGeneration = dir.Generation
+			p.DirectiveGeneration = dir.Generation
+			if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
+				log.Printf("web: advance directive for %s: %v", st.ID, err)
+			}
+			_ = mgr.SetDirective(st.ID, stationruntime.ConvertDirective(mustDirective(st)))
+		}
+		if err := mgr.ReplaceNextWith(st.ID, slot); err != nil {
+			fastAPIError(w, http.StatusConflict, "could not replace next pick")
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			"station":   st.ID,
+			"track":     p.Track.AsLine(),
+			"why":       p.Reason,
+			"directive": currentDirectiveView(st),
+		})
 		return
 	}
 	if !mixer.ClearWaiting(st) {

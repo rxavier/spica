@@ -175,7 +175,61 @@ func validateDirectiveRequest(kind, direction string) (string, error) {
 	}
 }
 
+func controlDirectiveRuntimeLocked(st *config.Station, mgr *stationruntime.Manager, kind, direction string, skip bool) (skipOutcome, error) {
+	direction, err := validateDirectiveRequest(kind, direction)
+	if err != nil {
+		return skipOutcome{}, err
+	}
+	ref, err := currentTrackID(st)
+	if err != nil {
+		return skipOutcome{}, err
+	}
+	if ref == "" {
+		return skipOutcome{}, &controlError{"nothing is on air"}
+	}
+	if err := validateDirectiveReference(st, kind, ref); err != nil {
+		return skipOutcome{}, err
+	}
+	previous, err := directive.Load(st)
+	if err != nil {
+		return skipOutcome{}, err
+	}
+	next := directive.State{Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize}
+	saved, err := directive.Save(st, next)
+	if err != nil {
+		return skipOutcome{}, err
+	}
+	if err := mgr.SetDirective(st.ID, stationruntime.ConvertDirective(&saved)); err != nil {
+		restoreDirective(st, previous)
+		_ = mgr.SetDirective(st.ID, stationruntime.ConvertDirective(previous))
+		return skipOutcome{}, err
+	}
+	if err := mgr.ReplaceNext(st.ID); err != nil {
+		restoreDirective(st, previous)
+		_ = mgr.SetDirective(st.ID, stationruntime.ConvertDirective(previous))
+		return skipOutcome{}, err
+	}
+	if !skip {
+		return skipOutcome{}, nil
+	}
+	res, err := mgr.Skip(st.ID)
+	if err != nil {
+		return skipOutcome{}, err
+	}
+	pick := queuedTrackPick(st, res.TrackID)
+	if pick != nil {
+		pick.Reason = res.Reason
+	}
+	return skipOutcome{Pick: pick, Queued: res.Queued, Cut: res.Cut}, nil
+}
+
 func controlDirectiveLocked(st *config.Station, kind, direction string) (*directive.State, error) {
+	if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+		if _, err := controlDirectiveRuntimeLocked(st, mgr, kind, direction, false); err != nil {
+			return nil, err
+		}
+		return directive.Load(st)
+	}
 	direction, err := validateDirectiveRequest(kind, direction)
 	if err != nil {
 		return nil, err
@@ -603,6 +657,9 @@ func controlDirectiveSkipLiveLocked(st *config.Station, kind, direction string) 
 func applyDirectiveControl(st *config.Station, kind, direction string, skip bool) (skipOutcome, error) {
 	unlock := state.LockStation(st.ID)
 	defer unlock()
+	if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+		return controlDirectiveRuntimeLocked(st, mgr, kind, direction, skip)
+	}
 	if !skip {
 		_, err := controlDirectiveLocked(st, kind, direction)
 		return skipOutcome{}, err
@@ -701,6 +758,11 @@ func handleSetDirective(w http.ResponseWriter, r *http.Request) {
 		unlock := state.LockStation(st.ID)
 		err := directive.Clear(st)
 		unlock()
+		if err == nil {
+			if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+				_ = mgr.SetDirective(st.ID, nil)
+			}
+		}
 		if err != nil {
 			apiServerError(w, r, "could not clear directive", err)
 			return

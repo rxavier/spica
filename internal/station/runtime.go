@@ -302,6 +302,102 @@ func (r *Runtime) tickLocked() error {
 	return nil
 }
 
+func (r *Runtime) cancelQueuedNextLocked(snap Snapshot) error {
+	if len(snap.Queued) == 0 {
+		return nil
+	}
+	target := snap.Queued[0]
+	if target.Status == SlotCommitted {
+		return r.actor.CancelSlot(target.ID)
+	}
+	if err := r.actor.CancelNext(); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		next, err := r.actor.Snapshot()
+		if err != nil {
+			return err
+		}
+		found := false
+		for _, q := range next.Queued {
+			if q.ID == target.ID {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return errors.New("queued slot was not cancelled before timeout")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// ReplaceNext cancels the queued next slot and selects a fresh next slot under
+// the current policy/directive.
+func (r *Runtime) ReplaceNext() error {
+	r.tickMu.Lock()
+	defer r.tickMu.Unlock()
+	if err := r.tickLocked(); err != nil {
+		return err
+	}
+	now := r.now()
+	snap, err := r.actor.Snapshot()
+	if err != nil {
+		return err
+	}
+	if err := r.cancelQueuedNextLocked(snap); err != nil {
+		return err
+	}
+	snap, err = r.actor.Snapshot()
+	if err != nil {
+		return err
+	}
+	slot, err := r.selectSlot(now, snap)
+	if err != nil {
+		return err
+	}
+	if err := r.actor.CommitSlot(slot); err != nil {
+		return err
+	}
+	r.committed(slot)
+	return nil
+}
+
+// ReplaceNextWith cancels the queued next slot and commits an explicit slot.
+func (r *Runtime) ReplaceNextWith(slot Slot) error {
+	r.tickMu.Lock()
+	defer r.tickMu.Unlock()
+	if err := r.tickLocked(); err != nil {
+		return err
+	}
+	snap, err := r.actor.Snapshot()
+	if err != nil {
+		return err
+	}
+	if err := r.cancelQueuedNextLocked(snap); err != nil {
+		return err
+	}
+	if slot.ID == "" {
+		id, err := r.actor.NewSlotID("s")
+		if err != nil {
+			return err
+		}
+		slot.ID = id
+	}
+	if slot.PlannedStart.IsZero() {
+		slot.PlannedStart = r.now()
+	}
+	if err := r.actor.CommitSlot(slot); err != nil {
+		return err
+	}
+	r.committed(slot)
+	return nil
+}
+
 func activeAiringFor(snap Snapshot, slotID SlotID) *Airing {
 	for i := len(snap.Airings) - 1; i >= 0; i-- {
 		if snap.Airings[i].SlotID == slotID && snap.Airings[i].Active() {

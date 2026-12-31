@@ -101,6 +101,19 @@ type TransportObservation struct {
 	Elapsed       time.Duration
 }
 
+// ClearWaitingRequest clears waiting requests without touching the current
+// source track.
+type ClearWaitingRequest struct {
+	OperationID OperationID
+	Generation  uint64
+	BootID      string
+}
+
+// ClearWaitingPort clears the transport waiting queue.
+type ClearWaitingPort interface {
+	ClearWaiting(context.Context, ClearWaitingRequest) error
+}
+
 // ObservePort reports the current source observation.
 type ObservePort interface {
 	Observe(context.Context) (TransportObservation, error)
@@ -112,12 +125,13 @@ type command struct {
 }
 
 type completion struct {
-	opID    OperationID
-	attach  *AttachResult
-	detach  *DetachResult
-	enqueue *enqueueCompletion
-	observe *observeCompletion
-	skip    *skipCompletion
+	opID       OperationID
+	attach     *AttachResult
+	detach     *DetachResult
+	enqueue    *enqueueCompletion
+	observe    *observeCompletion
+	skip       *skipCompletion
+	cancelNext *cancelNextCompletion
 }
 
 type skipCompletion struct {
@@ -137,6 +151,12 @@ type enqueueCompletion struct {
 type observeCompletion struct {
 	obs TransportObservation
 	err error
+}
+
+type cancelNextCompletion struct {
+	opID   OperationID
+	slotID SlotID
+	err    error
 }
 
 type pendingOperation struct {
@@ -394,6 +414,60 @@ func (a *Actor) SkipCurrent() error {
 	return a.call(func(m *Machine) error {
 		_, err := m.SkipCurrent(a.now())
 		return err
+	})
+}
+
+// CancelSlot cancels a slot that has not started.
+func (a *Actor) CancelSlot(id SlotID) error {
+	return a.call(func(m *Machine) error {
+		return m.CancelSlot(id)
+	})
+}
+
+// CancelNext cancels the next queued slot, clearing its waiting transport
+// request first when it has already been dispatched.
+func (a *Actor) CancelNext() error {
+	return a.call(func(m *Machine) error {
+		var target *Slot
+		for _, q := range m.QueuedSlots() {
+			copySlot := q
+			if copySlot.Status == SlotCommitted || copySlot.Status == SlotDispatched {
+				target = &copySlot
+				break
+			}
+		}
+		if target == nil {
+			return errors.New("no queued slot to cancel")
+		}
+		if target.Status == SlotCommitted {
+			return m.CancelSlot(target.ID)
+		}
+		port, ok := a.port.(ClearWaitingPort)
+		if !ok {
+			return errors.New("transport does not support clearing waiting requests")
+		}
+		if a.pending != nil {
+			return errors.New("transport operation already in flight")
+		}
+		a.generation++
+		req := ClearWaitingRequest{
+			OperationID: a.nextOperationID("clear_waiting"),
+			Generation:  a.generation,
+			BootID:      a.bootID,
+		}
+		slotID := target.ID
+		a.pending = &pendingOperation{opID: req.OperationID, kind: "clear_waiting", generation: req.Generation, slotID: slotID}
+		go func() {
+			cerr := port.ClearWaiting(context.Background(), req)
+			select {
+			case a.completions <- completion{
+				opID:       req.OperationID,
+				cancelNext: &cancelNextCompletion{opID: req.OperationID, slotID: slotID, err: cerr},
+			}:
+			case <-a.done:
+			}
+		}()
+		return nil
 	})
 }
 
@@ -683,6 +757,17 @@ func (a *Actor) finish(comp completion) {
 	pending := a.pending
 	a.pending = nil
 	at := a.now()
+	if comp.cancelNext != nil {
+		if comp.cancelNext.err != nil {
+			a.m.SetSourceError(comp.cancelNext.err.Error())
+			return
+		}
+		delete(a.enqueued, comp.cancelNext.slotID)
+		if err := a.m.CancelSlot(comp.cancelNext.slotID); err != nil {
+			a.m.SetSourceError(err.Error())
+		}
+		return
+	}
 	if comp.skip != nil {
 		if comp.skip.err != nil {
 			a.m.SetSourceError(comp.skip.err.Error())

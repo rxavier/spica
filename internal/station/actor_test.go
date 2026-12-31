@@ -35,6 +35,7 @@ type fakePort struct {
 	observeFn func() (TransportObservation, error)
 	skipFn    func(SkipRequest) error
 	skips     []SkipRequest
+	clearFns  []ClearWaitingRequest
 }
 
 func (p *fakePort) Attach(_ context.Context, req AttachRequest) AttachResult {
@@ -91,6 +92,13 @@ func (p *fakePort) skipRequests() []SkipRequest {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return append([]SkipRequest(nil), p.skips...)
+}
+
+func (p *fakePort) ClearWaiting(_ context.Context, req ClearWaitingRequest) error {
+	p.mu.Lock()
+	p.clearFns = append(p.clearFns, req)
+	p.mu.Unlock()
+	return nil
 }
 
 func (p *fakePort) Observe(_ context.Context) (TransportObservation, error) {

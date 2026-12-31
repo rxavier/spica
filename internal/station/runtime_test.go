@@ -303,6 +303,39 @@ func TestRuntimeSkipAttachedCutsAndAdoptsObservedNext(t *testing.T) {
 	}
 }
 
+func TestRuntimeReplaceNextCancelsQueuedAndReselects(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3", "t4"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := rt.Snapshot()
+	if len(snap.Queued) != 1 || snap.Queued[0].TrackID != "t2" {
+		t.Fatalf("initial queued = %+v", snap.Queued)
+	}
+	clk.Add(5 * time.Second)
+	if err := rt.ReplaceNext(); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ = rt.Snapshot()
+	if snap.Current == nil || snap.Current.TrackID != "t1" {
+		t.Fatalf("current changed on replace: %+v", snap.Current)
+	}
+	if len(snap.Queued) != 1 || snap.Queued[0].TrackID != "t3" {
+		t.Fatalf("queued after replace = %+v", snap.Queued)
+	}
+	// The cancelled selection must not stay in picker soft history, while the
+	// current slot and replacement stay.
+	picks := snap.PickerSelections()
+	if len(picks) != 2 || picks[0].TrackID != "t1" || picks[1].TrackID != "t3" {
+		t.Fatalf("picker selections after cancel = %+v", picks)
+	}
+}
+
 func TestRuntimePickerFailureFallsBackToRotation(t *testing.T) {
 	clk := &fakeClock{t: baseTime()}
 	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})

@@ -203,6 +203,49 @@ func (m *Manager) Tick() error {
 	return first
 }
 
+// SetDirective sets or clears the actor directive immediately.
+func (m *Manager) SetDirective(stationID string, dir *station.Directive) error {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.SetDirective(dir)
+}
+
+// ReplaceNext replaces the queued next slot with a fresh selection.
+func (m *Manager) ReplaceNext(stationID string) error {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.ReplaceNext()
+}
+
+// ReplaceNextWith replaces the queued next slot with an explicit slot.
+func (m *Manager) ReplaceNextWith(stationID string, slot station.Slot) error {
+	rt := m.Runtime(stationID)
+	if rt == nil {
+		return fmt.Errorf("unknown station runtime %q", stationID)
+	}
+	return rt.ReplaceNextWith(slot)
+}
+
+// ConvertDirective converts the persisted directive file state to the runtime
+// domain type.
+func ConvertDirective(d *directive.State) *station.Directive {
+	if d == nil || !d.Active() {
+		return nil
+	}
+	return &station.Directive{
+		Generation:  d.Generation,
+		Kind:        d.Kind,
+		Direction:   d.Direction,
+		ReferenceID: d.ReferenceID,
+		AnchorID:    d.AnchorID,
+		Remaining:   d.Remaining,
+	}
+}
+
 // Skip asks the station runtime to skip its current slot.
 func (m *Manager) Skip(stationID string) (*station.SkipResult, error) {
 	rt := m.Runtime(stationID)

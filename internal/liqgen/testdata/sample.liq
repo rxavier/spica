@@ -193,6 +193,20 @@ def ctl_example(arg) =
           ctl_example_reply("error", "unknown_codec")
         end
       end
+    elsif op == "clear_waiting" then
+      cwgen = string.to_int(list.nth(parts, 1))
+      cwboot = string.base64.decode(list.nth(parts, 2))
+      cwcur = string.to_int(ctl_example_gen())
+      if cwboot != mixer_boot then
+        ctl_example_reply("error", "stale_boot")
+      elsif cwgen <= cwcur then
+        ctl_example_reply("error", "stale_generation")
+      else
+        q_example.set_queue([])
+        ctl_example_gen := string(cwgen)
+        ctl_example_next_token := ""
+        ctl_example_reply("ok", "")
+      end
     elsif op == "enqueue" then
       egen = string.to_int(list.nth(parts, 1))
       eboot = string.base64.decode(list.nth(parts, 2))
@@ -398,6 +412,20 @@ def ctl_jazz(arg) =
         else
           ctl_jazz_reply("error", "unknown_codec")
         end
+      end
+    elsif op == "clear_waiting" then
+      cwgen = string.to_int(list.nth(parts, 1))
+      cwboot = string.base64.decode(list.nth(parts, 2))
+      cwcur = string.to_int(ctl_jazz_gen())
+      if cwboot != mixer_boot then
+        ctl_jazz_reply("error", "stale_boot")
+      elsif cwgen <= cwcur then
+        ctl_jazz_reply("error", "stale_generation")
+      else
+        q_jazz.set_queue([])
+        ctl_jazz_gen := string(cwgen)
+        ctl_jazz_next_token := ""
+        ctl_jazz_reply("ok", "")
       end
     elsif op == "enqueue" then
       egen = string.to_int(list.nth(parts, 1))

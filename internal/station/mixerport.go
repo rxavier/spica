@@ -169,6 +169,15 @@ func (p MixerPort) Skip(ctx context.Context, req SkipRequest) error {
 	return err
 }
 
+// ClearWaiting clears waiting requests without resetting the current source.
+func (p MixerPort) ClearWaiting(ctx context.Context, req ClearWaitingRequest) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	_, err := mixer.StationClearWaiting(p.StationID, req.Generation, req.BootID)
+	return err
+}
+
 // Observe reads the station control handler readback.
 func (p MixerPort) Observe(ctx context.Context) (TransportObservation, error) {
 	if err := ctx.Err(); err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/settings"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
 )
@@ -391,8 +392,14 @@ func reconnectSubsonic(ctx context.Context, cfg settings.Subsonic) (library.Inde
 	} else {
 		for _, st := range stations {
 			unlock := state.LockStation(st.ID)
-			if !mixer.ClearWaiting(st) {
-				log.Printf("web: clear mixer waiting requests for %s failed", st.ID)
+			if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+				if err := mgr.ReplaceNext(st.ID); err != nil {
+					log.Printf("web: replace queued next for %s: %v", st.ID, err)
+				}
+			} else {
+				if !mixer.ClearWaiting(st) {
+					log.Printf("web: clear mixer waiting requests for %s failed", st.ID)
+				}
 			}
 			if err := queue.Clear(st); err != nil {
 				log.Printf("web: clear queue for %s: %v", st.ID, err)

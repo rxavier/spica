@@ -155,6 +155,13 @@ func StationSkip(stationID string, generation uint64, bootID string) (StationCon
 	return stationControl(stationID, payload)
 }
 
+// StationClearWaiting clears waiting requests without resetting the current
+// source track.
+func StationClearWaiting(stationID string, generation uint64, bootID string) (StationControlStatus, error) {
+	payload := "clear_waiting|" + strconv.FormatUint(generation, 10) + "|" + b64(bootID)
+	return stationControl(stationID, payload)
+}
+
 // StationStartMount starts one additional encoder mount without resetting the
 // station source.
 func StationStartMount(stationID string, generation uint64, bootID, codec string) (StationControlStatus, error) {

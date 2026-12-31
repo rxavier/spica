@@ -122,6 +122,11 @@ func (s *PickerSelector) Select(ctx context.Context, in station.SelectionInput) 
 	return slotForTrack(s.Station, pick.Track, pick.Reason), nil
 }
 
+// SlotForTrack builds a frozen runtime slot for a selected track.
+func SlotForTrack(st *config.Station, track *model.Track, reason string) station.Slot {
+	return slotForTrack(st, track, reason)
+}
+
 func slotForTrack(st *config.Station, track *model.Track, reason string) station.Slot {
 	return station.Slot{
 		TrackID: track.ID,
