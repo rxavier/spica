@@ -40,10 +40,6 @@ def stamp_example(m) =
     tid = m["liq_track_id"]
     line = if tid != "" then a ^ " - " ^ t ^ "\t" ^ tid else a ^ " - " ^ t end
     last_example := line
-    marker = "state/now/example.handoff"
-    if not file.exists(marker) then
-      file.write("state/now/example.txt", data=line ^ "\n", append=true)
-    end
   end
 end
 s_example.on_metadata(synchronous=true, stamp_example)
@@ -262,10 +258,6 @@ def stamp_jazz(m) =
     tid = m["liq_track_id"]
     line = if tid != "" then a ^ " - " ^ t ^ "\t" ^ tid else a ^ " - " ^ t end
     last_jazz := line
-    marker = "state/now/jazz.handoff"
-    if not file.exists(marker) then
-      file.write("state/now/jazz.txt", data=line ^ "\n", append=true)
-    end
   end
 end
 s_jazz.on_metadata(synchronous=true, stamp_jazz)

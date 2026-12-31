@@ -132,6 +132,26 @@ func stationBootID(stations []*config.Station) (string, error) {
 	return "", fmt.Errorf("mixer station control unavailable (regenerate spica.liq and restart the mixer): %w", last)
 }
 
+func waitStationBootID(ctx context.Context, stations []*config.Station) (string, error) {
+	deadline := time.Now().Add(20 * time.Second)
+	var last error
+	for {
+		bootID, err := stationBootID(stations)
+		if err == nil {
+			return bootID, nil
+		}
+		last = err
+		if time.Now().After(deadline) {
+			return "", last
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(500 * time.Millisecond):
+		}
+	}
+}
+
 func runtimeLoop(ctx context.Context, manager *stationruntime.Manager) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
@@ -221,7 +241,7 @@ func Run(ctx context.Context) error {
 	if err := pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) }); err != nil {
 		log.Printf("pool: %v", err)
 	}
-	bootID, err := stationBootID(stations)
+	bootID, err := waitStationBootID(ctx, stations)
 	if err != nil {
 		return err
 	}
