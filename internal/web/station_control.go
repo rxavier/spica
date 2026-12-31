@@ -22,7 +22,6 @@ import (
 	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
-	"github.com/rxavier/spica/internal/synthetic"
 	"github.com/rxavier/spica/internal/tags"
 )
 
@@ -31,9 +30,6 @@ type controlError struct{ msg string }
 func (e *controlError) Error() string { return e.msg }
 
 func currentTrackID(st *config.Station) (string, error) {
-	if synthetic.IsSynthetic(st) {
-		return synthetic.CurrentTrackID(st), nil
-	}
 	if now := NowPlaying(st); now != nil {
 		if id := pyStr(now["track_id"]); id != "" {
 			return id, nil
@@ -254,13 +250,6 @@ func controlDirectiveLocked(st *config.Station, kind, direction string) (*direct
 	next := directive.State{
 		Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize,
 	}
-	if synthetic.IsSynthetic(st) {
-		saved, err := directive.Save(st, next)
-		if err != nil {
-			return nil, err
-		}
-		return &saved, nil
-	}
 	pending := mixer.PendingURIs(st)
 	if pending == nil {
 		return nil, errors.New("could not read the waiting mixer queue")
@@ -381,15 +370,6 @@ func queuedTrackPick(st *config.Station, id string) *picker.Pick {
 	return &picker.Pick{Track: row, Reason: "Queued"}
 }
 
-func syntheticControlError(err error) error {
-	if errors.Is(err, synthetic.ErrNotSynthetic) ||
-		errors.Is(err, synthetic.ErrNothingPlayable) ||
-		errors.Is(err, synthetic.ErrDirectiveUnavailable) {
-		return &controlError{err.Error()}
-	}
-	return err
-}
-
 func restoreQueueState(st *config.Station, localURI, localLabel string, waitingBefore []string) {
 	if err := queue.Clear(st); err != nil {
 		log.Printf("[%s] restore queue: %v", st.ID, err)
@@ -417,15 +397,6 @@ func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
 			pick.Reason = res.Reason
 		}
 		return skipOutcome{Pick: pick, Queued: res.Queued, Cut: res.Cut}, nil
-	}
-	if synthetic.IsSynthetic(st) {
-		// A synthetic station has no mixer waiting queue; its clock is off air
-		// and SkipNow picks the next track fresh under any active directive.
-		pick, err := synthetic.SkipNowLocked(st)
-		if err != nil {
-			return skipOutcome{}, syntheticControlError(err)
-		}
-		return skipOutcome{Pick: pick, Cut: true}, nil
 	}
 	if err := plays.SyncNow(st); err != nil {
 		return skipOutcome{}, err
@@ -667,24 +638,6 @@ func applyDirectiveControl(st *config.Station, kind, direction string, skip bool
 	direction, err := validateDirectiveRequest(kind, direction)
 	if err != nil {
 		return skipOutcome{}, err
-	}
-	if synthetic.IsSynthetic(st) {
-		ref, err := currentTrackID(st)
-		if err != nil {
-			return skipOutcome{}, err
-		}
-		if ref == "" {
-			return skipOutcome{}, &controlError{"nothing is on air"}
-		}
-		if err := validateDirectiveReference(st, kind, ref); err != nil {
-			return skipOutcome{}, err
-		}
-		next := directive.State{Kind: kind, Direction: direction, ReferenceID: ref, Remaining: picker.ContextSize}
-		pick, err := synthetic.ApplyDirectiveSkipLocked(st, next)
-		if err != nil {
-			return skipOutcome{}, syntheticControlError(err)
-		}
-		return skipOutcome{Pick: pick, Cut: true}, nil
 	}
 	return controlDirectiveSkipLiveLocked(st, kind, direction)
 }
