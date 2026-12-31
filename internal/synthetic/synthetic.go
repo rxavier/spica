@@ -742,6 +742,11 @@ func GoLive(st *config.Station, codec string) bool {
 			Logf("[%s] synthetic handoff second clear waiting failed", st.ID)
 		}
 	}
+	if !mixer.FlushAndSkip(st) {
+		Logf("[%s] synthetic handoff could not clear the stale source", st.ID)
+		discardHandoff(st)
+		return false
+	}
 	before := mixer.AllRIDs()
 	if _, err := queue.Replace(st, uri, e.Line); err != nil {
 		Logf("[%s] synthetic handoff could not queue: %v", st.ID, err)

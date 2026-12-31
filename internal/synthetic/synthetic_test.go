@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -167,6 +168,128 @@ func TestGoLiveMarksARunningStationRecentlyLive(t *testing.T) {
 	}
 	if e := entryFor(st); e.Mode != "live" || e.LiveAt != 1000 {
 		t.Fatalf("state after GoLive = %+v", e)
+	}
+}
+
+func TestGoLiveClearsStaleSyntheticSourceBeforeHandoff(t *testing.T) {
+	dir := t.TempDir()
+	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
+	oldTelnet := config.LiqTelnet
+	oldNow := nowFn
+	config.StateDir = dir
+	config.ConfigDir = filepath.Join(dir, "config")
+	config.Analysis = false
+	nowFn = func() time.Time { return time.Unix(1000, 0) }
+	t.Cleanup(func() {
+		mixer.CloseSession()
+		Reset()
+		state.Reset()
+		config.StateDir, config.ConfigDir, config.Analysis = oldState, oldConfig, oldAnalysis
+		config.LiqTelnet = oldTelnet
+		nowFn = oldNow
+	})
+	Reset()
+	state.Reset()
+	st := &config.Station{ID: "s", Name: "S", StreamSet: []string{"mp3"}}
+	storeState("s", stateEntry{
+		Mode:      "synth",
+		TrackID:   "t1",
+		URI:       "http://n/stream?id=t1",
+		Line:      "A - One",
+		StartedAt: 800,
+		Duration:  300,
+	})
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var lines []string
+	flushed := false
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					mu.Lock()
+					lines = append(lines, line)
+					mu.Unlock()
+					reply := "Done"
+					switch line {
+					case "q_s.flush_and_skip":
+						mu.Lock()
+						flushed = true
+						mu.Unlock()
+					case "q_s.queue":
+						reply = ""
+					case "request.all":
+						if _, err := os.Stat(st.QueueFile()); err == nil {
+							reply = "7 9"
+						} else {
+							reply = "7"
+						}
+					case "request.metadata 9":
+						data, err := os.ReadFile(st.QueueFile())
+						if err != nil {
+							reply = ""
+							break
+						}
+						uri := strings.TrimSpace(string(data))
+						uri = strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(uri)
+						reply = `initial_uri="` + uri + `" status="ready"`
+					case "live_line_s":
+						mu.Lock()
+						ok := flushed
+						mu.Unlock()
+						if ok {
+							reply = "A - One\tt1"
+						} else {
+							reply = "Old - Track\told"
+						}
+					}
+					if _, err := c.Write([]byte(reply + "\r\nEND\r\n")); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	config.LiqTelnet = ln.Addr().String()
+	mixer.CloseSession()
+	if !GoLive(st, "mp3") {
+		t.Fatal("GoLive failed to take over after an idle stop")
+	}
+	if e := entryFor(st); e.Mode != "live" || e.LiveAt != 1000 {
+		t.Fatalf("state after GoLive = %+v", e)
+	}
+	mu.Lock()
+	got := append([]string(nil), lines...)
+	mu.Unlock()
+	flushAt, stageAt := -1, -1
+	for i, line := range got {
+		switch line {
+		case "q_s.flush_and_skip":
+			flushAt = i
+		case "stage_s.start":
+			stageAt = i
+		case "stage_s.skip":
+			t.Fatalf("handoff skipped the stage: %v", got)
+		}
+	}
+	if flushAt < 0 || stageAt < 0 || flushAt > stageAt {
+		t.Fatalf("expected queue flush before stage start, got %v", got)
 	}
 }
 
