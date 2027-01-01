@@ -249,7 +249,7 @@ func Run(ctx context.Context) error {
 	for _, st := range stations {
 		specs = append(specs, stationruntime.Spec{
 			Station: st,
-			Port:    station.MixerPort{StationID: st.ID},
+			Port:    station.MixerPort{StationID: st.ID, Station: st},
 			BootID:  bootID,
 			Events:  &stationruntime.LegacyEvents{Station: st, Logf: func(message string) { log.Print(message) }},
 		})

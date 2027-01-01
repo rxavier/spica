@@ -135,6 +135,47 @@ func TestMixerPortAttachWaitsForObservedToken(t *testing.T) {
 	}
 }
 
+func TestMixerPortAttachAppliesOffsetAndHandoffCue(t *testing.T) {
+	lines, addr := startStationFake(t, func(_ int, line string) string {
+		if strings.HasPrefix(line, "ctl_s attach|") {
+			return stationControlReply("ok", 4, "boot-1", "s:4", "s", "s:4", "s", "", 0, true, 0, "")
+		}
+		if line == "ctl_s status" {
+			return stationControlReply("ok", 4, "boot-1", "s:4", "s", "s:4", "s", "A - B", 0, true, 0, "")
+		}
+		return stationControlReply("error", 0, "", "", "", "", "", "", 0, false, 0, "unexpected")
+	})
+	setStationMixer(t, addr)
+	port := MixerPort{StationID: "s", Timeout: time.Second}
+	res := port.Attach(context.Background(), AttachRequest{
+		Generation: 4, BootID: "boot-1", Token: "s:4",
+		Slot:   Slot{ID: "s", TrackID: "t1", URI: "annotate:liq_track_id=\"t1\":http://example/raw", BaseURI: "http://example/raw"},
+		Offset: 2500 * time.Millisecond,
+		Codecs: []string{"mp3"},
+	})
+	if res.Err != "" || res.Dirty {
+		t.Fatalf("attach result = %+v", res)
+	}
+	var attachLine string
+	for _, line := range lines() {
+		if strings.HasPrefix(line, "ctl_s attach|") {
+			attachLine = line
+		}
+	}
+	parts := strings.Split(strings.TrimPrefix(attachLine, "ctl_s "), "|")
+	rawURI, err := base64.StdEncoding.DecodeString(parts[5])
+	if err != nil {
+		t.Fatal(err)
+	}
+	uri := string(rawURI)
+	if !strings.Contains(uri, "liq_cue_in=2.5") || !strings.Contains(uri, `liq_handoff="1"`) {
+		t.Fatalf("mid-song attach URI missing handoff offset: %q", uri)
+	}
+	if !strings.Contains(uri, `liq_track_id="t1"`) {
+		t.Fatalf("mid-song attach URI missing track id: %q", uri)
+	}
+}
+
 func TestMixerPortAttachRejectionIsDirty(t *testing.T) {
 	_, addr := startStationFake(t, func(_ int, line string) string {
 		return stationControlReply("error", 2, "boot-1", "", "", "", "", "", 0, false, 0, "stale_generation")

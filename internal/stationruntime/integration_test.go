@@ -177,7 +177,7 @@ func TestRealLiquidsoapControlLifecycle(t *testing.T) {
 		IdleGrace:  300 * time.Millisecond,
 		Codecs:     []string{"mp3"},
 	})
-	rt := station.NewRuntime(machine, station.MixerPort{StationID: "it", PollEvery: 20 * time.Millisecond, Timeout: 5 * time.Second},
+	rt := station.NewRuntime(machine, station.MixerPort{StationID: "it", Station: stations[0], PollEvery: 20 * time.Millisecond, Timeout: 5 * time.Second},
 		boot, &itSelector{tracks: []string{"t1", "t2", "t3"}}, time.Now)
 	defer rt.Close()
 	if err := rt.Tick(); err != nil {
