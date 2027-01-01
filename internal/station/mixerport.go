@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/gain"
 	"github.com/rxavier/spica/internal/mixer"
 )
@@ -15,6 +17,7 @@ import (
 // handler commands.
 type MixerPort struct {
 	StationID string
+	Station   *config.Station
 	PollEvery time.Duration
 	Timeout   time.Duration
 }
@@ -34,12 +37,20 @@ func (p MixerPort) Attach(ctx context.Context, req AttachRequest) AttachResult {
 		return AttachResult{BootID: req.BootID, Generation: req.Generation, Err: err.Error(), Dirty: true}
 	}
 	codecs := req.Codecs
+	uri := req.Slot.URI
+	if req.Offset > 0 {
+		base := req.Slot.BaseURI
+		if base == "" {
+			base = req.Slot.URI
+		}
+		uri = cues.ForHandoffURI(p.Station, req.Slot.TrackID, base, req.Offset.Seconds())
+	}
 	cmd := mixer.StationAttachCommand{
 		Generation: req.Generation,
 		BootID:     req.BootID,
 		Token:      req.Token,
 		SlotID:     string(req.Slot.ID),
-		URI:        annotateTokenURI(req.Slot.URI, string(req.Slot.ID), req.Token),
+		URI:        annotateTokenURI(uri, string(req.Slot.ID), req.Token),
 		Codecs:     codecs,
 	}
 	status, err := mixer.StationAttach(p.StationID, cmd)

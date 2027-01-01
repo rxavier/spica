@@ -131,6 +131,7 @@ func slotForTrack(st *config.Station, track *model.Track, reason string) station
 	return station.Slot{
 		TrackID: track.ID,
 		URI:     cues.ForQueueURI(st, track.ID, track.URI),
+		BaseURI: track.URI,
 		Reason:  reason,
 		Cue:     cueSnapshot(st, track),
 	}

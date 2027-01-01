@@ -69,6 +69,7 @@ type Slot struct {
 	ID                  SlotID
 	TrackID             string
 	URI                 string
+	BaseURI             string
 	Origin              Origin
 	Reason              string
 	DegradedReason      string
