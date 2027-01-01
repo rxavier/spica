@@ -42,7 +42,6 @@ type Reading struct {
 type State struct {
 	mu        sync.Mutex
 	lastHeard map[string]float64
-	stopped   map[string]bool
 	sessions  map[string]map[string]*relaySession
 }
 
@@ -50,7 +49,6 @@ type State struct {
 func NewState() *State {
 	return &State{
 		lastHeard: make(map[string]float64),
-		stopped:   make(map[string]bool),
 		sessions:  make(map[string]map[string]*relaySession),
 	}
 }
@@ -60,7 +58,6 @@ func (s *State) Reset() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastHeard = make(map[string]float64)
-	s.stopped = make(map[string]bool)
 	s.sessions = make(map[string]map[string]*relaySession)
 }
 
@@ -68,22 +65,10 @@ func nowSeconds() float64 {
 	return float64(time.Now().UnixNano()) / 1e9
 }
 
-// Heard records a fresh browser heartbeat for a station unless the listener
-// explicitly stopped playback.
+// Heard records a fresh browser heartbeat for a station.
 func (s *State) Heard(stationID string) {
 	s.mu.Lock()
-	if !s.stopped[stationID] {
-		s.lastHeard[stationID] = nowSeconds()
-	}
-	s.mu.Unlock()
-}
-
-// Stopped records an explicit client stop and suppresses stale heartbeats until
-// a new relay/play starts.
-func (s *State) Stopped(stationID string) {
-	s.mu.Lock()
-	s.stopped[stationID] = true
-	delete(s.lastHeard, stationID)
+	s.lastHeard[stationID] = nowSeconds()
 	s.mu.Unlock()
 }
 
@@ -110,7 +95,6 @@ func (s *State) RelayOpen(stationID, userAgent string) string {
 	}
 	token := hex.EncodeToString(raw[:])
 	s.mu.Lock()
-	delete(s.stopped, stationID)
 	sessions := s.sessions[stationID]
 	if sessions == nil {
 		sessions = make(map[string]*relaySession)
@@ -172,7 +156,7 @@ func (s *State) Report(stationID string, mountListeners int) Reading {
 	if s.HeartbeatAge(stationID) <= HeartbeatS {
 		return Reading{Listening: true, Reason: "listening (page open)"}
 	}
-	if summary.Reading > 0 {
+	if summary.Players > 0 {
 		return Reading{Listening: true, Reason: "listening (player connected)"}
 	}
 	if external > 0 {
@@ -230,9 +214,6 @@ func Listening(stationID string, mountListeners int) bool {
 func Reason(stationID string, mountListeners int) string {
 	return defaultState.Reason(stationID, mountListeners)
 }
-
-// Stopped records an explicit client stop in the package-wide state.
-func Stopped(stationID string) { defaultState.Stopped(stationID) }
 
 // Reset clears the package-wide state.
 func Reset() { defaultState.Reset() }

@@ -158,45 +158,39 @@ extra top-k seats and the relaxed artist guard/penalty below.
 
 ## Live guards (hard exclusions)
 
-Guards are built from the station runtime snapshot (`internal/station`) and applied
-through `internal/picker/memory.go`. The runtime is the single owner of slots, airings
-and selections; the legacy ledger fallback remains only for older non-runtime paths.
-
-Hard guards use **all-origin airing recency**: slots that actually started on the
-station clock, the current slot, and committed/dispatched queued slots. Rotation,
-off-air picks and slots skipped after starting remain in the hard-guard window;
-slots cancelled before starting do not. The current and every queued track are blocked
-at every rung of the relaxation ladder in both picker and fallback-rotation modes.
-
-**Picker selection budgets** count only committed picker and directive selections, in
-selection order. Rotation does not consume picker budgets or directive steps.
-Cancelled-before-start selections and selections skipped after airing are removed from
-soft budgets/context; a displaced queued selection refunds its directive step and pool
-rotation. **Acoustic context** walks the newest contiguous non-skipped airings
-regardless of origin, including the current slot once; rotation is real context and the
-chain does not skip over it to reach an older picker slot.
+Guards are built from the play ledger and the live mixer queue
+(`internal/picker/memory.go`). Picker picks and fallback rotations keep
+**separate histories**: a picker entry counts as a pick when its `source` is
+`"picker"` or empty, and a fallback-rotation entry counts as a rotation when its
+`source` is `"fallback_rotation"`. Picker guard windows count picker picks plus
+the ledger entry marked `boundary: true` (the track that was on air when a
+listener joined live), even when that entry came from fallback rotation;
+rotation guard windows count only rotation airings. The newest play entry is the
+**current track**, whatever its source, and all queued track ids come from the
+mixer queue; those boundary guards block both modes.
 
 The full guard set blocks:
 
-- **Track ids:** the last `track_window` started airings in the shared recency window,
-  the current track, and every queued track.
+- **Track ids:** the last `track_window` tracked airings of that mode, the current
+  track, and every queued track.
 - **Artists:** the artists of the last `artist_window` tracked airings before the
-  current track, the current track's artist (or, if the track left the index, the artist
-  name recorded in the entry), and artists of all queued tracks. With
+  current track, the current track's artist (or, if the track left the index, the
+  artist name recorded in the ledger), and artists of all queued tracks. With
   `weight_artists_by_catalog` on, picker selection and fallback rotation use each
   artist's window `clamp(round(artist_window / sqrt(w)), 1, artist_window)`;
-  below-average artists keep the full window. The rotation pool ordering uses the same
-  per-artist cooldown.
+  below-average artists keep the full window. The rotation pool ordering uses the
+  same per-artist cooldown.
 - **Albums:** the current track's album and the first queued track's album.
 
-Artist matching uses the normalised record artist key. An empty component is ignored
-(a track with no album id or artist key is not blocked by that component).
+Artist matching uses the normalised record artist key. An empty component is
+ignored (a track with no album id or artist key is not blocked by that
+component).
 
-Fallback rotation selection reuses the same guard ladder and pool order: it scans the
-rotation pool in order for the first track the guards allow, then relaxes the windows
-when nothing remains. Rotation tracks are queued by the picker like any other pick;
-the mixer has no library source of its own, so a picker that cannot supply a track
-leaves the station silent until it recovers.
+Fallback rotation selection reuses the same guard ladder and pool order: it scans
+the rotation pool in order for the first track the rotation guards allow, then
+relaxes the windows when nothing remains. Rotation tracks are queued by the picker
+like any other pick; the mixer has no library source of its own, so a picker that
+cannot supply a track leaves the station silent until it recovers.
 
 ### Guard relaxation ladder
 

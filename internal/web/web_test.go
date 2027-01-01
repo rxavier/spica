@@ -37,6 +37,7 @@ import (
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/synthetic"
 	"golang.org/x/crypto/bcrypt"
 )
 
@@ -96,12 +97,14 @@ func setupWeb(t *testing.T, stations string) *env {
 	state.Reset()
 	genres.ResetCache()
 	presence.Reset()
+	synthetic.Reset()
 	subsonic.ResetSalt()
 	air.LastClear()
 	t.Cleanup(func() {
 		state.Reset()
 		genres.ResetCache()
 		presence.Reset()
+		synthetic.Reset()
 		air.LastClear()
 		config.StateDir, config.ConfigDir = oldState, oldConfig
 		config.SessionSecretFile, config.PublicURL = oldSecret, oldPublic

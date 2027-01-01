@@ -311,9 +311,6 @@
   }
 
   function stop() {
-    if (current) {
-      fetch("/s/" + current + "/stop", { method: "POST", keepalive: true }).catch(() => {});
-    }
     attempt++;
     playing = false;
     wanted = false;

@@ -372,43 +372,6 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 	return nil
 }
 
-// UnrecordPick removes the newest pick-ledger entry when it matches trackID.
-// It refunds a selection that was displaced before it aired.
-func UnrecordPick(station *config.Station, trackID string) error {
-	if trackID == "" {
-		return nil
-	}
-	picksLock.Lock()
-	defer picksLock.Unlock()
-	path := station.PicksFile()
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil
-		}
-		return err
-	}
-	lines := bytes.Split(bytes.TrimRight(data, "\n"), []byte("\n"))
-	if len(lines) == 0 {
-		return nil
-	}
-	last := lines[len(lines)-1]
-	var entry pickEntry
-	if err := json.Unmarshal(last, &entry); err != nil || entry.ID != trackID {
-		return nil
-	}
-	lines = lines[:len(lines)-1]
-	var out bytes.Buffer
-	for _, line := range lines {
-		if len(line) == 0 {
-			continue
-		}
-		out.Write(line)
-		out.WriteByte('\n')
-	}
-	return atomic.Write(path, out.String(), nil)
-}
-
 func editHistory(station *config.Station, edit func(lines [][]byte) (bool, error)) error {
 	historyLock.Lock()
 	defer historyLock.Unlock()

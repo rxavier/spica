@@ -5,23 +5,22 @@ package app
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log"
+	"math/rand"
 	"net/http"
 	"os"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/bootstrap"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/db"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
-	"github.com/rxavier/spica/internal/ledger"
-	"github.com/rxavier/spica/internal/liqgen"
 	"github.com/rxavier/spica/internal/mixer"
-	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/plays"
@@ -29,8 +28,8 @@ import (
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
-	"github.com/rxavier/spica/internal/station"
-	"github.com/rxavier/spica/internal/stationruntime"
+	"github.com/rxavier/spica/internal/subsonic"
+	"github.com/rxavier/spica/internal/synthetic"
 	"github.com/rxavier/spica/internal/web"
 )
 
@@ -81,9 +80,45 @@ func Wire() {
 }
 
 var (
+	quietMu    sync.Mutex
+	quietSince = map[string]time.Time{}
 	indexMu    sync.Mutex
 	indexStamp string
+	loopRNG    = rand.New(rand.NewSource(time.Now().UnixNano()))
 )
+
+func closeIfSilent(st *config.Station, states map[string]icecast.MountState) map[string]bool {
+	stopped := map[string]bool{}
+	now := time.Now()
+	for _, codec := range st.StreamSet {
+		mount := st.MountFor(codec)
+		key := st.ID + "/" + codec
+		stateMount, ok := states[mount]
+		if !ok || stateMount.Listeners > 0 {
+			quietMu.Lock()
+			delete(quietSince, key)
+			quietMu.Unlock()
+			continue
+		}
+		quietMu.Lock()
+		since, seen := quietSince[key]
+		if !seen {
+			since = now
+			quietSince[key] = now
+		}
+		quietMu.Unlock()
+		if now.Sub(since) >= time.Duration(config.IdleStopS)*time.Second {
+			if mixer.Stop(st, codec) {
+				log.Printf("[%s] closed %s after %ds without listeners", st.ID, codec, config.IdleStopS)
+				stopped[mount] = true
+			}
+			quietMu.Lock()
+			delete(quietSince, key)
+			quietMu.Unlock()
+		}
+	}
+	return stopped
+}
 
 func loop(ctx context.Context) {
 	for {
@@ -104,6 +139,13 @@ func loop(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
+		case <-synthetic.Wake():
+			if !timer.Stop() {
+				select {
+				case <-timer.C:
+				default:
+				}
+			}
 		}
 	}
 }
@@ -119,44 +161,175 @@ func runLoopIteration() {
 		indexStamp = stamp
 	}
 	indexMu.Unlock()
-}
-
-func stationBootID(stations []*config.Station) (string, error) {
-	var last error
+	stations, err := state.Stations()
+	if err != nil {
+		log.Printf("loop error: %v", err)
+		return
+	}
+	lib, err := state.Library()
+	if err != nil {
+		log.Printf("loop error: %v", err)
+		return
+	}
 	for _, st := range stations {
-		status, err := mixer.StationControlStatusFor(st.ID)
-		if err == nil && status.BootID != "" {
-			return status.BootID, nil
-		}
-		last = err
-	}
-	if last == nil {
-		last = errors.New("no stations configured")
-	}
-	return "", fmt.Errorf("mixer station control unavailable (regenerate spica.liq and restart the mixer): %w", last)
-}
-
-func waitStationBootID(ctx context.Context, stations []*config.Station) (string, error) {
-	deadline := time.Now().Add(20 * time.Second)
-	var last error
-	for {
-		bootID, err := stationBootID(stations)
-		if err == nil {
-			return bootID, nil
-		}
-		last = err
-		if time.Now().After(deadline) {
-			return "", last
-		}
-		select {
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-time.After(500 * time.Millisecond):
-		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					log.Printf("[%s] loop station error: %v", st.ID, r)
+				}
+			}()
+			runStationIteration(st, lib)
+		}()
 	}
 }
 
-func runtimeLoop(ctx context.Context, manager *stationruntime.Manager) {
+func runStationIteration(st *config.Station, lib *picker.Library) {
+	states := icecast.ListenStates()
+	snapshotCurrent := icecast.SnapshotIsCurrent()
+	if _, err := os.Stat(st.NowFile()); err == nil {
+		if err := func() error {
+			unlock := state.LockStation(st.ID)
+			defer unlock()
+			return plays.SyncNow(st)
+		}(); err != nil {
+			log.Printf("[%s] record now lines: %v", st.ID, err)
+		}
+	} else {
+		observing := ""
+		if _, ms, ok := icecast.LiveMount(states, st); ok {
+			observing = ms.Title
+		}
+		func() {
+			unlock := state.LockStation(st.ID)
+			defer unlock()
+			plays.Observe(st, observing)
+		}()
+	}
+	stopped := closeIfSilent(st, states)
+	if !synthetic.IsSynthetic(st) {
+		remaining := false
+		for _, m := range st.Mounts() {
+			if !stopped[m] {
+				if _, ok := states[m]; ok {
+					remaining = true
+				}
+			}
+		}
+		offAir := len(stopped) > 0 && !remaining
+		_, _, live := icecast.LiveMount(states, st)
+		if !offAir && snapshotCurrent && !live && !synthetic.RecentlyLive(st, 5.0) {
+			offAir = true
+		}
+		if offAir {
+			synthetic.Enter(st)
+		}
+	}
+	if synthetic.IsSynthetic(st) {
+		air.LastUpdate(st.ID, map[string]any{"listeners": 0, "why": "off air — synthetic clock"})
+		return
+	}
+	unlock := state.LockStation(st.ID)
+	defer unlock()
+	if queue.Queued(st) != "" {
+		return
+	}
+	n := icecast.TotalListeners(states, st)
+	_, _, live := icecast.LiveMount(states, st)
+	allowPick := true
+	if !st.AlwaysPickVal {
+		if !live {
+			air.LastUpdate(st.ID, map[string]any{"why": "off air — no mount"})
+			return
+		}
+		report := presence.Report(st.ID, n)
+		if !report.Listening {
+			air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": report.Reason})
+			allowPick = false
+		}
+	}
+	waiting := mixer.PendingURIs(st)
+	queuedIDs := []string{}
+	if waiting == nil {
+		last := air.LastGet(st.ID)
+		pushed, _ := last["pushed"].(float64)
+		if pushed != 0 && float64(time.Now().UnixNano())/1e9-pushed < float64(config.PickCooldown) {
+			return
+		}
+	} else {
+		if len(waiting) >= config.KeepAhead {
+			return
+		}
+		for _, uri := range waiting {
+			if id := subsonic.SongID(uri); id != "" {
+				queuedIDs = append(queuedIDs, id)
+			}
+		}
+	}
+	if allowPick {
+		dir, err := directive.Load(st)
+		if err != nil {
+			log.Printf("[%s] load directive: %v", st.ID, err)
+		}
+		var pickOpts *picker.PickOptions
+		if dir != nil {
+			pickOpts = &picker.PickOptions{Directive: dir}
+		}
+		p, err := picker.PickNextWithOptions(lib, st, loopRNG, nil, queuedIDs, true, func(s string) { log.Print(s) }, pickOpts)
+		if err != nil {
+			log.Printf("[%s] pick failed: %v", st.ID, err)
+		}
+		if err == nil && p != nil {
+			aired := air.AirPick(st, air.Pick{Track: p.Track, Reason: p.Reason, Detail: p.Detail()}, false, func(s string) { log.Print(s) })
+			if !aired.OK {
+				air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": aired.Why})
+				log.Printf("[%s] dropped a pick: %s is already waiting", st.ID, queue.Queued(st))
+				return
+			}
+			if p.DirectiveUnusable && dir != nil {
+				if err := directive.Clear(st); err != nil {
+					log.Printf("[%s] clear unusable directive: %v", st.ID, err)
+				}
+			} else if dir != nil && p.DirectiveApplied {
+				if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
+					log.Printf("[%s] advance directive: %v", st.ID, err)
+				}
+			}
+			reason := p.Reason
+			if len(reason) > 60 {
+				reason = reason[:60]
+			}
+			log.Printf("[%s] queued %s — %s (%s)", st.ID, p.Track.Title, p.Track.Artist, reason)
+			return
+		}
+		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — rotation continues"})
+	}
+	if !live && !st.AlwaysPickVal {
+		return
+	}
+	queueGuardedRotation(st, lib, n)
+}
+
+func queueGuardedRotation(st *config.Station, lib *picker.Library, listeners int) {
+	track, err := pool.SelectRotation(st, lib)
+	if err != nil {
+		air.LastUpdate(st.ID, map[string]any{"listeners": listeners, "why": "rotation selection failed"})
+		log.Printf("[%s] select rotation: %v", st.ID, err)
+		return
+	}
+	if track == nil {
+		air.LastUpdate(st.ID, map[string]any{"listeners": listeners, "why": "nothing playable"})
+		return
+	}
+	aired := air.AirRotation(st, track, func(s string) { log.Print(s) })
+	if !aired.OK {
+		air.LastUpdate(st.ID, map[string]any{"listeners": listeners, "why": aired.Why})
+		log.Printf("[%s] dropped rotation %s — %s: %s", st.ID, track.Title, track.Artist, aired.Why)
+		return
+	}
+	log.Printf("[%s] queued rotation %s — %s", st.ID, track.Title, track.Artist)
+}
+
+func syntheticLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	for {
@@ -164,27 +337,14 @@ func runtimeLoop(ctx context.Context, manager *stationruntime.Manager) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			stations, err := state.Stations()
-			if err != nil {
-				log.Printf("runtime loop: load stations: %v", err)
-				continue
-			}
-			// An unreachable or stale Icecast snapshot is unknown, not zero
-			// listeners. Keep the last known demand until a fresh snapshot arrives
-			// so an outage cannot start or expire the idle-detach lease.
-			if icecast.SnapshotIsCurrent() {
-				states := icecast.ListenStates()
-				for _, st := range stations {
-					listeners := icecast.TotalListeners(states, st)
-					report := presence.Report(st.ID, listeners)
-					if err := manager.Listen(st.ID, report.Listening); err != nil {
-						log.Printf("[%s] runtime demand: %v", st.ID, err)
+			func() {
+				defer func() {
+					if r := recover(); r != nil {
+						log.Printf("synthetic clock error: %v", r)
 					}
-				}
-			}
-			if err := manager.Tick(); err != nil {
-				log.Printf("station runtime tick: %v", err)
-			}
+				}()
+				synthetic.TickAll()
+			}()
 		}
 	}
 }
@@ -195,100 +355,8 @@ func syncModels() {
 	}
 }
 
-// startupAdoption inspects live mixer sources before the first runtime tick.
-// A healthy matching source is adopted without cutting listeners; stale or
-// unrecognizable sources are cleaned instead of being ignored.
-func startupAdoption(stations []*config.Station, now time.Time) (map[string]*stationruntime.Adoption, string) {
-	adopted := make(map[string]*stationruntime.Adoption)
-	var bootID string
-	for _, st := range stations {
-		status, err := mixer.StationControlStatusFor(st.ID)
-		if status.BootID != "" && bootID == "" {
-			bootID = status.BootID
-		}
-		if err != nil {
-			continue
-		}
-		if status.BootID != "" && bootID == "" {
-			bootID = status.BootID
-		}
-		if status.Token == "" && status.QueueLen == 0 {
-			continue
-		}
-		if status.Token == "" {
-			if _, cerr := mixer.StationClearWaiting(st.ID, status.Generation+1, status.BootID, ""); cerr != nil {
-				log.Printf("startup: clear stale waiting requests for %s: %v", st.ID, cerr)
-			}
-			continue
-		}
-		if !status.Current {
-			log.Printf("startup: mixer source for %s is attached but has no current request; detaching", st.ID)
-			if _, derr := mixer.StationDetach(st.ID, status.Generation+1, status.BootID); derr != nil {
-				log.Printf("startup: detach idle source for %s: %v", st.ID, derr)
-			}
-			continue
-		}
-		trackID, _, _ := queue.SplitNowLine(status.LastLine)
-		slotID := status.ObservedSlot
-		if slotID == "" {
-			slotID = status.SlotID
-		}
-		var row *model.Track
-		if trackID != "" {
-			if found, ferr := state.FindTrackByID(trackID); ferr == nil {
-				row = found
-			}
-		}
-		if row == nil || slotID == "" {
-			reason := fmt.Sprintf("cannot adopt live source slot=%q track=%q", slotID, trackID)
-			log.Printf("startup: %s: %s; detaching", st.ID, reason)
-			if _, derr := mixer.StationDetach(st.ID, status.Generation+1, status.BootID); derr != nil {
-				log.Printf("startup: detach stale source for %s: %v", st.ID, derr)
-			}
-			continue
-		}
-		gen := status.Generation
-		if status.QueueLen > 0 {
-			cleared, cerr := mixer.StationClearWaiting(st.ID, gen+1, status.BootID, "")
-			if cerr != nil {
-				log.Printf("startup: clear waiting queue for adopted %s: %v; detaching", st.ID, cerr)
-				_, _ = mixer.StationDetach(st.ID, gen+2, status.BootID)
-				continue
-			}
-			gen = cleared.Generation
-		}
-		slot := stationruntime.SlotForTrack(st, row, "Restored")
-		slot.ID = station.SlotID(slotID)
-		slot.Origin = station.OriginPicker
-		if recent, rerr := queue.RecentE(st, 1); rerr == nil && len(recent) > 0 {
-			if source, _ := recent[len(recent)-1]["source"].(string); source == ledger.SourceRotation {
-				slot.Origin = station.OriginRotation
-			}
-		}
-		elapsed := time.Duration(status.Elapsed * float64(time.Second))
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		adopted[st.ID] = &stationruntime.Adoption{
-			Slot:          slot,
-			StartedAt:     now.Add(-elapsed),
-			Offset:        elapsed,
-			BootID:        status.BootID,
-			Token:         status.Token,
-			ObservedToken: status.ObservedToken,
-			Generation:    gen,
-		}
-		log.Printf("startup: adopted live source for %s slot=%s track=%s offset=%s", st.ID, slot.ID, slot.TrackID, elapsed.Round(time.Second))
-	}
-	return adopted, bootID
-}
-
 func staleScriptWarnings(data string) []string {
 	var out []string
-	if strings.Contains(data, "# Generated by `spica liqgen`") &&
-		!strings.Contains(data, fmt.Sprintf("# spica-liqgen-version: %d", liqgen.ScriptVersion)) {
-		out = append(out, "spica.liq is an older generated script; regenerate it and restart the mixer so station control/reset semantics match this release")
-	}
 	if !strings.Contains(data, "enable_autocue_metadata()") {
 		out = append(out, "spica.liq does not enable autocue metadata; regenerate it (save a station or POST /liq) and restart the mixer — otherwise unscanned tracks are not trimmed and Liquidsoap does not honour the picker's cue metadata the same way")
 	}
@@ -335,6 +403,8 @@ func Run(ctx context.Context) error {
 		return err
 	}
 	icecast.StartRefresherContext(ctx)
+	states := icecast.Refresh()
+	confirmed := icecast.SnapshotIsCurrent()
 	stations, err := state.Stations()
 	if err != nil {
 		return err
@@ -342,38 +412,7 @@ func Run(ctx context.Context) error {
 	if err := pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) }); err != nil {
 		log.Printf("pool: %v", err)
 	}
-	adopted, bootID := startupAdoption(stations, time.Now())
-	if bootID == "" {
-		log.Printf("station control unavailable at startup; HTTP is up and the runtime will retry mixer control")
-	}
-	logEvent := func(message string) { log.Print(message) }
-	makeSpec := func(st *config.Station, boot string) stationruntime.Spec {
-		return stationruntime.Spec{
-			Station: st,
-			Port:    station.MixerPort{StationID: st.ID, Station: st},
-			BootID:  boot,
-			Events:  &stationruntime.LegacyEvents{Station: st, Logf: logEvent},
-		}
-	}
-	specs := make([]stationruntime.Spec, 0, len(stations))
-	for _, st := range stations {
-		spec := makeSpec(st, bootID)
-		spec.Adopt = adopted[st.ID]
-		specs = append(specs, spec)
-	}
-	manager, err := stationruntime.NewManager(specs, nil)
-	if err != nil {
-		return err
-	}
-	manager.SetStationFactory(makeSpec)
-	stationruntime.SetDefaultManager(manager)
-	defer func() {
-		stationruntime.SetDefaultManager(nil)
-		manager.Close()
-	}()
-	if err := manager.Tick(); err != nil {
-		log.Printf("station runtime initial tick: %v", err)
-	}
+	synthetic.Startup(stations, states, confirmed)
 	var loops sync.WaitGroup
 	loops.Add(2)
 	go func() {
@@ -382,7 +421,7 @@ func Run(ctx context.Context) error {
 	}()
 	go func() {
 		defer loops.Done()
-		runtimeLoop(ctx, manager)
+		syntheticLoop(ctx)
 	}()
 
 	addr := os.Getenv("SPICA_LISTEN")

@@ -157,7 +157,7 @@ func ContextVectors(lib LibraryView, station *config.Station, embeddings *Embedd
 			ids = append(ids, entryID(entry))
 			continue
 		}
-		if !IsPick(entry) && !IsRuntimeAiring(entry) {
+		if !IsPick(entry) {
 			break
 		}
 		ids = append(ids, entryID(entry))

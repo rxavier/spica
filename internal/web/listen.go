@@ -11,7 +11,7 @@ import (
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/state"
-	"github.com/rxavier/spica/internal/stationruntime"
+	"github.com/rxavier/spica/internal/synthetic"
 )
 
 var icyHeaders = []string{
@@ -174,15 +174,6 @@ func handleHear(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func handleStop(w http.ResponseWriter, r *http.Request) {
-	st, ok := StationOr404(w, r.PathValue("station_id"))
-	if !ok {
-		return
-	}
-	presence.Stopped(st.ID)
-	w.WriteHeader(http.StatusNoContent)
-}
-
 func handleListen(w http.ResponseWriter, r *http.Request) {
 	st, ok := StationOr404(w, r.PathValue("station_id"))
 	if !ok {
@@ -238,17 +229,7 @@ func waitForMount(r *http.Request, mount string) {
 
 func relay(w http.ResponseWriter, r *http.Request, st *config.Station, codec string) {
 	mount := st.MountFor(codec)
-	if err := stationruntime.RequestCodec(st.ID, codec); err != nil {
-		log.Printf("web: request codec %s for %s: %v", codec, st.ID, err)
-	}
-	defer func() {
-		if err := stationruntime.ReleaseCodec(st.ID, codec); err != nil {
-			log.Printf("web: release codec %s for %s: %v", codec, st.ID, err)
-		}
-	}()
-	if _, err := stationruntime.EnsureListening(st.ID); err != nil {
-		log.Printf("web: listen %s: %v", st.ID, err)
-	}
+	synthetic.GoLive(st, codec)
 	waitForMount(r, mount)
 	if r.Context().Err() != nil {
 		return
@@ -327,14 +308,10 @@ func handleStationStart(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusNotFound, st.Name+" does not publish "+stream)
 		return
 	}
+	started := synthetic.GoLive(st, stream)
 	codec := stream
 	if codec == "" {
 		codec = st.StreamSet[0]
-	}
-	started, err := stationruntime.StartStationCodec(st.ID, codec)
-	if err != nil {
-		log.Printf("web: start station %s: %v", st.ID, err)
-		started = false
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": started, "codec": codec})
 }
@@ -357,62 +334,11 @@ func handleStationState(w http.ResponseWriter, r *http.Request) {
 	}
 	_, _, live := icecast.LiveMount(states, st)
 	_, streamLive := states[st.MountFor(chosen)]
-	out := map[string]any{
+	writeJSON(w, http.StatusOK, map[string]any{
 		"live":        live,
 		"listeners":   icecast.TotalListeners(states, st),
 		"stream":      chosen,
 		"stream_live": streamLive,
 		"streams":     StreamStates(st, states),
-	}
-	if rt := runtimeState(st); rt != nil {
-		out["runtime"] = rt
-	}
-	writeJSON(w, http.StatusOK, out)
-}
-
-func runtimeState(st *config.Station) map[string]any {
-	mgr := stationruntime.DefaultManager()
-	if mgr == nil || mgr.Runtime(st.ID) == nil {
-		return nil
-	}
-	d, err := mgr.Diagnostics(st.ID)
-	if err != nil {
-		return map[string]any{"error": err.Error()}
-	}
-	out := map[string]any{
-		"pick":            d.Product.Pick,
-		"listening":       d.Product.Listening,
-		"authority":       string(d.Plan.Authority),
-		"effective":       string(d.Plan.Effective),
-		"degraded_reason": d.Plan.DegradedReason,
-		"picker_error":    d.PickerHealth.LastError,
-		"picker_ok":       d.PickerHealth.OK,
-		"transport_phase": string(d.Transport.Phase),
-		"dirty_reason":    d.Transport.DirtyReason,
-		"transport_error": d.Transport.LastError,
-		"queue_len":       len(d.Queued),
-		"generation":      d.Transport.Generation,
-		"boot_id":         d.Transport.BootID,
-		"active_slot":     string(d.Transport.ActiveSlot),
-		"active_token":    d.Transport.ActiveToken,
-		"grace_till":      d.Demand.GraceTill,
-		"hold":            d.Demand.Hold,
-		"sources":         d.Demand.Sources,
-	}
-	if d.Current != nil {
-		out["current_slot"] = string(d.Current.ID)
-		out["current_track"] = d.Current.TrackID
-		out["current_origin"] = string(d.Current.Origin)
-	}
-	if len(d.Transport.Mounts) > 0 {
-		out["mounts"] = d.Transport.Mounts
-	}
-	if d.Directive != nil && d.Directive.Active() {
-		out["directive"] = map[string]any{
-			"kind":      d.Directive.Kind,
-			"direction": d.Directive.Direction,
-			"remaining": d.Directive.Remaining,
-		}
-	}
-	return out
+	})
 }

@@ -1336,7 +1336,6 @@ func handleAdminStationLogo(w http.ResponseWriter, r *http.Request) {
 		logoBack(w, stationID, "Could not reload stations.", true)
 		return
 	}
-	syncStationRuntimes("station logo")
 	pruneLogos(raw)
 	logoBack(w, stationID, note, false)
 }
