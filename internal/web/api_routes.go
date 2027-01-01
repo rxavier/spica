@@ -88,7 +88,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		}
 		listeners := icecast.TotalListeners(states, st)
 		onAir := ""
-		if stationOnAir(st) {
+		if stationOnAirIn(st, states) {
 			onAir = mountState.Title
 		}
 		var next any
@@ -162,7 +162,7 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	snap := snapshotLive(st, pending, nil)
-	excluded, _ := exclusionState(st, "", pending)
+	excluded := exclusionState(st, "", pending)
 	if id, err := currentTrackID(st); err != nil {
 		apiServerError(w, r, "could not read current track", err)
 		return

@@ -67,6 +67,7 @@ func writeHistoryRows(t *testing.T, e *env, stationID string, rows []map[string]
 
 func TestAdminDirectiveAPIAndQueueControls(t *testing.T) {
 	e := setupWeb(t, twoStations)
+	setTestOnAir(t, map[string]int{"/example.mp3": 1, "/library.mp3": 1})
 	config.LiqTelnet = startTelnet(t, map[string]string{"q_example.queue": " "})
 	conn := e.conn(t)
 	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
@@ -384,8 +385,8 @@ func TestOffAirControlsAreRejectedWithoutMutation(t *testing.T) {
 	}
 	for _, req := range requests {
 		rec := e.do(req.method, req.target, req.body, req.ct, cookie)
-		if rec.Code < 400 || rec.Code >= 500 {
-			t.Fatalf("%s %s off air => %d %s", req.method, req.target, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Fatalf("%s %s off air => %d %s, want 422", req.method, req.target, rec.Code, rec.Body.String())
 		}
 	}
 	afterHistory, err := os.ReadFile(historyPath)
@@ -421,6 +422,29 @@ func TestOffAirControlsAreRejectedWithoutMutation(t *testing.T) {
 	if queuePage.Code != 200 || !strings.Contains(queuePage.Body.String(), "Off air — pick controls") ||
 		!strings.Contains(queuePage.Body.String(), " disabled>Skip now") {
 		t.Fatalf("off-air queue page not disabled: %d %s", queuePage.Code, queuePage.Body.String())
+	}
+}
+
+func TestStatusAndStationListShareOnAirSnapshot(t *testing.T) {
+	e := setupWeb(t, `{"stations":[{"id":"multi","name":"Multi","streams":["mp3","opus"]}]}`)
+	setTestOnAir(t, map[string]int{"/multi.mp3": 0, "/multi.opus": 2})
+	cookie := e.login(t)
+	rec := e.do(http.MethodGet, "/admin/api/status", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("status => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	st := body["stations"].(map[string]any)["multi"].(map[string]any)
+	if intOrZero(st["listeners"]) != 2 || pyStr(st["on_air"]) != "Now Playing" {
+		t.Fatalf("status snapshot mismatch: listeners=%v on_air=%q", st["listeners"], st["on_air"])
+	}
+	list := e.do(http.MethodGet, "/admin/partials/stations", "", "", cookie)
+	if list.Code != 200 || !strings.Contains(list.Body.String(), `<span class="badge in">on air</span>`) ||
+		!strings.Contains(list.Body.String(), `· 2 listeners`) {
+		t.Fatalf("station list snapshot mismatch: %d %s", list.Code, list.Body.String())
 	}
 }
 
@@ -578,7 +602,7 @@ func TestDirectiveWithSkipCutsToItsFirstPick(t *testing.T) {
 	rec := e.do(http.MethodPost, "/admin/stations/example/control",
 		"action=energy&direction=up&skip=1", "application/x-www-form-urlencoded", cookie)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Pick directive set and current track skipped.") ||
-		!strings.Contains(rec.Body.String(), "3 picks left") {
+		!strings.Contains(rec.Body.String(), "4 picks left") {
 		t.Fatalf("directive+skip => %d %s", rec.Code, rec.Body.String())
 	}
 	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
@@ -601,8 +625,13 @@ func TestDirectiveWithSkipCutsToItsFirstPick(t *testing.T) {
 		t.Fatalf("directive pick reason = %v", last["reason"])
 	}
 	dir, err := directive.Load(st)
+	if err != nil || dir == nil || dir.Remaining != picker.ContextSize || dir.ReferenceID != "t0" {
+		t.Fatalf("directive before airing = %+v, %v", dir, err)
+	}
+	plays.Record(st, "ignored\t"+pyStr(last["id"]))
+	dir, err = directive.Load(st)
 	if err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 || dir.ReferenceID != "t0" {
-		t.Fatalf("directive after skip = %+v, %v", dir, err)
+		t.Fatalf("directive after airing = %+v, %v", dir, err)
 	}
 }
 
@@ -682,8 +711,18 @@ func TestDirectiveWithSkipAPIReportsPostSkipDirective(t *testing.T) {
 	if body["cut"] != true || pyStr(body["why"]) != "Energy up" || pyStr(body["id"]) == "" {
 		t.Fatalf("directive+skip API response = %v", body)
 	}
-	if dir == nil || pyStr(dir["reference_id"]) != "t0" || dir["remaining"] != float64(picker.ContextSize-1) {
-		t.Fatalf("directive+skip API directive = %v (want reference t0, remaining %d)", body["directive"], picker.ContextSize-1)
+	if dir == nil || pyStr(dir["reference_id"]) != "t0" || dir["remaining"] != float64(picker.ContextSize) {
+		t.Fatalf("directive+skip API directive before airing = %v (want reference t0, remaining %d)", body["directive"], picker.ContextSize)
+	}
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	plays.Record(st, "ignored\t"+pyStr(body["id"]))
+	loaded, err := directive.Load(st)
+	if err != nil || loaded == nil || loaded.Remaining != picker.ContextSize-1 {
+		t.Fatalf("directive after airing = %+v, %v", loaded, err)
 	}
 }
 
@@ -944,9 +983,8 @@ func TestFreshLiveSkipChargesOnlyAiredDirectivePick(t *testing.T) {
 	if err != nil || dir == nil {
 		t.Fatalf("directive after skip = %+v, %v", dir, err)
 	}
-	if dir.Remaining != picker.ContextSize-1 {
-		t.Fatalf("directive remaining = %d, want %d (only the aired replacement charged)",
-			dir.Remaining, picker.ContextSize-1)
+	if dir.Remaining != picker.ContextSize {
+		t.Fatalf("directive remaining before airing = %d, want %d", dir.Remaining, picker.ContextSize)
 	}
 	history := readHistoryLines(t, filepath.Join(e.state, "history", "example.jsonl"))
 	if history[len(history)-1]["id"] != "t0" || history[len(history)-1]["skipped"] != true {
@@ -954,7 +992,60 @@ func TestFreshLiveSkipChargesOnlyAiredDirectivePick(t *testing.T) {
 	}
 	plays.Record(st, "ignored\t"+pyStr(body["id"]))
 	if dir, err = directive.Load(st); err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 {
-		t.Fatalf("directive after airing = %+v, %v, want no double charge", dir, err)
+		t.Fatalf("directive after airing = %+v, %v, want remaining %d", dir, err, picker.ContextSize-1)
+	}
+}
+
+func TestSkipToQueuedDirectivePickChargesOnAiring(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	addr, _ := startTelnetWithLog(t, map[string]string{
+		"q_example.queue":        "42",
+		"request.metadata 42":    `initial_uri="http://subsonic/rest/stream?id=tqueued"`,
+		"out_example_mp3.status": "on",
+		"out_example_mp3.skip":   "Done",
+	})
+	config.LiqTelnet = addr
+	conn := e.conn(t)
+	seedTrack(t, conn, "t0", "Zero", "Z", "Record", 2019, 200)
+	seedTrack(t, conn, "tqueued", "Queued", "Q", "Record", 2021, 200)
+	writeHistoryRows(t, e, "example", []map[string]any{
+		{"t": "2026-11-24T18:00:00Z", "id": "t0", "title": "Zero", "artist": "Z", "source": "picker", "why": "Ranker"},
+	})
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	saved, err := directive.Save(st, directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirUp,
+		ReferenceID: "tref", Remaining: picker.ContextSize,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := queue.RecordPick(st, "tqueued", "Queued", "Q", "Energy up", "",
+		map[string]any{"directive_generation": saved.Generation}); err != nil {
+		t.Fatal(err)
+	}
+	cookie := e.login(t)
+	rec := e.do(http.MethodPost, "/admin/api/skip/example", "", "", cookie)
+	if rec.Code != 200 {
+		t.Fatalf("skip => %d %s", rec.Code, rec.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["cut"] != true || body["queued"] != true || pyStr(body["id"]) != "tqueued" {
+		t.Fatalf("queued skip response = %v", body)
+	}
+	dir, err := directive.Load(st)
+	if err != nil || dir == nil || dir.Remaining != picker.ContextSize {
+		t.Fatalf("directive before queued pick airs = %+v, %v", dir, err)
+	}
+	plays.Record(st, "ignored\ttqueued")
+	if dir, err = directive.Load(st); err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 {
+		t.Fatalf("directive after queued pick airs = %+v, %v", dir, err)
 	}
 }
 

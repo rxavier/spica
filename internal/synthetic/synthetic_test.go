@@ -481,6 +481,18 @@ func TestGoLiveStageFailureCleansMarkerQueueAndWaiting(t *testing.T) {
 	}
 }
 
+func TestGoLiveRespectsAdvanceBackoff(t *testing.T) {
+	st, _ := setupGoLiveSynth(t)
+	storeState(st.ID, stateEntry{Mode: "synth", RetryAt: 1030})
+	if GoLive(st, "mp3") {
+		t.Fatal("GoLive started while synthetic advance was backing off")
+	}
+	e := entryFor(st)
+	if e.Mode != "synth" || e.RetryAt != 1030 || e.TrackID != "" {
+		t.Fatalf("state after backed-off GoLive = %+v", e)
+	}
+}
+
 func TestTickAllBacksOffAfterAdvanceFailure(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis

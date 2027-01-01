@@ -33,19 +33,11 @@ type State struct {
 }
 
 // AdvanceTarget returns the persisted state to advance after a skip pick, or
-// nil when no directive should be advanced. picked is the copy used to choose
-// the pick; committed is what ReanchorOnSkip returned. A generation change is
-// only accepted when the skip actually re-anchored the directive.
-func AdvanceTarget(previous, picked, committed *State, skipped, previousID string) *State {
-	if previous == nil || picked == nil || committed == nil || !sameCommand(committed, picked) {
-		return nil
-	}
-	reanchored := false
-	if skipped != "" {
-		probe := *previous
-		reanchored = probe.OnSkip(skipped, previousID)
-	}
-	if reanchored != (committed.Generation != previous.Generation) {
+// nil when the directive changed concurrently or no longer applies. picked is
+// the copy used to choose the pick; committed is what ReanchorOnSkip returned.
+func AdvanceTarget(previous, picked, committed *State) *State {
+	if previous == nil || picked == nil || committed == nil ||
+		committed.Generation != previous.Generation || !sameCommand(committed, picked) {
 		return nil
 	}
 	return committed
@@ -205,52 +197,13 @@ func Advance(station *config.Station, generation int64, pickedID string, resetAn
 	return err
 }
 
-type chargedKey struct {
-	station    string
-	track      string
-	generation int64
-}
-
-var (
-	chargedMu    sync.Mutex
-	chargedAired = map[chargedKey]int{}
-)
-
-// MarkCharged records that a directive step was already consumed for the
-// upcoming history entry of track, so recording that airing does not advance
-// the same pick twice.
-func MarkCharged(stationID, trackID string, generation int64) {
-	if stationID == "" || trackID == "" || generation == 0 {
-		return
-	}
-	chargedMu.Lock()
-	chargedAired[chargedKey{stationID, trackID, generation}]++
-	chargedMu.Unlock()
-}
-
-func takeCharged(stationID, trackID string, generation int64) bool {
-	key := chargedKey{stationID, trackID, generation}
-	chargedMu.Lock()
-	defer chargedMu.Unlock()
-	n := chargedAired[key]
-	if n <= 0 {
-		return false
-	}
-	if n == 1 {
-		delete(chargedAired, key)
-	} else {
-		chargedAired[key] = n - 1
-	}
-	return true
-}
-
 // AdvanceForAiring consumes the directive step for the pick that just aired.
 func AdvanceForAiring(station *config.Station, trackID, title string) error {
-	pick, ok := ledger.DirectiveForPick(station, trackID, title)
-	if !ok {
-		return nil
+	pick, ok, err := ledger.DirectiveForPick(station, trackID, title)
+	if err != nil {
+		return err
 	}
-	if takeCharged(station.ID, trackID, pick.Generation) {
+	if !ok {
 		return nil
 	}
 	return Advance(station, pick.Generation, trackID, pick.ResetAnchor)
@@ -293,7 +246,7 @@ func ReanchorOnSkip(station *config.Station, skippedID, previousID string, gener
 	if !state.Active() {
 		return nil, removeLocked(station)
 	}
-	saved, err := saveLocked(station, *state, true)
+	saved, err := saveLocked(station, *state, false)
 	if err != nil {
 		return nil, err
 	}

@@ -346,7 +346,6 @@ func stationListItems() ([]map[string]any, error) {
 					"logo_tag":      stationLogoTag(item),
 					"copy_name":     nextStationCopyName(usedNames, pyStr(item["name"])),
 					"copy_id":       nextStationCopyID(usedIDs, id),
-					"live":          false,
 					"on_air":        false,
 					"listeners":     0,
 					"now":           "",
@@ -362,9 +361,8 @@ func stationListItems() ([]map[string]any, error) {
 			}
 			st = parsed
 		}
-		_, _, live := icecast.LiveMount(states, st)
 		listeners := icecast.TotalListeners(states, st)
-		onAir := stationOnAir(st)
+		onAir := stationOnAirIn(st, states)
 		now := NowPlaying(st, states)
 		artist, song := pyStr(now["artist"]), pyStr(now["song"])
 		if song == "" {
@@ -396,7 +394,6 @@ func stationListItems() ([]map[string]any, error) {
 			"logo_tag":      stationLogoTag(item),
 			"copy_name":     nextStationCopyName(usedNames, pyStr(item["name"])),
 			"copy_id":       nextStationCopyID(usedIDs, id),
-			"live":          live,
 			"on_air":        onAir,
 			"listeners":     listeners,
 			"now":           nowText,

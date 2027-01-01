@@ -14,7 +14,6 @@ import (
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/directive"
-	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/plays"
@@ -70,27 +69,20 @@ func validateDirectiveReference(st *config.Station, kind, ref string) error {
 	return nil
 }
 
-func exclusionState(st *config.Station, ref string, pending []string) (map[string]bool, string) {
+func exclusionState(st *config.Station, ref string, pending []string) map[string]bool {
 	excluded := map[string]bool{}
 	if ref != "" {
 		excluded[ref] = true
 	}
-	queuedID := queue.QueuedID(st)
-	displacedID := queuedID
-	if queuedID != "" {
+	if queuedID := queue.QueuedID(st); queuedID != "" {
 		excluded[queuedID] = true
 	}
 	for _, uri := range pending {
-		id := subsonic.SongID(uri)
-		if id == "" {
-			continue
-		}
-		excluded[id] = true
-		if displacedID == "" {
-			displacedID = id
+		if id := subsonic.SongID(uri); id != "" {
+			excluded[id] = true
 		}
 	}
-	return excluded, displacedID
+	return excluded
 }
 
 func localQueueSnapshot(st *config.Station) (uri, label string) {
@@ -247,7 +239,7 @@ func controlDirectiveLocked(st *config.Station, kind, direction string) (*direct
 		}
 		return &saved, nil
 	}
-	excluded, _ := exclusionState(st, ref, pending)
+	excluded := exclusionState(st, ref, pending)
 	lib, err := state.Library()
 	if err != nil {
 		return nil, err
@@ -404,16 +396,6 @@ func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
 			log.Printf("[%s] skip: mixer did not confirm the skip", st.ID)
 		}
 		if cut {
-			queuedID := subsonic.SongID(queuedURI)
-			if queuedID != "" {
-				if dp, ok := ledger.DirectiveForPick(st, queuedID, ""); ok {
-					if err := directive.Advance(st, dp.Generation, queuedID, dp.ResetAnchor); err != nil {
-						log.Printf("[%s] skip: advance directive: %v", st.ID, err)
-					} else {
-						directive.MarkCharged(st.ID, queuedID, dp.Generation)
-					}
-				}
-			}
 			if skipped != "" {
 				if err := queue.MarkSkipped(st, skipped); err != nil {
 					log.Printf("[%s] skip: mark %s skipped: %v", st.ID, skipped, err)
@@ -423,6 +405,9 @@ func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
 						log.Printf("[%s] skip: reanchor directive: %v", st.ID, rerr)
 					}
 				}
+			}
+			if err := plays.SyncNow(st); err != nil {
+				log.Printf("[%s] skip: sync now: %v", st.ID, err)
 			}
 		}
 		return skipOutcome{Pick: queuedTrackPick(st, subsonic.SongID(queuedURI)), Queued: true, Cut: cut}, nil
@@ -500,20 +485,18 @@ func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
 				committed = reanchored
 			}
 		}
-		advanceDir := directive.AdvanceTarget(dir, pickDir, committed, skipped, previous)
+		advanceDir := directive.AdvanceTarget(dir, pickDir, committed)
 		if pick.DirectiveApplied && advanceDir != nil {
 			detail["directive_generation"] = advanceDir.Generation
 			pick.DirectiveGeneration = advanceDir.Generation
-			if err := directive.Advance(st, advanceDir.Generation, pick.Track.ID, pick.ResetStyleAnchor); err != nil {
-				log.Printf("[%s] skip: advance directive: %v", st.ID, err)
-			} else {
-				directive.MarkCharged(st.ID, pick.Track.ID, advanceDir.Generation)
-			}
 		} else {
 			delete(detail, "directive_generation")
 		}
 	}
 	staged.Commit()
+	if err := plays.SyncNow(st); err != nil {
+		log.Printf("[%s] skip: sync now: %v", st.ID, err)
+	}
 	return skipOutcome{Pick: pick, Cut: true}, nil
 }
 
@@ -545,7 +528,7 @@ func controlDirectiveSkipLiveLocked(st *config.Station, kind, direction string) 
 		return skipOutcome{}, errors.New("could not read the waiting mixer queue")
 	}
 	snap := snapshotLive(st, pending, previousDir)
-	excluded, _ := exclusionState(st, ref, pending)
+	excluded := exclusionState(st, ref, pending)
 	lib, err := state.Library()
 	if err != nil {
 		return skipOutcome{}, err
@@ -588,10 +571,8 @@ func controlDirectiveSkipLiveLocked(st *config.Station, kind, direction string) 
 	if err := queue.MarkSkipped(st, ref); err != nil {
 		log.Printf("[%s] skip: mark %s skipped: %v", st.ID, ref, err)
 	}
-	if err := directive.Advance(st, savedState.Generation, pick.Track.ID, pick.ResetStyleAnchor); err != nil {
-		log.Printf("[%s] skip: advance directive: %v", st.ID, err)
-	} else {
-		directive.MarkCharged(st.ID, pick.Track.ID, savedState.Generation)
+	if err := plays.SyncNow(st); err != nil {
+		log.Printf("[%s] skip: sync now: %v", st.ID, err)
 	}
 	// "Also skip current" pressed during the reference track keeps the
 	// directive anchored to that track rather than the earlier play.

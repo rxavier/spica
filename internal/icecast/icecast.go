@@ -225,6 +225,15 @@ func parseListeners(v any) int {
 	return 0
 }
 
+// Reset clears the cached status snapshot.
+func Reset() {
+	stateMu.Lock()
+	snapshot = map[string]MountState{}
+	fetchedAt = time.Time{}
+	lastRefreshErr = ""
+	stateMu.Unlock()
+}
+
 // ListenStates returns the current snapshot; it never blocks or goes to Icecast.
 func ListenStates() map[string]MountState {
 	stateMu.RLock()

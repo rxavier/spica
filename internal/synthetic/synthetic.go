@@ -550,6 +550,9 @@ func GoLive(st *config.Station, codec string) bool {
 	at := now()
 	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) ||
 		at >= e.StartedAt+float64(e.Duration) {
+		if e.RetryAt > at {
+			return false
+		}
 		if _, err := advance(st, lib, &at); err != nil {
 			Logf("[%s] synthetic advance: %v", st.ID, err)
 			return false

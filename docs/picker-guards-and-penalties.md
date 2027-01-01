@@ -396,10 +396,10 @@ the draw still uses the RNG.
 The station **Queue** tab has admin-only pick controls while the station is on air
 (a live mount with at least one listener); off-air requests are rejected with `422`.
 Directives are persisted per station in `state/directives/<station>.json`, apply to
-the next `ContextSize = 4` picks, and are cleared when the station's encoder stops.
-A directive step is consumed when the pick airs, so replacing a queued pick before it
-airs does not spend a step. Their reference is the track on air when the admin
-pressed the button.
+the next `ContextSize = 4` picker picks, and are cleared when the station has no
+listeners, stops its encoder, or falls back to guarded rotation. A directive step is
+consumed when the pick airs, so replacing a queued pick before it airs does not spend
+a step. Their reference is the track on air when the admin pressed the button.
 
 - **Skip now** cuts the current track and moves to the track already queued next.
   If nothing is queued, it

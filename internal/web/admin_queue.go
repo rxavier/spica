@@ -213,7 +213,7 @@ func buildStationQueueView(st *config.Station, states map[string]icecast.MountSt
 		"now":            NowPlaying(st, states),
 		"next":           queueNextTrack(st),
 		"listeners":      listeners,
-		"on_air":         stationOnAir(st),
+		"on_air":         stationOnAirIn(st, states),
 		"present_reason": presence.Reason(st.ID, listeners),
 		"directive":      currentDirectiveView(st),
 		"stick_picks":    picker.ContextSize,

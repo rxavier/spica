@@ -656,12 +656,12 @@ func LoadStations(path string) ([]*Station, error) {
 
 func EnsureDirs() error {
 	dirs := []string{StateDir}
-	for _, sub := range []string{"pools", "queue", "history", "logs", "now", "directives"} {
+	for _, sub := range []string{"pools", "queue", "history", "logs", "now", "directives", "art", "models", "extract"} {
 		dirs = append(dirs, filepath.Join(StateDir, sub))
 	}
 	for _, dir := range dirs {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+			return fmt.Errorf("state directory %s: %w", dir, err)
 		}
 	}
 	for _, dir := range dirs {

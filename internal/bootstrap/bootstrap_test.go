@@ -150,6 +150,17 @@ func TestStartupWarnsWhenIcecastLacksMountDefaults(t *testing.T) {
 
 func TestEnsureFailsWhenStateDirIsNotWritable(t *testing.T) {
 	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "y")
+	if os.Geteuid() == 0 {
+		oldState := config.StateDir
+		config.StateDir = "/proc/spica-writability-test"
+		t.Cleanup(func() { config.StateDir = oldState })
+		if _, err := Ensure(false); err == nil || !strings.Contains(err.Error(), "state directory") {
+			t.Fatalf("Ensure under read-only /proc = %v, want state-directory error", err)
+		}
+		return
+	}
 	queue := filepath.Join(dir, "queue")
 	if err := os.MkdirAll(queue, 0o755); err != nil {
 		t.Fatal(err)
@@ -158,11 +169,6 @@ func TestEnsureFailsWhenStateDirIsNotWritable(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(queue, 0o755) })
-	if os.Geteuid() == 0 {
-		t.Skip("root can write to read-only directories")
-	}
-	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")
-	t.Setenv("ICECAST_ADMIN_PASSWORD", "y")
 	if _, err := Ensure(false); err == nil || !strings.Contains(err.Error(), "not writable") {
 		t.Fatalf("Ensure with read-only queue dir = %v, want not-writable error", err)
 	}

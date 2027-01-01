@@ -46,7 +46,7 @@
         <div class="station-control-buttons">
           <button type="button" class="danger small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"skip","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Skip now</button>
-          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1" hx-preserve{{if not .on_air}} disabled{{end}}> also skip current (Energy/Style)</label>
+          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1" hx-preserve> also skip current (Energy/Style)</label>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"energy","direction":"up","surface":"list"}' hx-include="#skip-{{.id}}"
                   hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Energy up</button>

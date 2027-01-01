@@ -65,9 +65,9 @@ setup form (with a fresh setup token) and invalidates existing sessions.
 `POST /admin/api/directive/{station}` takes JSON: `{"kind":"energy","direction":"up"}`,
 `{"kind":"energy","direction":"down"}`, `{"kind":"style"}` or `{"kind":"clear"}`.
 Add `"skip": true` to cut the current track to the directive's first pick in the same
-action. Directives are relative to the track on air, apply to the next 4 picks, and
-are cleared when the station's encoder stops. Pick controls require the station to be
-on air; otherwise they return `422`. The same controls are on the station **Queue** tab; see
+action. Directives are relative to the track on air, apply to the next 4 picker picks,
+and are cleared when the station has no listeners, stops its encoder, or falls back to
+guarded rotation. Pick controls require the station to be on air; otherwise they return `422`. The same controls are on the station **Queue** tab; see
 [Operator directives](picker-guards-and-penalties.md#operator-directives).
 
 Job kinds for `POST /admin/api/jobs` include `refresh`, `musicbrainz`, `years`,

@@ -206,11 +206,10 @@ type PickDirective struct {
 
 // DirectiveForPick returns the directive metadata of the newest pick matching
 // the track, if that pick was chosen under a directive.
-func DirectiveForPick(station *config.Station, trackID, title string) (PickDirective, bool) {
+func DirectiveForPick(station *config.Station, trackID, title string) (PickDirective, bool, error) {
 	lines, err := ReadTail(PicksPath(station), 40)
 	if err != nil {
-		log.Printf("ledger: read picks %s: %v", PicksPath(station), err)
-		return PickDirective{}, false
+		return PickDirective{}, false, err
 	}
 	key := names.Norm(title)
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -233,15 +232,15 @@ func DirectiveForPick(station *config.Station, trackID, title string) (PickDirec
 			continue
 		}
 		if entry.Generation == "" {
-			return PickDirective{}, false
+			return PickDirective{}, false, nil
 		}
 		generation, err := entry.Generation.Int64()
 		if err != nil || generation <= 0 {
-			return PickDirective{}, false
+			return PickDirective{}, false, nil
 		}
-		return PickDirective{Generation: generation, ResetAnchor: entry.ResetAnchor}, true
+		return PickDirective{Generation: generation, ResetAnchor: entry.ResetAnchor}, true, nil
 	}
-	return PickDirective{}, false
+	return PickDirective{}, false, nil
 }
 
 // PickForE returns the most recent pick for this track id (or title when no id
