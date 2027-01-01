@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
@@ -89,7 +90,7 @@ func TestSyntheticRotationUsesRotationGuardHistory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	chosen, err := choose(st, lib, nil, "")
+	chosen, err := choose(st, lib)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -293,6 +294,264 @@ func TestGoLiveClearsStaleSyntheticSourceBeforeHandoff(t *testing.T) {
 	}
 }
 
+func startHandoffTelnet(t *testing.T, st *config.Station, stageReply string, onEncoderStart func()) (string, func() []string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+	var mu sync.Mutex
+	var lines []string
+	pending := false
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				r := bufio.NewReader(c)
+				for {
+					line, err := r.ReadString('\n')
+					if err != nil {
+						return
+					}
+					line = strings.TrimRight(line, "\r\n")
+					mu.Lock()
+					lines = append(lines, line)
+					mu.Unlock()
+					reply := "Done"
+					switch line {
+					case "q_s.queue":
+						mu.Lock()
+						has := pending
+						mu.Unlock()
+						if has {
+							reply = "9"
+						} else {
+							reply = ""
+						}
+					case "q_s.remove 9":
+						mu.Lock()
+						pending = false
+						mu.Unlock()
+					case "stage_s.start":
+						reply = stageReply
+					case "live_line_s":
+						reply = "A - One\tt1"
+					case "request.all":
+						if _, err := os.Stat(st.QueueFile()); err == nil {
+							reply = "7 9"
+						} else {
+							reply = "7"
+						}
+					case "request.metadata 9":
+						data, err := os.ReadFile(st.QueueFile())
+						if err != nil {
+							reply = ""
+							break
+						}
+						uri := strings.TrimSpace(string(data))
+						uri = strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(uri)
+						reply = `initial_uri="` + uri + `" status="ready"`
+						mu.Lock()
+						pending = true
+						mu.Unlock()
+					case "out_s_mp3.start":
+						if onEncoderStart != nil {
+							onEncoderStart()
+						}
+					}
+					if _, err := c.Write([]byte(reply + "\r\nEND\r\n")); err != nil {
+						return
+					}
+				}
+			}(conn)
+		}
+	}()
+	return ln.Addr().String(), func() []string {
+		mu.Lock()
+		defer mu.Unlock()
+		return append([]string(nil), lines...)
+	}
+}
+
+func setupGoLiveSynth(t *testing.T) (*config.Station, func()) {
+	t.Helper()
+	dir := t.TempDir()
+	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
+	oldTelnet := config.LiqTelnet
+	oldNow := nowFn
+	config.StateDir = dir
+	config.ConfigDir = filepath.Join(dir, "config")
+	config.Analysis = false
+	nowFn = func() time.Time { return time.Unix(1000, 0) }
+	Reset()
+	state.Reset()
+	st := &config.Station{ID: "s", Name: "S", StreamSet: []string{"mp3"}}
+	storeState("s", stateEntry{
+		Mode:      "synth",
+		TrackID:   "t1",
+		URI:       "http://n/stream?id=t1",
+		Line:      "A - One",
+		StartedAt: 800,
+		Duration:  300,
+	})
+	cleanup := func() {
+		mixer.CloseSession()
+		Reset()
+		state.Reset()
+		config.StateDir, config.ConfigDir, config.Analysis = oldState, oldConfig, oldAnalysis
+		config.LiqTelnet = oldTelnet
+		nowFn = oldNow
+	}
+	t.Cleanup(cleanup)
+	return st, cleanup
+}
+
+func TestGoLiveStopsEncoderWhenMarkerRemovalFails(t *testing.T) {
+	st, _ := setupGoLiveSynth(t)
+	addr, sent := startHandoffTelnet(t, st, "Done", func() {
+		marker := st.HandoffFile()
+		_ = os.Remove(marker)
+		if err := os.Mkdir(marker, 0o755); err != nil {
+			t.Errorf("replace marker with directory: %v", err)
+			return
+		}
+		if err := os.WriteFile(filepath.Join(marker, "keep"), []byte("x"), 0o644); err != nil {
+			t.Errorf("populate marker directory: %v", err)
+		}
+	})
+	config.LiqTelnet = addr
+	mixer.CloseSession()
+	if GoLive(st, "mp3") {
+		t.Fatal("GoLive succeeded despite unremovable handoff marker")
+	}
+	if e := entryFor(st); e.Mode != "synth" || e.TrackID != "t1" {
+		t.Fatalf("state after failed handoff = %+v, want synth t1", e)
+	}
+	startAt, stopAt := -1, -1
+	for i, line := range sent() {
+		switch line {
+		case "out_s_mp3.start":
+			startAt = i
+		case "out_s_mp3.stop":
+			stopAt = i
+		}
+	}
+	if startAt < 0 || stopAt < 0 || stopAt < startAt {
+		t.Fatalf("encoder was not stopped after failed handoff: %v", sent())
+	}
+	_ = os.RemoveAll(st.HandoffFile())
+}
+
+func TestGoLiveStageFailureCleansMarkerQueueAndWaiting(t *testing.T) {
+	st, _ := setupGoLiveSynth(t)
+	addr, sent := startHandoffTelnet(t, st, "ERROR stage unavailable", nil)
+	config.LiqTelnet = addr
+	mixer.CloseSession()
+	if GoLive(st, "mp3") {
+		t.Fatal("GoLive succeeded despite staging failure")
+	}
+	if e := entryFor(st); e.Mode != "synth" {
+		t.Fatalf("state after failed handoff = %+v, want synth", e)
+	}
+	if _, err := os.Stat(st.HandoffFile()); !os.IsNotExist(err) {
+		t.Fatalf("handoff marker survived failed handoff: %v", err)
+	}
+	if label := queue.Queued(st); label != "" {
+		t.Fatalf("queue slot survived failed handoff: %q", label)
+	}
+	removed, started := false, false
+	for _, line := range sent() {
+		switch line {
+		case "q_s.remove 9":
+			removed = true
+		case "out_s_mp3.start":
+			started = true
+		}
+	}
+	if !removed {
+		t.Fatalf("waiting handoff request was not removed: %v", sent())
+	}
+	if started {
+		t.Fatalf("encoder started after staging failure: %v", sent())
+	}
+}
+
+func TestTickAllBacksOffAfterAdvanceFailure(t *testing.T) {
+	dir := t.TempDir()
+	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
+	oldNow := nowFn
+	config.StateDir = dir
+	config.ConfigDir = filepath.Join(dir, "config")
+	config.Analysis = false
+	defer func() {
+		Reset()
+		state.Reset()
+		config.StateDir, config.ConfigDir, config.Analysis = oldState, oldConfig, oldAnalysis
+		nowFn = oldNow
+	}()
+	state.Reset()
+	Reset()
+	if err := os.MkdirAll(config.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(config.ConfigDir, "stations.json"),
+		[]byte(`{"stations":[{"id":"s","name":"S"}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := store.ReplaceTracks(conn, []model.Track{
+		{ID: "t1", URI: "http://n/t1", Title: "One", Artist: "A", AlbumArtist: "A", Duration: 100},
+		{ID: "t2", URI: "http://n/t2", Title: "Two", Artist: "B", AlbumArtist: "B", Duration: 100},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	st := &config.Station{ID: "s", Name: "S", AlwaysPickVal: true, StreamSet: []string{"mp3"}}
+	if err := os.MkdirAll(st.NowFile(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	storeState("s", stateEntry{
+		Mode:      "synth",
+		TrackID:   "t1",
+		URI:       "http://n/t1",
+		Line:      "A - One",
+		StartedAt: 800,
+		Duration:  100,
+	})
+	nowFn = func() time.Time { return time.Unix(1000, 0) }
+	TickAll()
+	e, _ := loadState("s")
+	if e.RetryAt != 1030 {
+		t.Fatalf("retry after failed advance = %v, want 1030", e.RetryAt)
+	}
+	if err := os.RemoveAll(st.NowFile()); err != nil {
+		t.Fatal(err)
+	}
+	nowFn = func() time.Time { return time.Unix(1005, 0) }
+	TickAll()
+	e, _ = loadState("s")
+	if e.RetryAt != 1030 || e.StartedAt != 800 {
+		t.Fatalf("tick retried during backoff: %+v", e)
+	}
+	nowFn = func() time.Time { return time.Unix(1035, 0) }
+	TickAll()
+	e, _ = loadState("s")
+	if e.RetryAt != 0 || e.StartedAt != 1035 {
+		t.Fatalf("tick did not advance after backoff: %+v", e)
+	}
+	if data, err := os.ReadFile(st.NowFile()); err != nil || len(data) == 0 {
+		t.Fatalf("now file after recovered advance: len=%d err=%v", len(data), err)
+	}
+}
+
 func TestEnterAndTickOffAirClock(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
@@ -329,10 +588,19 @@ func TestEnterAndTickOffAirClock(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := &config.Station{ID: "s", Name: "S", AlwaysPickVal: true, StreamSet: []string{"mp3"}}
+	if _, err := directive.Save(st, directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirUp,
+		ReferenceID: "t1", Remaining: 2,
+	}); err != nil {
+		t.Fatal(err)
+	}
 	nowFn = func() time.Time { return time.Unix(1000, 0) }
 	Enter(st)
 	if !IsSynthetic(st) {
 		t.Fatal("station should be synthetic off air")
+	}
+	if dir, err := directive.Load(st); err != nil || dir != nil {
+		t.Fatalf("off-air enter kept directive: %+v, %v", dir, err)
 	}
 	if now, _ := os.ReadFile(st.NowFile()); len(now) == 0 {
 		t.Fatal("synthetic clock did not stamp the now file")

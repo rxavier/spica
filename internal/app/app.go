@@ -289,10 +289,6 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 				if err := directive.Clear(st); err != nil {
 					log.Printf("[%s] clear unusable directive: %v", st.ID, err)
 				}
-			} else if dir != nil && p.DirectiveApplied {
-				if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
-					log.Printf("[%s] advance directive: %v", st.ID, err)
-				}
 			}
 			reason := p.Reason
 			if len(reason) > 60 {

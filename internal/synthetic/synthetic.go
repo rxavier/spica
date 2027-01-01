@@ -2,7 +2,6 @@
 package synthetic
 
 import (
-	"errors"
 	"fmt"
 	"log"
 	"math/rand"
@@ -230,24 +229,12 @@ func splitLines(s string) []string {
 	return lines
 }
 
-func choose(st *config.Station, lib *picker.Library, dir *directive.State, skipID string) (*picker.Pick, error) {
-	dirActive := dir != nil && dir.Active()
-	if st.AlwaysPickVal || dirActive {
+func choose(st *config.Station, lib *picker.Library) (*picker.Pick, error) {
+	if st.AlwaysPickVal {
 		rng := rand.New(rand.NewSource(nowFn().UnixNano()))
-		var opts *picker.PickOptions
-		if dir != nil || skipID != "" {
-			opts = &picker.PickOptions{Directive: dir}
-			if skipID != "" {
-				opts.ExcludeIDs = map[string]bool{skipID: true}
-				opts.SkipIDs = opts.ExcludeIDs
-			}
-		}
-		p, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, nil, opts)
+		p, err := picker.PickNextWithOptions(lib, st, rng, nil, []string{}, true, nil, nil)
 		if err != nil {
 			Logf("[%s] synthetic picker: %v", st.ID, err)
-			if dirActive || skipID != "" {
-				return nil, err
-			}
 		} else if p != nil {
 			return p, nil
 		}
@@ -255,20 +242,31 @@ func choose(st *config.Station, lib *picker.Library, dir *directive.State, skipI
 	return pickFromPool(st, lib)
 }
 
-func advance(st *config.Station, lib *picker.Library, start *float64) (*picker.Pick, error) {
-	dir, err := directive.Load(st)
-	if err != nil {
-		Logf("[%s] load directive: %v", st.ID, err)
+func noteAdvanceFailure(st *config.Station) {
+	e, ok := loadState(st.ID)
+	if !ok {
+		return
 	}
-	chosen, err := choose(st, lib, dir, "")
+	e.RetryAt = now() + FailBackoffS
+	storeState(st.ID, e)
+}
+
+func advance(st *config.Station, lib *picker.Library, start *float64) (*picker.Pick, error) {
+	chosen, err := choose(st, lib)
 	if err != nil {
+		noteAdvanceFailure(st)
 		return nil, err
 	}
-	return advanceWithChoice(st, lib, start, chosen, dir)
+	picked, err := advanceWithChoice(st, lib, start, chosen)
+	if err != nil {
+		noteAdvanceFailure(st)
+		return nil, err
+	}
+	return picked, nil
 }
 
 func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
-	chosen *picker.Pick, dir *directive.State) (*picker.Pick, error) {
+	chosen *picker.Pick) (*picker.Pick, error) {
 	startAt := now()
 	if start != nil {
 		startAt = *start
@@ -330,158 +328,7 @@ func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
 	e.Duration = duration
 	e.RetryAt = 0
 	storeState(st.ID, e)
-	if chosen.DirectiveUnusable && dir != nil {
-		if err := directive.Clear(st); err != nil {
-			Logf("[%s] clear unusable directive: %v", st.ID, err)
-		}
-	} else if picked && dir != nil && chosen.DirectiveApplied {
-		if err := directive.Advance(st, dir.Generation, track.ID, chosen.ResetStyleAnchor); err != nil {
-			Logf("[%s] advance directive: %v", st.ID, err)
-		}
-	}
 	Logf("[%s] synthetic %s — %s", st.ID, track.Artist, track.Title)
-	return chosen, nil
-}
-
-// CurrentTrackID returns the track the synthetic clock is currently holding.
-func CurrentTrackID(st *config.Station) string {
-	e := entryFor(st)
-	if e.Mode != "synth" {
-		return ""
-	}
-	return e.TrackID
-}
-
-// ErrNotSynthetic reports a control aimed at a live station.
-var ErrNotSynthetic = errors.New("station is not synthetic")
-
-// ErrNothingPlayable reports an empty station.
-var ErrNothingPlayable = errors.New("nothing playable")
-
-// ErrDirectiveUnavailable reports that no candidate matched an active directive.
-var ErrDirectiveUnavailable = errors.New("could not pick a track in the requested direction")
-
-// SkipNowLocked cuts the synthetic current track and advances straight to the
-// next picker choice, without the skipped track. The caller must hold
-// state.LockStation.
-func SkipNowLocked(st *config.Station) (*picker.Pick, error) {
-	e := entryFor(st)
-	if e.Mode != "synth" {
-		return nil, ErrNotSynthetic
-	}
-	if err := plays.SyncNow(st); err != nil {
-		Logf("[%s] synthetic sync now: %v", st.ID, err)
-		return nil, err
-	}
-	dir, err := directive.Load(st)
-	if err != nil {
-		return nil, err
-	}
-	skipped := e.TrackID
-	previous := ""
-	var pickDir *directive.State
-	if dir != nil {
-		copied := *dir
-		if skipped != "" {
-			previous, err = queue.LatestUnskippedID(st, skipped)
-			if err != nil {
-				return nil, err
-			}
-			copied.OnSkip(skipped, previous)
-		}
-		if copied.Active() {
-			pickDir = &copied
-		}
-	}
-	lib, err := state.Library()
-	if err != nil {
-		return nil, err
-	}
-	chosen, err := choose(st, lib, pickDir, skipped)
-	if err != nil {
-		return nil, err
-	}
-	if chosen == nil {
-		return nil, ErrNothingPlayable
-	}
-	committed := dir
-	if committed != nil && skipped != "" {
-		committed, err = directive.ReanchorOnSkip(st, skipped, previous, dir.Generation)
-		if err != nil {
-			return nil, err
-		}
-	}
-	advanceDir := directive.AdvanceTarget(dir, pickDir, committed, skipped, previous)
-	if chosen.DirectiveApplied && advanceDir != nil {
-		chosen.DirectiveGeneration = advanceDir.Generation
-	} else if !chosen.DirectiveApplied {
-		chosen.DirectiveGeneration = 0
-	}
-	at := now()
-	if _, err := advanceWithChoice(st, lib, &at, chosen, advanceDir); err != nil {
-		if rerr := directive.Restore(st, dir); rerr != nil {
-			Logf("[%s] restore directive: %v", st.ID, rerr)
-		}
-		return nil, err
-	}
-	if skipped != "" {
-		if err := queue.MarkSkippedBefore(st, skipped, chosen.Track.ID); err != nil {
-			Logf("[%s] synthetic mark skipped %s: %v", st.ID, skipped, err)
-		}
-	}
-	if chosen.DirectiveUnusable && dir != nil {
-		if err := directive.Clear(st); err != nil {
-			Logf("[%s] clear unusable directive: %v", st.ID, err)
-		}
-	}
-	return chosen, nil
-}
-
-// ApplyDirectiveSkipLocked saves next for the current synthetic track, skips to
-// its first qualifying pick and advances the directive. The caller must hold
-// state.LockStation. Nothing is persisted unless a directive pick was found.
-func ApplyDirectiveSkipLocked(st *config.Station, next directive.State) (*picker.Pick, error) {
-	e := entryFor(st)
-	if e.Mode != "synth" {
-		return nil, ErrNotSynthetic
-	}
-	if err := plays.SyncNow(st); err != nil {
-		Logf("[%s] synthetic sync now: %v", st.ID, err)
-		return nil, err
-	}
-	skipped := e.TrackID
-	previous, err := directive.Load(st)
-	if err != nil {
-		return nil, err
-	}
-	lib, err := state.Library()
-	if err != nil {
-		return nil, err
-	}
-	chosen, err := choose(st, lib, &next, skipped)
-	if err != nil {
-		return nil, err
-	}
-	if chosen == nil || !chosen.DirectiveApplied {
-		return nil, ErrDirectiveUnavailable
-	}
-	saved, err := directive.Save(st, next)
-	if err != nil {
-		return nil, err
-	}
-	chosen.DirectiveGeneration = saved.Generation
-	at := now()
-	if _, err := advanceWithChoice(st, lib, &at, chosen, &saved); err != nil {
-		if rerr := directive.Restore(st, previous); rerr != nil {
-			Logf("[%s] restore directive: %v", st.ID, rerr)
-		}
-		return nil, err
-	}
-	if skipped != "" {
-		if err := queue.MarkSkippedBefore(st, skipped, chosen.Track.ID); err != nil {
-			Logf("[%s] synthetic mark skipped %s: %v", st.ID, skipped, err)
-		}
-	}
 	return chosen, nil
 }
 
@@ -489,6 +336,9 @@ func ApplyDirectiveSkipLocked(st *config.Station, next directive.State) (*picker
 func Enter(st *config.Station) {
 	unlock := state.LockStation(st.ID)
 	defer unlock()
+	if err := directive.Clear(st); err != nil {
+		Logf("[%s] synthetic enter clear directive: %v", st.ID, err)
+	}
 	e := entryFor(st)
 	if e.Mode == "synth" {
 		return
@@ -591,14 +441,15 @@ func TickAll() {
 				return
 			}
 			at := now()
+			if e.RetryAt > at {
+				return
+			}
 			if e.Duration <= 0 {
-				if at >= e.RetryAt {
-					lib, err := state.Library()
-					if err != nil {
-						Logf("[%s] synthetic library: %v", st.ID, err)
-					} else if _, err := advance(st, lib, &at); err != nil {
-						Logf("[%s] synthetic advance: %v", st.ID, err)
-					}
+				lib, err := state.Library()
+				if err != nil {
+					Logf("[%s] synthetic library: %v", st.ID, err)
+				} else if _, err := advance(st, lib, &at); err != nil {
+					Logf("[%s] synthetic advance: %v", st.ID, err)
 				}
 				return
 			}
@@ -697,11 +548,12 @@ func GoLive(st *config.Station, codec string) bool {
 		return false
 	}
 	at := now()
-	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) {
-		advance(st, lib, &at)
-		e = entryFor(st)
-	} else if at >= e.StartedAt+float64(e.Duration) {
-		advance(st, lib, &at)
+	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) ||
+		at >= e.StartedAt+float64(e.Duration) {
+		if _, err := advance(st, lib, &at); err != nil {
+			Logf("[%s] synthetic advance: %v", st.ID, err)
+			return false
+		}
 		e = entryFor(st)
 	}
 	if !(e.TrackID != "" && e.URI != "" && e.Duration > 0) {
@@ -723,17 +575,26 @@ func GoLive(st *config.Station, codec string) bool {
 		Logf("[%s] synthetic handoff marker: %v", st.ID, err)
 		return false
 	}
+	completed := false
+	encoderStarted := false
+	defer func() {
+		if completed {
+			return
+		}
+		if encoderStarted && !mixer.Stop(st, codec) {
+			Logf("[%s] handoff cleanup: stop encoder failed", st.ID)
+		}
+		discardHandoff(st)
+	}()
 
 	hadQueued := queue.Queued(st) != ""
 	if err := queue.Clear(st); err != nil {
 		Logf("[%s] synthetic handoff clear queue: %v", st.ID, err)
-		discardHandoff(st)
 		return false
 	}
 	waitingBefore := mixer.PendingRIDs(st)
 	if !mixer.ClearWaiting(st) {
 		Logf("[%s] synthetic handoff clear waiting: mixer unavailable", st.ID)
-		discardHandoff(st)
 		return false
 	}
 	if hadQueued || len(waitingBefore) > 0 {
@@ -744,45 +605,38 @@ func GoLive(st *config.Station, codec string) bool {
 	}
 	if !mixer.FlushAndSkip(st) {
 		Logf("[%s] synthetic handoff could not clear the stale source", st.ID)
-		discardHandoff(st)
 		return false
 	}
 	before := mixer.AllRIDs()
 	if _, err := queue.Replace(st, uri, e.Line); err != nil {
 		Logf("[%s] synthetic handoff could not queue: %v", st.ID, err)
-		discardHandoff(st)
 		return false
 	}
 	if _, ok := mixer.WaitNewRequest(before, uri); !ok {
 		Logf("[%s] synthetic handoff request was not ready", st.ID)
-		discardHandoff(st)
 		return false
 	}
 	if !mixer.StartStage(st) {
 		Logf("[%s] synthetic handoff could not start staging", st.ID)
-		discardHandoff(st)
 		return false
 	}
 	if !waitLiveLine(st, e.TrackID, e.Line, 2.0) {
 		Logf("[%s] synthetic handoff did not switch the source", st.ID)
-		discardHandoff(st)
 		return false
 	}
 	if !mixer.StopStage(st) {
 		Logf("[%s] synthetic handoff could not stop staging", st.ID)
-		discardHandoff(st)
 		return false
 	}
 	if !mixer.Start(st, codec) {
 		Logf("[%s] synthetic handoff could not start the encoder", st.ID)
 		mixer.Stop(st, codec)
-		discardHandoff(st)
 		return false
 	}
+	encoderStarted = true
 	time.Sleep(100 * time.Millisecond)
 	if err := removeHandoffMarker(st); err != nil {
 		Logf("[%s] synthetic handoff could not remove marker: %v", st.ID, err)
-		discardHandoff(st)
 		return false
 	}
 	if err := plays.SyncNow(st); err != nil {
@@ -796,6 +650,7 @@ func GoLive(st *config.Station, codec string) bool {
 	e.RetryAt = 0
 	storeState(st.ID, e)
 	signalWake()
+	completed = true
 	Logf("[%s] live at %ds of %s", st.ID, elapsed, e.Line)
 	return true
 }

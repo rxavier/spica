@@ -33,9 +33,9 @@ The JSON operator API lives at `/admin/api/`:
 | method | path | what |
 |---|---|---|
 | GET | `/admin/api/status` | every station: identity, on air, listeners, streams, timing, next, history, presence |
-| POST | `/admin/api/pick/{station}` | force one pick, displacing what is waiting |
-| POST | `/admin/api/skip/{station}` | cut the on-air track to the queued track, or queue a fresh picker choice if nothing is queued |
-| POST | `/admin/api/directive/{station}` | set or clear the sticky pick directive (optional `"skip": true` cuts to its first pick) |
+| POST | `/admin/api/pick/{station}` | force one pick, displacing what is waiting (on-air stations only) |
+| POST | `/admin/api/skip/{station}` | cut the on-air track to the queued track, or queue a fresh picker choice if nothing is queued (on-air stations only) |
+| POST | `/admin/api/directive/{station}` | set or clear the sticky pick directive (optional `"skip": true` cuts to its first pick; on-air stations only) |
 | POST | `/admin/api/rebuild` | re-index the Subsonic library and rewrite the pools |
 | POST | `/admin/api/liq` | regenerate the mixer script |
 | POST | `/admin/api/enrich` | run one enrichment pass |
@@ -65,8 +65,9 @@ setup form (with a fresh setup token) and invalidates existing sessions.
 `POST /admin/api/directive/{station}` takes JSON: `{"kind":"energy","direction":"up"}`,
 `{"kind":"energy","direction":"down"}`, `{"kind":"style"}` or `{"kind":"clear"}`.
 Add `"skip": true` to cut the current track to the directive's first pick in the same
-action. Directives are relative to the track on air and apply to the next 4 picks. The
-same controls are on the station **Queue** tab; see
+action. Directives are relative to the track on air, apply to the next 4 picks, and
+are cleared when the station's encoder stops. Pick controls require the station to be
+on air; otherwise they return `422`. The same controls are on the station **Queue** tab; see
 [Operator directives](picker-guards-and-penalties.md#operator-directives).
 
 Job kinds for `POST /admin/api/jobs` include `refresh`, `musicbrainz`, `years`,

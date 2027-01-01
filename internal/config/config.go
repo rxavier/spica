@@ -655,9 +655,27 @@ func LoadStations(path string) ([]*Station, error) {
 }
 
 func EnsureDirs() error {
+	dirs := []string{StateDir}
 	for _, sub := range []string{"pools", "queue", "history", "logs", "now", "directives"} {
-		if err := os.MkdirAll(filepath.Join(StateDir, sub), 0o755); err != nil {
+		dirs = append(dirs, filepath.Join(StateDir, sub))
+	}
+	for _, dir := range dirs {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
+		}
+	}
+	for _, dir := range dirs {
+		fh, err := os.CreateTemp(dir, ".write-check-*")
+		if err != nil {
+			return fmt.Errorf("state directory %s is not writable: %w", dir, err)
+		}
+		name := fh.Name()
+		if err := fh.Close(); err != nil {
+			_ = os.Remove(name)
+			return fmt.Errorf("state directory %s: %w", dir, err)
+		}
+		if err := os.Remove(name); err != nil {
+			return fmt.Errorf("state directory %s: %w", dir, err)
 		}
 	}
 	return nil

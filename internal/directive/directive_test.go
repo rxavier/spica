@@ -1,7 +1,9 @@
 package directive
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -172,25 +174,54 @@ func TestAdvanceTargetGenerationContract(t *testing.T) {
 	}
 }
 
-func TestRefundAndRestorePreserveDirectiveState(t *testing.T) {
+func TestAdvanceForAiringConsumesOncePerPick(t *testing.T) {
+	st := setupStation(t)
+	saved, err := Save(st, State{Kind: KindEnergy, Direction: DirUp, ReferenceID: "ref", Remaining: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(st.PicksFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"t":"2026-11-24T18:00:00Z","id":"t1","title":"Song","artist":"A","reason":"Energy up","directive_generation":%d}`+"\n", saved.Generation)
+	other := `{"t":"2026-11-24T18:01:00Z","id":"t2","title":"Other","artist":"B","reason":"Ranker"}` + "\n"
+	if err := os.WriteFile(st.PicksFile(), []byte(line+other), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvanceForAiring(st, "t2", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(st); got.Remaining != 3 {
+		t.Fatalf("non-directive pick advanced directive: %+v", got)
+	}
+	MarkCharged(st.ID, "t1", saved.Generation)
+	if err := AdvanceForAiring(st, "t1", "Song"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(st); got.Remaining != 3 {
+		t.Fatalf("marked pick advanced directive twice: %+v", got)
+	}
+	if err := AdvanceForAiring(st, "t1", "Song"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(st); got == nil || got.Remaining != 2 {
+		t.Fatalf("airing did not advance directive: %+v", got)
+	}
+	if err := AdvanceForAiring(st, "t1", "Song"); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := Load(st); got == nil || got.Remaining != 1 {
+		t.Fatalf("second airing did not advance directive: %+v", got)
+	}
+}
+
+func TestRestorePreservesDirectiveState(t *testing.T) {
 	st := setupStation(t)
 	saved, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "anchor", Remaining: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Refund(st, saved.Generation+1, "anchor"); err != nil {
-		t.Fatal(err)
-	}
-	if loaded, _ := Load(st); loaded.AnchorID != "anchor" || loaded.Remaining != 3 {
-		t.Fatalf("stale refund changed directive: %+v", loaded)
-	}
-	if err := Refund(st, saved.Generation, "anchor"); err != nil {
-		t.Fatal(err)
-	}
 	loaded, _ := Load(st)
-	if loaded == nil || loaded.Remaining != 4 || loaded.AnchorID != "" || loaded.Generation != saved.Generation {
-		t.Fatalf("after refund = %+v", loaded)
-	}
 	advanced, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", Remaining: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +232,7 @@ func TestRefundAndRestorePreserveDirectiveState(t *testing.T) {
 	if err := Restore(st, loaded); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := Load(st); got == nil || got.Generation != loaded.Generation || got.Remaining != 4 {
+	if got, _ := Load(st); got == nil || got.Generation != saved.Generation || got.Remaining != 3 || got.AnchorID != "anchor" {
 		t.Fatalf("restore = %+v", got)
 	}
 	if err := Restore(st, nil); err != nil {

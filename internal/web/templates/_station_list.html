@@ -11,7 +11,7 @@
         <div class="station-title">
           <a href="/admin/stations/{{.id}}">{{.name}}</a>
           <span class="station-slug">{{.id}}</span>
-          {{if .live}}<span class="badge in">on air</span>{{else}}<span class="badge muted">off air</span>{{end}}
+          {{if .on_air}}<span class="badge in">on air</span>{{else}}<span class="badge muted">off air</span>{{end}}
         </div>
         {{if .tagline}}<p class="station-brief">{{.tagline}}</p>{{end}}
         <p class="station-now">
@@ -42,22 +42,23 @@
             No active directive.
           {{end}}
         </div>
+        {{if not .on_air}}<div class="sub">Off air — pick controls are available while a stream has listeners.</div>{{end}}
         <div class="station-control-buttons">
           <button type="button" class="danger small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
-                  hx-vals='{"action":"skip","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Skip now</button>
-          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1" hx-preserve> also skip current (Energy/Style)</label>
+                  hx-vals='{"action":"skip","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Skip now</button>
+          <label class="inline-check"><input type="checkbox" id="skip-{{.id}}" name="skip" value="1" hx-preserve{{if not .on_air}} disabled{{end}}> also skip current (Energy/Style)</label>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"energy","direction":"up","surface":"list"}' hx-include="#skip-{{.id}}"
-                  hx-target="#station-list" hx-swap="outerHTML">Energy up</button>
+                  hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Energy up</button>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"energy","direction":"down","surface":"list"}' hx-include="#skip-{{.id}}"
-                  hx-target="#station-list" hx-swap="outerHTML">Energy down</button>
+                  hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Energy down</button>
           <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
                   hx-vals='{"action":"style","surface":"list"}' hx-include="#skip-{{.id}}"
-                  hx-target="#station-list" hx-swap="outerHTML">Change style</button>
+                  hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Change style</button>
           {{if .directive}}
             <button type="button" class="small" hx-post="/admin/stations/{{.id}}/control" hx-sync="body:queue last"
-                    hx-vals='{"action":"clear","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML">Clear directive</button>
+                    hx-vals='{"action":"clear","surface":"list"}' hx-target="#station-list" hx-swap="outerHTML"{{if not .on_air}} disabled{{end}}>Clear directive</button>
           {{end}}
         </div>
       </div>

@@ -148,6 +148,26 @@ func TestStartupWarnsWhenIcecastLacksMountDefaults(t *testing.T) {
 	}
 }
 
+func TestEnsureFailsWhenStateDirIsNotWritable(t *testing.T) {
+	dir := setup(t)
+	queue := filepath.Join(dir, "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(queue, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(queue, 0o755) })
+	if os.Geteuid() == 0 {
+		t.Skip("root can write to read-only directories")
+	}
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "y")
+	if _, err := Ensure(false); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("Ensure with read-only queue dir = %v, want not-writable error", err)
+	}
+}
+
 func TestFreshInstallDoesNotWarn(t *testing.T) {
 	setup(t)
 	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")

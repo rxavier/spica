@@ -142,7 +142,7 @@ func StagePick(st *config.Station, pick Pick, displace bool, logs ...func(string
 			return nil, Aired{OK: false, Why: err.Error()}
 		}
 		staged.displaced = displaced
-		return staged, Aired{OK: true}
+		return staged, Aired{OK: true, Displaced: displaced}
 	}
 	pushed, err := queue.Push(st, uri, line)
 	if err != nil {

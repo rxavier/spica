@@ -64,6 +64,8 @@ func setupWeb(t *testing.T, stations string) *env {
 	oldIce := config.IcecastURL
 	oldAnalysis, oldIndexable := config.Analysis, config.Indexable
 	oldWarn := rules.Warnf
+	oldOnAir := stationOnAirFn
+	stationOnAirFn = func(*config.Station) bool { return true }
 	rules.Warnf = func(string, ...any) {}
 
 	config.StateDir = filepath.Join(dir, "state")
@@ -112,6 +114,7 @@ func setupWeb(t *testing.T, stations string) *env {
 		config.IcecastURL = oldIce
 		config.Analysis, config.Indexable = oldAnalysis, oldIndexable
 		settings.ResetCache()
+		stationOnAirFn = oldOnAir
 		rules.Warnf = oldWarn
 	})
 	return &env{

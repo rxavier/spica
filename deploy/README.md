@@ -368,6 +368,9 @@ state/
   art/, logs/
 ```
 
+On startup Spica probes that `state/` and its working subdirectories are writable and
+exits with an error if they are not.
+
 Both ledgers are append-only but bounded. The play log keeps its newest 10,000 airings
 (about a month at a typical pace) and is cut back once it passes 3.5 MB, so it holds up
 to roughly 20k airings; the pick log keeps its newest 2,500 picks (about a week) and is

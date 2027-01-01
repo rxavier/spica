@@ -35,6 +35,7 @@ import (
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/synthetic"
 	"github.com/rxavier/spica/internal/years"
 )
 
@@ -55,6 +56,31 @@ func sourceLabel(source string) string {
 		return label
 	}
 	return source
+}
+
+// stationOnAirIn reports whether a station is live and has at least one
+// listener in the given Icecast snapshot.
+func stationOnAirIn(st *config.Station, states map[string]icecast.MountState) bool {
+	if synthetic.IsSynthetic(st) {
+		return false
+	}
+	_, _, live := icecast.LiveMount(states, st)
+	return live && icecast.TotalListeners(states, st) > 0
+}
+
+var stationOnAirFn = func(st *config.Station) bool {
+	return stationOnAirIn(st, icecast.ListenStates())
+}
+
+func stationOnAir(st *config.Station) bool {
+	return stationOnAirFn(st)
+}
+
+func requireOnAir(st *config.Station) error {
+	if !stationOnAir(st) {
+		return &controlError{"station is off air"}
+	}
+	return nil
 }
 
 func artDir() string {

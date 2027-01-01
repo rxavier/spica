@@ -11,6 +11,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/ledger"
 )
 
 const (
@@ -204,21 +205,55 @@ func Advance(station *config.Station, generation int64, pickedID string, resetAn
 	return err
 }
 
-// Refund returns one consumed step when a queued directive pick is displaced
-// before it airs, clearing a style anchor that pointed at the displaced pick.
-func Refund(station *config.Station, generation int64, displacedID string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	state, err := loadLocked(station)
-	if err != nil || state == nil || state.Generation != generation {
-		return err
+type chargedKey struct {
+	station    string
+	track      string
+	generation int64
+}
+
+var (
+	chargedMu    sync.Mutex
+	chargedAired = map[chargedKey]int{}
+)
+
+// MarkCharged records that a directive step was already consumed for the
+// upcoming history entry of track, so recording that airing does not advance
+// the same pick twice.
+func MarkCharged(stationID, trackID string, generation int64) {
+	if stationID == "" || trackID == "" || generation == 0 {
+		return
 	}
-	state.Remaining++
-	if state.Kind == KindStyle && state.AnchorID == displacedID {
-		state.AnchorID = ""
+	chargedMu.Lock()
+	chargedAired[chargedKey{stationID, trackID, generation}]++
+	chargedMu.Unlock()
+}
+
+func takeCharged(stationID, trackID string, generation int64) bool {
+	key := chargedKey{stationID, trackID, generation}
+	chargedMu.Lock()
+	defer chargedMu.Unlock()
+	n := chargedAired[key]
+	if n <= 0 {
+		return false
 	}
-	_, err = saveLocked(station, *state, false)
-	return err
+	if n == 1 {
+		delete(chargedAired, key)
+	} else {
+		chargedAired[key] = n - 1
+	}
+	return true
+}
+
+// AdvanceForAiring consumes the directive step for the pick that just aired.
+func AdvanceForAiring(station *config.Station, trackID, title string) error {
+	pick, ok := ledger.DirectiveForPick(station, trackID, title)
+	if !ok {
+		return nil
+	}
+	if takeCharged(station.ID, trackID, pick.Generation) {
+		return nil
+	}
+	return Advance(station, pick.Generation, trackID, pick.ResetAnchor)
 }
 
 // OnSkip drops a skipped track from the directive's references. It returns

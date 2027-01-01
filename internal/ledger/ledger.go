@@ -198,6 +198,52 @@ func RecentPicks(station *config.Station, count ...int) []map[string]any {
 	return out
 }
 
+// PickDirective is the directive metadata carried by a pick-ledger entry.
+type PickDirective struct {
+	Generation  int64
+	ResetAnchor bool
+}
+
+// DirectiveForPick returns the directive metadata of the newest pick matching
+// the track, if that pick was chosen under a directive.
+func DirectiveForPick(station *config.Station, trackID, title string) (PickDirective, bool) {
+	lines, err := ReadTail(PicksPath(station), 40)
+	if err != nil {
+		log.Printf("ledger: read picks %s: %v", PicksPath(station), err)
+		return PickDirective{}, false
+	}
+	key := names.Norm(title)
+	for i := len(lines) - 1; i >= 0; i-- {
+		var entry struct {
+			ID          string      `json:"id"`
+			Title       string      `json:"title"`
+			Generation  json.Number `json:"directive_generation"`
+			ResetAnchor bool        `json:"reset_style_anchor"`
+		}
+		if json.Unmarshal([]byte(lines[i]), &entry) != nil {
+			continue
+		}
+		matched := false
+		if trackID != "" {
+			matched = entry.ID == trackID
+		} else {
+			matched = key != "" && names.Norm(entry.Title) == key
+		}
+		if !matched {
+			continue
+		}
+		if entry.Generation == "" {
+			return PickDirective{}, false
+		}
+		generation, err := entry.Generation.Int64()
+		if err != nil || generation <= 0 {
+			return PickDirective{}, false
+		}
+		return PickDirective{Generation: generation, ResetAnchor: entry.ResetAnchor}, true
+	}
+	return PickDirective{}, false
+}
+
 // PickForE returns the most recent pick for this track id (or title when no id
 // is given), if it was chosen within the window, reporting read errors.
 func PickForE(station *config.Station, trackID, title string, within ...float64) (map[string]any, error) {
