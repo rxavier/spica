@@ -174,6 +174,15 @@ func handleHear(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+func handleStop(w http.ResponseWriter, r *http.Request) {
+	st, ok := StationOr404(w, r.PathValue("station_id"))
+	if !ok {
+		return
+	}
+	presence.Stopped(st.ID)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func handleListen(w http.ResponseWriter, r *http.Request) {
 	st, ok := StationOr404(w, r.PathValue("station_id"))
 	if !ok {
@@ -229,6 +238,14 @@ func waitForMount(r *http.Request, mount string) {
 
 func relay(w http.ResponseWriter, r *http.Request, st *config.Station, codec string) {
 	mount := st.MountFor(codec)
+	if err := stationruntime.RequestCodec(st.ID, codec); err != nil {
+		log.Printf("web: request codec %s for %s: %v", codec, st.ID, err)
+	}
+	defer func() {
+		if err := stationruntime.ReleaseCodec(st.ID, codec); err != nil {
+			log.Printf("web: release codec %s for %s: %v", codec, st.ID, err)
+		}
+	}()
 	if _, err := stationruntime.EnsureListening(st.ID); err != nil {
 		log.Printf("web: listen %s: %v", st.ID, err)
 	}
@@ -310,14 +327,14 @@ func handleStationStart(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusNotFound, st.Name+" does not publish "+stream)
 		return
 	}
-	started, err := stationruntime.EnsureListening(st.ID)
-	if err != nil {
-		log.Printf("web: start station %s: %v", st.ID, err)
-		started = false
-	}
 	codec := stream
 	if codec == "" {
 		codec = st.StreamSet[0]
+	}
+	started, err := stationruntime.StartStationCodec(st.ID, codec)
+	if err != nil {
+		log.Printf("web: start station %s: %v", st.ID, err)
+		started = false
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"started": started, "codec": codec})
 }
@@ -374,11 +391,21 @@ func runtimeState(st *config.Station) map[string]any {
 		"dirty_reason":    d.Transport.DirtyReason,
 		"transport_error": d.Transport.LastError,
 		"queue_len":       len(d.Queued),
+		"generation":      d.Transport.Generation,
+		"boot_id":         d.Transport.BootID,
+		"active_slot":     string(d.Transport.ActiveSlot),
+		"active_token":    d.Transport.ActiveToken,
+		"grace_till":      d.Demand.GraceTill,
+		"hold":            d.Demand.Hold,
+		"sources":         d.Demand.Sources,
 	}
 	if d.Current != nil {
 		out["current_slot"] = string(d.Current.ID)
 		out["current_track"] = d.Current.TrackID
 		out["current_origin"] = string(d.Current.Origin)
+	}
+	if len(d.Transport.Mounts) > 0 {
+		out["mounts"] = d.Transport.Mounts
 	}
 	if d.Directive != nil && d.Directive.Active() {
 		out["directive"] = map[string]any{

@@ -54,6 +54,7 @@ func TestStationAttachWireProtocol(t *testing.T) {
 		SlotID:     "slot-7",
 		URI:        uri,
 		Codecs:     []string{"mp3", "opus"},
+		Offset:     4.25,
 	}
 	status, err := StationAttach("example", req)
 	if err != nil {
@@ -66,14 +67,14 @@ func TestStationAttachWireProtocol(t *testing.T) {
 		t.Fatalf("commands = %v", got)
 	}
 	parts := strings.Split(strings.TrimPrefix(got[0], "ctl_example "), "|")
-	if len(parts) != 7 {
+	if len(parts) != 8 {
 		t.Fatalf("attach wire parts = %v", parts)
 	}
 	if decodePayloadField(t, parts, 2) != "boot-1" ||
 		decodePayloadField(t, parts, 3) != "slot-7:7" ||
 		decodePayloadField(t, parts, 4) != "slot-7" ||
 		decodePayloadField(t, parts, 5) != uri ||
-		decodePayloadField(t, parts, 6) != "mp3,opus" {
+		decodePayloadField(t, parts, 6) != "mp3,opus" || parts[7] != "4.25" {
 		t.Fatalf("decoded attach payload mismatch: %v", parts)
 	}
 	if status.Code != "ok" || status.Generation != 7 || status.BootID != "boot-1" ||

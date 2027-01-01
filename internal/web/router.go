@@ -145,6 +145,7 @@ func Handler() http.Handler {
 	mux.HandleFunc("GET /s/{station_id}/streaminfo.json", handleStationStreamInfo)
 	mux.HandleFunc("GET /s/{station_id}/state", handleStationState)
 	mux.HandleFunc("POST /s/{station_id}/hear", handleHear)
+	mux.HandleFunc("POST /s/{station_id}/stop", handleStop)
 	mux.HandleFunc("POST /s/{station_id}/start", handleStationStart)
 
 	// Stream relay.

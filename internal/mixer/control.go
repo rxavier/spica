@@ -47,6 +47,7 @@ type StationAttachCommand struct {
 	SlotID     string
 	URI        string
 	Codecs     []string
+	Offset     float64
 }
 
 func b64(value string) string { return base64.StdEncoding.EncodeToString([]byte(value)) }
@@ -130,7 +131,8 @@ func StationControlStatusFor(stationID string) (StationControlStatus, error) {
 func StationAttach(stationID string, req StationAttachCommand) (StationControlStatus, error) {
 	payload := "attach|" + strconv.FormatUint(req.Generation, 10) + "|" +
 		b64(req.BootID) + "|" + b64(req.Token) + "|" + b64(req.SlotID) + "|" +
-		b64(req.URI) + "|" + b64(strings.Join(req.Codecs, ","))
+		b64(req.URI) + "|" + b64(strings.Join(req.Codecs, ",")) + "|" +
+		strconv.FormatFloat(req.Offset, 'g', -1, 64)
 	return stationControl(stationID, payload)
 }
 
@@ -157,8 +159,8 @@ func StationSkip(stationID string, generation uint64, bootID string) (StationCon
 
 // StationClearWaiting clears waiting requests without resetting the current
 // source track.
-func StationClearWaiting(stationID string, generation uint64, bootID string) (StationControlStatus, error) {
-	payload := "clear_waiting|" + strconv.FormatUint(generation, 10) + "|" + b64(bootID)
+func StationClearWaiting(stationID string, generation uint64, bootID, slotID string) (StationControlStatus, error) {
+	payload := "clear_waiting|" + strconv.FormatUint(generation, 10) + "|" + b64(bootID) + "|" + b64(slotID)
 	return stationControl(stationID, payload)
 }
 

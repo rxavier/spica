@@ -109,7 +109,7 @@ func Load(station *config.Station) (*State, error) {
 	return loadLocked(station)
 }
 
-func loadLocked(station *config.Station) (*State, error) {
+func readRawLocked(station *config.Station) (*State, error) {
 	path := station.DirectiveFile()
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -124,11 +124,31 @@ func loadLocked(station *config.Station) (*State, error) {
 		_ = os.Remove(path)
 		return nil, nil
 	}
+	return &state, nil
+}
+
+func loadLocked(station *config.Station) (*State, error) {
+	state, err := readRawLocked(station)
+	if err != nil || state == nil {
+		return state, err
+	}
 	if !state.Active() {
-		_ = os.Remove(path)
+		// A consumed directive is kept at Remaining=0 so a displaced queued
+		// pick can still refund its step; other inactive shapes are removed.
+		if state.Remaining > 0 || state.ReferenceID == "" {
+			_ = os.Remove(station.DirectiveFile())
+		}
 		return nil, nil
 	}
-	return &state, nil
+	return state, nil
+}
+
+func writeRawLocked(station *config.Station, state State) error {
+	data, err := json.Marshal(state)
+	if err != nil {
+		return err
+	}
+	return atomic.WriteBytes(station.DirectiveFile(), append(data, '\n'), nil)
 }
 
 // Save validates and persists a new directive generation.
@@ -198,7 +218,8 @@ func Advance(station *config.Station, generation int64, pickedID string, resetAn
 	}
 	state.Remaining--
 	if state.Remaining <= 0 {
-		return removeLocked(station)
+		state.Remaining = 0
+		return writeRawLocked(station, *state)
 	}
 	_, err = saveLocked(station, *state, false)
 	return err
@@ -209,7 +230,7 @@ func Advance(station *config.Station, generation int64, pickedID string, resetAn
 func Refund(station *config.Station, generation int64, displacedID string) error {
 	mu.Lock()
 	defer mu.Unlock()
-	state, err := loadLocked(station)
+	state, err := readRawLocked(station)
 	if err != nil || state == nil || state.Generation != generation {
 		return err
 	}
@@ -217,8 +238,7 @@ func Refund(station *config.Station, generation int64, displacedID string) error
 	if state.Kind == KindStyle && state.AnchorID == displacedID {
 		state.AnchorID = ""
 	}
-	_, err = saveLocked(station, *state, false)
-	return err
+	return writeRawLocked(station, *state)
 }
 
 // OnSkip drops a skipped track from the directive's references. It returns

@@ -234,7 +234,7 @@ func TestRuntimeSkipDetachedMarksSkippedAndPromotesNext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TrackID != "t2" || !res.Cut || res.Queued {
+	if res.TrackID != "t2" || !res.Cut || !res.Queued {
 		t.Fatalf("skip result = %+v", res)
 	}
 	snap, _ := rt.Snapshot()
@@ -284,7 +284,7 @@ func TestRuntimeSkipAttachedCutsAndAdoptsObservedNext(t *testing.T) {
 	port.mu.Lock()
 	port.observeFn = func() (TransportObservation, error) {
 		return TransportObservation{
-			BootID: "boot-1", Generation: enq.Generation, Token: "attach-token",
+			BootID: "boot-1", Generation: enq.Generation, Token: port.attachRequests()[0].Token,
 			SlotID: "s-1", ObservedToken: enq.Token, ObservedSlot: "s-2", Current: true,
 		}, nil
 	}
@@ -358,5 +358,197 @@ func TestRuntimePickerFailureFallsBackToRotation(t *testing.T) {
 	if len(calls) < 2 || calls[0].Plan.Effective != AuthorityPicker ||
 		calls[1].Plan.Effective != AuthorityRotation || calls[1].Plan.DegradedReason != "picker_failed" {
 		t.Fatalf("selector calls = %+v", calls)
+	}
+}
+
+type effectsSelector struct {
+	mu       sync.Mutex
+	tracks   []string
+	commits  []SlotID
+	refunds  []SlotID
+	failNext bool
+	calls    int
+}
+
+func (s *effectsSelector) Select(_ context.Context, in SelectionInput) (Slot, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.calls++
+	if s.failNext && in.Plan.Effective == AuthorityPicker {
+		s.failNext = false
+		return Slot{}, errors.New("picker unavailable")
+	}
+	if len(s.tracks) == 0 {
+		return Slot{}, errors.New("no tracks")
+	}
+	id := s.tracks[0]
+	s.tracks = s.tracks[1:]
+	return Slot{TrackID: id, URI: "http://example/" + id, Cue: CueSnapshot{EffectiveDuration: 30 * time.Second}}, nil
+}
+
+func (s *effectsSelector) CommitSelection(slot Slot) error {
+	s.mu.Lock()
+	s.commits = append(s.commits, slot.ID)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *effectsSelector) RefundSelection(slot Slot) error {
+	s.mu.Lock()
+	s.refunds = append(s.refunds, slot.ID)
+	s.mu.Unlock()
+	return nil
+}
+
+func TestRuntimeReplaceNextRefundsDisplacedDirectiveAndDoesNotDoubleConsume(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	m.SetDirective(&Directive{Generation: 7, Kind: "energy", Direction: "up", ReferenceID: "ref", Remaining: 2})
+	port := &fakePort{}
+	sel := &effectsSelector{tracks: []string{"t1", "t2", "t3"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	diag, _ := rt.Diagnostics()
+	if diag.Directive == nil || diag.Directive.Remaining != 0 {
+		t.Fatalf("directive after initial picks = %+v", diag.Directive)
+	}
+	if err := rt.ReplaceNext(); err != nil {
+		t.Fatal(err)
+	}
+	diag, _ = rt.Diagnostics()
+	if diag.Directive == nil || diag.Directive.Remaining != 0 {
+		t.Fatalf("directive after replace = %+v", diag.Directive)
+	}
+	if len(sel.commits) != 3 || len(sel.refunds) != 1 {
+		t.Fatalf("effects commits=%v refunds=%v", sel.commits, sel.refunds)
+	}
+	snap, _ := rt.Snapshot()
+	if len(snap.PickerSelections()) != 2 {
+		t.Fatalf("active selections = %+v", snap.PickerSelections())
+	}
+}
+
+func TestRuntimeReplaceNextWithConsumesFinalDirectiveStep(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &effectsSelector{tracks: []string{"t1", "t2"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.actor.StartAiringAt("s1", clk.Now(), false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.actor.SetDirective(&Directive{Generation: 9, Kind: "style", ReferenceID: "ref", Remaining: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.actor.CommitSlot(testSlot("s2", "t2", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	forced := testSlot("s3", "t3", OriginDirective)
+	forced.DirectiveGeneration = 9
+	if err := rt.ReplaceNextWith(forced); err != nil {
+		t.Fatalf("replace with final directive step: %v", err)
+	}
+	snap, _ := rt.Snapshot()
+	if len(snap.Queued) != 1 || snap.Queued[0].TrackID != "t3" || snap.Queued[0].Origin != OriginDirective {
+		t.Fatalf("queued after forced directive pick = %+v", snap.Queued)
+	}
+	diag, _ := rt.Diagnostics()
+	if diag.Directive == nil || diag.Directive.Remaining != 0 {
+		t.Fatalf("directive after forced final step = %+v", diag.Directive)
+	}
+}
+
+func TestRuntimePickerHealthRecoversAfterSuccessfulRetry(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3", "t4"}, failPicker: true}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	diag, _ := rt.Diagnostics()
+	if diag.PickerHealth.OK {
+		t.Fatalf("picker should be degraded after first failure: %+v", diag.PickerHealth)
+	}
+	clk.Add(31 * time.Second)
+	if err := rt.ReplaceNext(); err != nil {
+		t.Fatal(err)
+	}
+	diag, _ = rt.Diagnostics()
+	if !diag.PickerHealth.OK || diag.PickerHealth.LastError != "" {
+		t.Fatalf("picker health did not recover: %+v", diag.PickerHealth)
+	}
+}
+
+func TestRuntimeZeroDurationSelectorSlotAdvancesDetached(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3"}, durations: []time.Duration{0, 30 * time.Second, 30 * time.Second}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := rt.Snapshot()
+	if snap.Current == nil || snap.Current.Cue.EffectiveDuration <= 0 {
+		t.Fatalf("zero duration slot did not receive fallback: %+v", snap.Current)
+	}
+	clk.Add(200 * time.Second)
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ = rt.Snapshot()
+	if snap.Current == nil || snap.Current.TrackID != "t2" {
+		t.Fatalf("detached timeline did not advance past zero-duration slot: %+v", snap.Current)
+	}
+}
+
+func TestRuntimeAttachedSkipFailureReportsNotCut(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{skipFn: func(SkipRequest) error { return errors.New("mixer skip failed") }}
+	sel := &queueSelector{tracks: []string{"t1", "t2", "t3"}}
+	rt := NewRuntime(m, port, "boot-1", sel, clk.Now)
+	defer rt.Close()
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	if err := rt.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := rt.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := rt.Tick(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "next dispatched", func() bool {
+		snap, _ := rt.Snapshot()
+		return len(snap.Queued) == 1 && snap.Queued[0].Status == SlotDispatched
+	})
+	res, err := rt.Skip()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Cut {
+		t.Fatalf("failed mixer skip reported cut: %+v", res)
+	}
+	snap, _ := rt.Snapshot()
+	if snap.Current == nil || snap.Current.TrackID != "t1" {
+		t.Fatalf("current changed after failed skip: %+v", snap.Current)
+	}
+	if len(snap.Airings) == 0 || snap.Airings[0].Skipped {
+		t.Fatalf("failed skip marked old airing skipped: %+v", snap.Airings)
 	}
 }

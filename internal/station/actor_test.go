@@ -2,6 +2,7 @@ package station
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
@@ -35,7 +36,10 @@ type fakePort struct {
 	observeFn func() (TransportObservation, error)
 	skipFn    func(SkipRequest) error
 	skips     []SkipRequest
+	clearFn   func(ClearWaitingRequest) error
 	clearFns  []ClearWaitingRequest
+	mountFn   func(MountRequest) error
+	mounts    []MountRequest
 }
 
 func (p *fakePort) Attach(_ context.Context, req AttachRequest) AttachResult {
@@ -97,8 +101,35 @@ func (p *fakePort) skipRequests() []SkipRequest {
 func (p *fakePort) ClearWaiting(_ context.Context, req ClearWaitingRequest) error {
 	p.mu.Lock()
 	p.clearFns = append(p.clearFns, req)
+	fn := p.clearFn
 	p.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
 	return nil
+}
+
+func (p *fakePort) SetMount(_ context.Context, req MountRequest) error {
+	p.mu.Lock()
+	p.mounts = append(p.mounts, req)
+	fn := p.mountFn
+	p.mu.Unlock()
+	if fn != nil {
+		return fn(req)
+	}
+	return nil
+}
+
+func (p *fakePort) mountRequests() []MountRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]MountRequest(nil), p.mounts...)
+}
+
+func (p *fakePort) clearRequests() []ClearWaitingRequest {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return append([]ClearWaitingRequest(nil), p.clearFns...)
 }
 
 func (p *fakePort) Observe(_ context.Context) (TransportObservation, error) {
@@ -425,7 +456,7 @@ func TestActorEnqueuesNextAndAdoptsObservedTransition(t *testing.T) {
 	port.mu.Lock()
 	port.observeFn = func() (TransportObservation, error) {
 		return TransportObservation{
-			BootID: "boot-1", Generation: enq.Generation, Token: "attach-token",
+			BootID: "boot-1", Generation: enq.Generation, Token: port.attaches[0].Token,
 			SlotID: "s1", ObservedToken: enq.Token, ObservedSlot: "s2",
 			Current: true,
 		}, nil
@@ -487,4 +518,397 @@ func TestActorReattachesWhenCurrentSlotChanges(t *testing.T) {
 		a, d := port.counts()
 		return tr.Phase == TransportAttached && tr.ActiveSlot == "s2" && a == 2 && d == 1
 	})
+}
+
+func TestActorReattachReenqueuesDispatchedNext(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second, Codecs: []string{"mp3"}})
+	port := &fakePort{}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := actor.CommitSlot(testSlot("s2", "t2", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first enqueue", func() bool { return len(port.enqueueRequests()) == 1 })
+	first := port.enqueueRequests()[0]
+	if err := actor.Listen(false); err != nil {
+		t.Fatal(err)
+	}
+	clk.Add(91 * time.Second)
+	if err := actor.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "detached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportParked
+	})
+	snap, _ := actor.Snapshot()
+	if len(snap.Queued) != 1 || snap.Queued[0].Status != SlotCommitted {
+		t.Fatalf("queued after detach = %+v", snap.Queued)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "reattached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	waitFor(t, "second enqueue", func() bool { return len(port.enqueueRequests()) == 2 })
+	second := port.enqueueRequests()[1]
+	if second.Slot.ID != "s2" || second.Token == first.Token || second.Generation <= first.Generation {
+		t.Fatalf("reattach enqueue = %+v, first = %+v", second, first)
+	}
+	waitFor(t, "next dispatched", func() bool {
+		snap, _ := actor.Snapshot()
+		return len(snap.Queued) == 1 && snap.Queued[0].Status == SlotDispatched
+	})
+	attach := port.attachRequests()[len(port.attachRequests())-1]
+	port.mu.Lock()
+	port.observeFn = func() (TransportObservation, error) {
+		return TransportObservation{
+			BootID: "boot-1", Generation: second.Generation, Token: attach.Token,
+			SlotID: "s1", ObservedToken: second.Token, ObservedSlot: "s2", Current: true,
+		}, nil
+	}
+	port.mu.Unlock()
+	clk.Add(5 * time.Second)
+	if err := actor.Observe(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "observed next after reattach", func() bool {
+		snap, _ := actor.Snapshot()
+		return snap.Current != nil && snap.Current.ID == "s2"
+	})
+}
+
+func TestActorObserveDetectsMixerRestartAndRecovers(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second, Codecs: []string{"mp3"}})
+	port := &fakePort{}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached to boot-1", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached && tr.BootID == "boot-1"
+	})
+	port.mu.Lock()
+	port.observeFn = func() (TransportObservation, error) {
+		return TransportObservation{BootID: "boot-2", Token: ""}, nil
+	}
+	port.mu.Unlock()
+	if err := actor.Observe(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "reattached to boot-2", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached && tr.BootID == "boot-2"
+	})
+	if len(port.detachRequests()) != 1 || port.detachRequests()[0].BootID != "boot-2" {
+		t.Fatalf("detach requests after restart = %+v", port.detachRequests())
+	}
+	attaches := port.attachRequests()
+	if len(attaches) != 2 || attaches[1].BootID != "boot-2" {
+		t.Fatalf("attach requests after restart = %+v", attaches)
+	}
+}
+
+func TestActorDetachFailureUsesBackoffNotHotLoop(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 0})
+	port := &fakePort{
+		detachFn: func(req DetachRequest) DetachResult {
+			return DetachResult{BootID: req.BootID, Generation: req.Generation, Err: "mixer down", DirtyReason: "mixer down"}
+		},
+	}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := actor.Listen(false); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first failed detach", func() bool { return len(port.detachRequests()) >= 1 })
+	time.Sleep(150 * time.Millisecond)
+	if got := len(port.detachRequests()); got > 2 {
+		t.Fatalf("detach failure hot loop: %d requests", got)
+	}
+}
+
+func TestActorRejectsCancelWhileEnqueueInFlight(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	release := make(chan struct{})
+	port := &fakePort{}
+	port.enqueueFn = func(EnqueueRequest) error {
+		<-release
+		return nil
+	}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := actor.CommitSlot(testSlot("s2", "t2", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "enqueue started", func() bool { return len(port.enqueueRequests()) == 1 })
+	if err := actor.CancelNext(); !errors.Is(err, ErrTransportBusy) {
+		t.Fatalf("cancel during enqueue = %v, want busy", err)
+	}
+	close(release)
+	waitFor(t, "next dispatched", func() bool {
+		snap, _ := actor.Snapshot()
+		return len(snap.Queued) == 1 && snap.Queued[0].Status == SlotDispatched
+	})
+	if err := actor.CancelNext(); err != nil {
+		t.Fatalf("cancel dispatched: %v", err)
+	}
+	waitFor(t, "clear waiting sent", func() bool { return len(port.clearRequests()) == 1 })
+	if got := port.clearRequests()[0]; got.SlotID != "s2" {
+		t.Fatalf("clear waiting target = %+v", got)
+	}
+	waitFor(t, "slot cancelled", func() bool {
+		snap, _ := actor.Snapshot()
+		return len(snap.Queued) == 0
+	})
+}
+
+func TestActorEnqueueRetryReusesIdempotentToken(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	attempts := 0
+	var mu sync.Mutex
+	port := &fakePort{
+		enqueueFn: func(EnqueueRequest) error {
+			mu.Lock()
+			defer mu.Unlock()
+			attempts++
+			if attempts == 1 {
+				return errors.New("timeout after execute")
+			}
+			return nil
+		},
+	}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := actor.CommitSlot(testSlot("s2", "t2", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "first enqueue attempt", func() bool { return len(port.enqueueRequests()) == 1 })
+	time.Sleep(1100 * time.Millisecond)
+	if err := actor.Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "retry enqueue", func() bool { return len(port.enqueueRequests()) >= 2 })
+	reqs := port.enqueueRequests()
+	if reqs[0].Generation != reqs[1].Generation || reqs[0].Token != reqs[1].Token ||
+		reqs[0].OperationID != reqs[1].OperationID {
+		t.Fatalf("retry was not idempotent: first=%+v second=%+v", reqs[0], reqs[1])
+	}
+}
+
+func TestActorRejectsAttachCompletionForExpiredTarget(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	release := make(chan struct{})
+	port := &fakePort{}
+	port.attachFn = func(req AttachRequest) AttachResult {
+		<-release
+		return AttachResult{BootID: req.BootID, Generation: req.Generation, Token: req.Token, SlotID: req.Slot.ID}
+	}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.CommitSlot(testSlot("s2", "t2", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attach in flight", func() bool { return len(port.attachRequests()) == 1 })
+	if err := actor.SkipCurrent(); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s2", false, true); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	waitFor(t, "reattached to current slot s2", func() bool {
+		tr, _ := actor.Transport()
+		att := port.attachRequests()
+		return tr.Phase == TransportAttached && tr.ActiveSlot == "s2" && len(att) >= 2 && att[len(att)-1].Slot.ID == "s2"
+	})
+	if len(port.detachRequests()) == 0 {
+		t.Fatal("stale attach completion was not rejected with a clean detach")
+	}
+}
+
+func TestActorClearWaitingAlreadyCurrentObservesTransitionInsteadOfCancelling(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second})
+	port := &fakePort{}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	if err := actor.CommitSlot(testSlot("s2", "t2", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "next dispatched", func() bool {
+		snap, _ := actor.Snapshot()
+		return len(snap.Queued) == 1 && snap.Queued[0].Status == SlotDispatched
+	})
+	enq := port.enqueueRequests()[0]
+	attach := port.attachRequests()[0]
+	port.mu.Lock()
+	port.observeFn = func() (TransportObservation, error) {
+		return TransportObservation{
+			BootID: "boot-1", Generation: enq.Generation, Token: attach.Token,
+			SlotID: "s1", ObservedToken: enq.Token, ObservedSlot: "s2", Current: true,
+		}, nil
+	}
+	port.mu.Unlock()
+	port.clearFn = func(ClearWaitingRequest) error { return ErrTargetAlreadyCurrent }
+	if err := actor.CancelNext(); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "natural transition observed after already_current", func() bool {
+		snap, _ := actor.Snapshot()
+		return snap.Current != nil && snap.Current.ID == "s2"
+	})
+	snap, _ := actor.Snapshot()
+	if len(snap.Queued) != 0 {
+		t.Fatalf("promoted slot stayed queued: %+v", snap.Queued)
+	}
+	if snap.Airings[len(snap.Airings)-1].SlotID != "s2" {
+		t.Fatalf("promoted slot airing missing: %+v", snap.Airings)
+	}
+}
+
+func TestActorAttachesDemandedCodecAndStartsAdditionalMountsWithoutReset(t *testing.T) {
+	clk := &fakeClock{t: baseTime()}
+	m := NewMachine("s", Policy{PickOffAir: true, IdleGrace: 90 * time.Second, Codecs: []string{"mp3", "opus"}})
+	port := &fakePort{}
+	actor := NewActor(m, port, "boot-1", clk.Now)
+	defer actor.Close()
+	if err := actor.CommitSlot(testSlot("s1", "t1", OriginPicker)); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.StartAiring("s1", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.AddCodecDemand("opus", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err := actor.Listen(true); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "attached opus", func() bool {
+		tr, _ := actor.Transport()
+		return tr.Phase == TransportAttached
+	})
+	attaches := port.attachRequests()
+	if len(attaches) != 1 || len(attaches[0].Codecs) != 1 || attaches[0].Codecs[0] != "opus" {
+		t.Fatalf("attach codecs = %+v, want only opus", attaches)
+	}
+	if err := actor.AddCodecDemand("mp3", 1); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "mp3 mount started", func() bool { return len(port.mountRequests()) == 1 })
+	mount := port.mountRequests()[0]
+	if !mount.Start || mount.Codec != "mp3" {
+		t.Fatalf("mount request = %+v, want start mp3", mount)
+	}
+	if len(port.attachRequests()) != 1 {
+		t.Fatalf("adding a codec reset the source: attaches=%d", len(port.attachRequests()))
+	}
+	if err := actor.AddCodecDemand("opus", -1); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, "opus mount stopped", func() bool { return len(port.mountRequests()) == 2 })
+	stop := port.mountRequests()[1]
+	if stop.Start || stop.Codec != "opus" {
+		t.Fatalf("mount request = %+v, want stop opus", stop)
+	}
+	if len(port.attachRequests()) != 1 || len(port.detachRequests()) != 0 {
+		t.Fatalf("mount change reset source: attach=%d detach=%d", len(port.attachRequests()), len(port.detachRequests()))
+	}
 }

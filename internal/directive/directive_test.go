@@ -245,3 +245,24 @@ func TestSaveRejectsInactiveState(t *testing.T) {
 		t.Fatal("invalid directive should be rejected")
 	}
 }
+
+func TestRefundRestoresFinalConsumedStep(t *testing.T) {
+	st := setupStation(t)
+	saved, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", Remaining: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Advance(st, saved.Generation, "picked", false); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(st); err != nil || got != nil {
+		t.Fatalf("final advance still active: %+v, %v", got, err)
+	}
+	if err := Refund(st, saved.Generation, "picked"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := Load(st)
+	if err != nil || got == nil || got.Remaining != 1 || got.AnchorID != "" || got.Generation != saved.Generation {
+		t.Fatalf("refund after final advance = %+v, %v", got, err)
+	}
+}

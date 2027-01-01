@@ -12,15 +12,16 @@ your music; no scrobbles are sent.
 
 Three things shape Spica.
 
-1. **Always-on rotation.** Every station has its own Icecast mount and its own
-   Liquidsoap output, all live simultaneously, so switching is a player-side action and
-   a station never goes silent because somebody chose another one.
+1. **Stations when listeners need them.** Every station has its own Icecast mount and
+   Liquidsoap source controller, but the source only attaches while listeners or a warm
+   start hold need it. The station timeline continues projected by wall clock, and a
+   listener joining mid-song is handed the ongoing track at its current position.
 2. **Minimal resource usage.** The picker is rules, live guards and a local ranker.
-   After 90 seconds without a listener the encoders close and the synthetic off-air
-   clock advances the station by track duration without decoding audio; the picker still
-   keeps programming by default. Idle, the picker sits at roughly 20 MB and a fraction
-   of one core with two stations ([performance](docs/performance.md)); an analysis
-   process adds about 8 MB for the model weights plus the extractor's short-lived process.
+   After the idle grace period the encoders close and the projected timeline advances
+   the station by track duration without decoding audio; the picker still keeps
+   programming by default. Idle, the picker sits at roughly 20 MB and a fraction of one
+   core with two stations ([performance](docs/performance.md)); an analysis process adds
+   about 8 MB for the model weights plus the extractor's short-lived process.
 3. **Real radio transitions.** Each track is chosen from the acoustic features
    of what came before it by a small ranker trained from the ground up on real radio
    stations' play sequences.
@@ -30,18 +31,18 @@ Three things shape Spica.
 - **Streams per station.** MP3 at 192 kbit/s, Opus at 128 and FLAC lossless are
   independent switches per station, each its own encoder and mount fed by the same
   source. See [Streams and station identity](docs/streams.md).
-- **Always on air, cheap when unheard.** After 90 seconds without a listener the
-  encoders close and the picker's synthetic clock advances the station without decoding
+- **On air when needed, cheap when unheard.** After the idle grace without a listener
+  the encoders close and the projected timeline advances the station without decoding
   audio; the picker keeps programming by default. A listener joining mid-track gets the
-  current track cue-in'ed at its position, cutting straight to the new track instead of
-  crossfading the parked old one. Encoders only run while a mount is open.
+  current track cue-in'ed at its observed position, cutting straight to the new track
+  instead of crossfading the parked old one. Encoders run only for demanded mounts.
 - **Outro-aware crossfades, controlled per station.** The worker stores one compact
   loudness scan per track; the picker turns it into cue points using the station's
   preset (`off`, `gentle`, `standard`, `aggressive`) and optional intro/outro trim
   caps. Leading and trailing quiet sections are trimmed, and the next track starts where
   the current track's outro begins. Changing a station's transition policy needs no
   re-analysis. Tracks without a scan play the fixed crossfade with no gain, and the
-  picker's queue, fallback rotations and synthetic handoffs never decode audio for
+  picker's queue, fallback rotations and projected handoffs never decode audio for
   analysis. See [Streams and station identity](docs/streams.md).
 - **Trained ranker.** Each track is picked from the acoustic features of the tracks
   before it with a ranker trained from the ground up on real radio stations. The model

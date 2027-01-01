@@ -95,3 +95,35 @@ func TestReportJSONShape(t *testing.T) {
 		t.Fatalf("json=%s", data)
 	}
 }
+
+func TestActiveBrowserRelayCountsEvenWithoutHeartbeat(t *testing.T) {
+	st := NewState()
+	token := st.RelayOpen("example", "Mozilla/5.0 Chrome/120 Safari")
+	if r := st.Report("example", 1); !r.Listening || r.Reason != "listening (player connected)" {
+		t.Fatalf("active browser relay = %+v", r)
+	}
+	st.mu.Lock()
+	st.sessions["example"][token].last = nowSeconds() - StallS - 5
+	st.mu.Unlock()
+	if r := st.Report("example", 1); r.Listening || r.Reason != "idle (client paused)" {
+		t.Fatalf("stalled browser relay = %+v", r)
+	}
+}
+
+func TestExplicitStopSuppressesLateHeartbeatUntilNewPlay(t *testing.T) {
+	st := NewState()
+	st.Heard("example")
+	st.Stopped("example")
+	st.Heard("example")
+	if r := st.Report("example", 0); r.Listening {
+		t.Fatalf("late heartbeat after stop counted as listening: %+v", r)
+	}
+	_ = st.RelayOpen("example", "VLC/3.0")
+	if r := st.Report("example", 1); !r.Listening {
+		t.Fatalf("new playback did not clear stop state: %+v", r)
+	}
+	st.Heard("example")
+	if r := st.Report("example", 0); !r.Listening {
+		t.Fatalf("new play heartbeat did not count: %+v", r)
+	}
+}

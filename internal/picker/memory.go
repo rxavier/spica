@@ -40,6 +40,12 @@ func IsBoundary(entry map[string]any) bool {
 	return jsonval.Truthy(entry["boundary"])
 }
 
+// IsRuntimeAiring marks a history entry projected from the runtime snapshot.
+// Runtime airings participate in all-origin hard guards regardless of origin.
+func IsRuntimeAiring(entry map[string]any) bool {
+	return jsonval.Truthy(entry["runtime_airing"])
+}
+
 func (r Recent) Picks() []map[string]any {
 	out := make([]map[string]any, 0, len(r.Plays))
 	for _, entry := range r.Plays {
@@ -132,14 +138,15 @@ type GuardSources interface {
 // the listener-join boundary entry does, even when it came from rotation.
 func GuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
 	return guardsFor(src, station, trackPicks, artistPicks, albums, recent,
-		func(entry map[string]any) bool { return IsPick(entry) || IsBoundary(entry) })
+		func(entry map[string]any) bool { return IsPick(entry) || IsBoundary(entry) || IsRuntimeAiring(entry) })
 }
 
 // RotationGuardsFor builds the rotation's exclusion set from an already-read
 // Recent. Picker picks do not enter the rotation windows; the current track and
 // queued tracks are still blocked regardless of source.
 func RotationGuardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent) (Guards, error) {
-	return guardsFor(src, station, trackPicks, artistPicks, albums, recent, IsRotation)
+	return guardsFor(src, station, trackPicks, artistPicks, albums, recent,
+		func(entry map[string]any) bool { return IsRotation(entry) || IsRuntimeAiring(entry) })
 }
 
 func guardsFor(src GuardSources, station *config.Station, trackPicks, artistPicks *int, albums bool, recent Recent, trackedEntry func(map[string]any) bool) (Guards, error) {

@@ -56,10 +56,13 @@ const (
 // materialised. Later settings changes must not change it.
 type CueSnapshot struct {
 	Preset            string
+	HasCue            bool
 	CueIn             time.Duration
 	CueOut            time.Duration
 	FadeIn            time.Duration
 	FadeOut           time.Duration
+	FadeOutStartNext  time.Duration
+	FadeOutDelay      time.Duration
 	EffectiveDuration time.Duration
 	GainDB            *float64
 }
@@ -74,9 +77,16 @@ type Slot struct {
 	Reason              string
 	DegradedReason      string
 	DirectiveGeneration int64
-	Cue                 CueSnapshot
-	PlannedStart        time.Time
-	Status              SlotStatus
+	// PickDetail is the picker diagnostic detail retained until the selection
+	// commit is recorded in the pick ledger.
+	PickDetail        map[string]any
+	ResetStyleAnchor  bool
+	DirectiveUnusable bool
+	YearEscape        bool
+	StyleEscape       bool
+	Cue               CueSnapshot
+	PlannedStart      time.Time
+	Status            SlotStatus
 }
 
 // Selection is the immutable record of a committed picker or directive pick.
@@ -88,6 +98,8 @@ type Selection struct {
 	DirectiveGeneration int64
 	CommittedAt         time.Time
 	Cancelled           bool
+	YearEscape          bool
+	StyleEscape         bool
 }
 
 // Airing is one logical exposure of a slot on the station clock. It can be an
@@ -128,11 +140,15 @@ const (
 // Demand is the effective demand state. Sources is kept for diagnostics; the
 // actor derives Listening from them and timestamps.
 type Demand struct {
-	Listening bool
-	Sources   map[ListeningSource]int
-	Hold      bool
-	Since     time.Time
-	GraceTill time.Time
+	Listening  bool
+	Sources    map[ListeningSource]int
+	Hold       bool
+	HoldTimed  bool
+	HoldReason string
+	HoldCodec  string
+	HoldUntil  time.Time
+	Since      time.Time
+	GraceTill  time.Time
 }
 
 // Clone returns a copy of the demand sources.
@@ -170,15 +186,16 @@ type MountState struct {
 
 // Transport is the observed/desired source and mount state.
 type Transport struct {
-	Phase       TransportPhase
-	Generation  uint64
-	BootID      string
-	ActiveToken string
-	ActiveSlot  SlotID
-	ActiveAt    time.Time
-	DirtyReason string
-	LastError   string
-	Mounts      map[string]MountState
+	Phase           TransportPhase
+	Generation      uint64
+	BootID          string
+	ControllerToken string
+	ActiveToken     string
+	ActiveSlot      SlotID
+	ActiveAt        time.Time
+	DirtyReason     string
+	LastError       string
+	Mounts          map[string]MountState
 }
 
 // Clone returns a copy with an independent Mounts map.

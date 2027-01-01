@@ -22,9 +22,7 @@ import (
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/plays"
-	"github.com/rxavier/spica/internal/pool"
 	"github.com/rxavier/spica/internal/presence"
-	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/station"
 	"github.com/rxavier/spica/internal/stationruntime"
@@ -46,28 +44,42 @@ func handleHealth(w http.ResponseWriter, r *http.Request) {
 	for _, st := range stations {
 		ids = append(ids, st.ID)
 	}
+	ok := true
 	runtime := map[string]any{}
 	if mgr := stationruntime.DefaultManager(); mgr != nil {
 		for _, st := range stations {
 			if mgr.Runtime(st.ID) == nil {
+				runtime[st.ID] = map[string]any{"ok": false, "error": "station runtime missing"}
+				ok = false
 				continue
 			}
-			if d, err := mgr.Diagnostics(st.ID); err == nil {
-				runtime[st.ID] = map[string]any{
-					"transport": string(d.Transport.Phase),
-					"dirty":     d.Transport.DirtyReason != "",
-					"error":     d.Transport.LastError,
-					"pick":      d.Product.Pick,
-					"listening": d.Product.Listening,
-				}
-				if d.Transport.DirtyReason != "" || d.Transport.LastError != "" {
-					runtime[st.ID].(map[string]any)["ok"] = false
-				}
+			d, derr := mgr.Diagnostics(st.ID)
+			if derr != nil {
+				runtime[st.ID] = map[string]any{"ok": false, "error": derr.Error()}
+				ok = false
+				continue
 			}
+			healthy := d.Transport.DirtyReason == "" && d.Transport.LastError == ""
+			entry := map[string]any{
+				"transport": string(d.Transport.Phase),
+				"dirty":     d.Transport.DirtyReason != "",
+				"error":     d.Transport.LastError,
+				"pick":      d.Product.Pick,
+				"listening": d.Product.Listening,
+				"ok":        healthy,
+			}
+			if !healthy {
+				entry["dirty_reason"] = d.Transport.DirtyReason
+				ok = false
+			}
+			runtime[st.ID] = entry
 		}
 	}
+	if len(runtime) == 0 {
+		ok = true
+	}
 	body := map[string]any{
-		"ok":       true,
+		"ok":       ok,
 		"analysis": config.Analysis,
 		"stations": ids,
 	}
@@ -178,6 +190,10 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := state.LockStation(st.ID)
 	defer unlock()
+	if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+		handleForcePickRuntime(w, r, st, mgr)
+		return
+	}
 	if err := plays.SyncNow(st); err != nil {
 		apiServerError(w, r, "could not read play history", err)
 		return
@@ -230,36 +246,6 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusUnprocessableEntity, "pick failed (nothing playable)")
 		return
 	}
-	if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
-		if err := queue.RecordPick(st, p.Track.ID, p.Track.Title, p.Track.Artist, p.Reason, "", p.Detail()); err != nil {
-			log.Printf("web: force pick ledger %s: %v", st.ID, err)
-		}
-		if err := pool.SkipPast([]*config.Station{st}, p.Track.ID, func(s string) { log.Print(s) }); err != nil {
-			log.Printf("web: force pick pool %s: %v", st.ID, err)
-		}
-		slot := stationruntime.SlotForTrack(st, p.Track, p.Reason)
-		slot.Origin = station.OriginOperator
-		if dir != nil && p.DirectiveApplied {
-			slot.Origin = station.OriginDirective
-			slot.DirectiveGeneration = dir.Generation
-			p.DirectiveGeneration = dir.Generation
-			if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
-				log.Printf("web: advance directive for %s: %v", st.ID, err)
-			}
-			_ = mgr.SetDirective(st.ID, stationruntime.ConvertDirective(mustDirective(st)))
-		}
-		if err := mgr.ReplaceNextWith(st.ID, slot); err != nil {
-			fastAPIError(w, http.StatusConflict, "could not replace next pick")
-			return
-		}
-		writeJSON(w, http.StatusOK, map[string]any{
-			"station":   st.ID,
-			"track":     p.Track.AsLine(),
-			"why":       p.Reason,
-			"directive": currentDirectiveView(st),
-		})
-		return
-	}
 	if !mixer.ClearWaiting(st) {
 		restoreWaiting(st, localURI, localLabel, waitingBefore)
 		fastAPIError(w, http.StatusConflict, "could not clear the waiting mixer queue")
@@ -291,6 +277,74 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"station":   st.ID,
+		"track":     p.Track.AsLine(),
+		"why":       p.Reason,
+		"directive": currentDirectiveView(st),
+	})
+}
+
+func handleForcePickRuntime(w http.ResponseWriter, r *http.Request, st *config.Station, mgr *stationruntime.Manager) {
+	rt := mgr.Runtime(st.ID)
+	snap, err := rt.Snapshot()
+	if err != nil {
+		apiServerError(w, r, "could not read station runtime", err)
+		return
+	}
+	lib, err := state.Library()
+	if err != nil {
+		apiServerError(w, r, "index unavailable", err)
+		return
+	}
+	excluded := map[string]bool{}
+	queuedIDs := make([]string, 0, len(snap.Queued)+1)
+	if snap.Current != nil && snap.Current.TrackID != "" {
+		excluded[snap.Current.TrackID] = true
+	}
+	for _, q := range snap.Queued {
+		if q.TrackID != "" {
+			excluded[q.TrackID] = true
+			queuedIDs = append(queuedIDs, q.TrackID)
+		}
+	}
+	dir, err := directive.Load(st)
+	if err != nil {
+		log.Printf("web: load directive for %s: %v", st.ID, err)
+	}
+	if err := mgr.SetDirective(st.ID, stationruntime.ConvertDirective(dir)); err != nil {
+		apiServerError(w, r, "could not synchronize directive", err)
+		return
+	}
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
+	opts := &picker.PickOptions{Directive: dir, ExcludeIDs: excluded}
+	p, err := picker.PickNextWithOptions(lib, st, rng, nil, queuedIDs, true, nil, opts)
+	if err != nil {
+		apiServerError(w, r, "could not pick a track", err)
+		return
+	}
+	if p == nil {
+		fastAPIError(w, http.StatusUnprocessableEntity, "pick failed (nothing playable)")
+		return
+	}
+	slot := stationruntime.SlotForTrack(st, p.Track, p.Reason)
+	slot.YearEscape = p.YearEscape
+	slot.StyleEscape = p.StyleEscape
+	slot.ResetStyleAnchor = p.ResetStyleAnchor
+	slot.Origin = station.OriginOperator
+	if p.DirectiveApplied && dir != nil {
+		p.DirectiveGeneration = dir.Generation
+		slot.Origin = station.OriginDirective
+		slot.DirectiveGeneration = dir.Generation
+	}
+	if p.DirectiveUnusable && dir != nil {
+		slot.DirectiveUnusable = true
+	}
+	slot.PickDetail = p.Detail()
+	if err := mgr.ReplaceNextWith(st.ID, slot); err != nil {
+		fastAPIError(w, http.StatusConflict, "could not replace next pick")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"station":   st.ID,

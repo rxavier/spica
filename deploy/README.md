@@ -167,17 +167,20 @@ Icecast container:
 The startup log warns while either block is missing. The station `tagline`, `tags`,
 `language`, `country` and `logo` fields are optional and need no migration.
 
-**Upgrading an existing install to outro-aware transitions and the synthetic off-air
-clock:** `config/spica.liq` is generated once and kept. A script generated before
-outro-aware transitions does not call `enable_autocue_metadata()` (Liquidsoap's autocue
-resolver supplies the fallback for unscanned tracks), and an old script still has its
-`clock_*` `output.dummy` sink, which would run beside the picker's new off-air clock; a
-script generated before the handoff fix also uses `crossfade(duration=3.0, ...)` without
-the `liq_handoff` transition, so a listener joining a synthetic station hears the old
-parked track while it fades out. Regenerate the script (save/apply a station in the
-console, or `POST /admin/api/liq`) and restart the mixer container after updating the
-picker image. The picker logs a warning at startup while `spica.liq` is missing autocue setup
-or still has the old clock sink or crossfade.
+**Upgrading an existing install to the station runtime and current cues:**
+`config/spica.liq` is generated once and versioned. At startup the picker rewrites an
+older generated script in place (missing control handler, old autocue/clock setup or
+older reset semantics). Liquidsoap loads the script only when the mixer starts, so
+recreate the mixer after updating the picker image:
+
+```sh
+docker compose up -d --force-recreate picker worker mixer
+```
+
+Saving a station or `POST /admin/api/liq` also regenerates the script. The HTTP server
+now starts even if the mixer is still running an older script; `/health` and station
+runtime diagnostics report the control failure until the mixer is recreated. The old
+clock sink/crossfade warnings remain for generated scripts from older releases.
 
 ## Model updates
 
@@ -236,12 +239,12 @@ it; the caches refill through the jobs above.
 
 ## Building the image yourself
 
-`compose.yaml` runs `ghcr.io/rxavier/spica:0.48.2` for the picker and init, and
-`ghcr.io/rxavier/spica:0.48.2-worker` for the worker. To build from source instead,
+`compose.yaml` runs `ghcr.io/rxavier/spica:0.49.0` for the picker and init, and
+`ghcr.io/rxavier/spica:0.49.0-worker` for the worker. To build from source instead,
 replace the `image:` lines in `init`, `picker` and `worker` with:
 
 ```yaml
-    build: https://github.com/rxavier/spica.git#v0.48.2
+    build: https://github.com/rxavier/spica.git#v0.49.0
 ```
 
 and give the worker a `build.target: worker`. With a local clone, use the two `dev`
@@ -323,9 +326,12 @@ current track cue-in'ed to its position from a clean tokenized source handoff. S
 `always_pick: false` on a station to pick only while a listener is present; it still
 moves through its rotation off air.
 
-Upgrading from a release before 0.48.2: pull the new images and recreate the stack
+Upgrading to 0.49.0: pull the new images and recreate the stack
 (`docker compose up -d --force-recreate`) so the regenerated `config/spica.liq` is
-loaded by a fresh mixer; the init step upgrades old generated scripts automatically.
+loaded by a fresh mixer. The init/picker startup upgrades older generated scripts
+automatically (the new script carries a generation marker), and a mixer that is still
+running an old script is reported as degraded in `/health` instead of blocking the web
+server.
 Idle, the Go picker uses roughly 20 MB and a fraction of one core with two stations
 (the Python 0.27 baseline was about 190 MB on a populated library; see
 [`docs/performance.md`](../docs/performance.md) for the measured gate). One analysis
