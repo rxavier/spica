@@ -172,6 +172,26 @@ func ForHandoffURI(st *config.Station, trackID, uri string, elapsed float64) str
 	return withTrackID(gain.WithHandoffCue(uri, elapsed), trackID)
 }
 
+// ForHandoffSnapshot builds a frozen-cue handoff request from the cue values
+// captured when the slot was materialised. Later station settings or analysis
+// updates must not change where a mid-song handoff lands.
+func ForHandoffSnapshot(uri, trackID string, c Cue, hasCue bool, elapsed float64) string {
+	if uri == "" {
+		return uri
+	}
+	if elapsed < 0 {
+		elapsed = 0
+	}
+	if hasCue {
+		rawStart := c.CueIn + elapsed
+		if rawStart > c.CueOut {
+			rawStart = c.CueOut
+		}
+		return withTrackID(gain.WithAnnotations(uri, c.HandoffMetadata(rawStart)), trackID)
+	}
+	return withTrackID(gain.WithHandoffCue(uri, elapsed), trackID)
+}
+
 // OnAirDuration returns how many seconds a track occupies the station clock
 // under a station's cue policy, falling back to the catalog duration when no
 // usable loudness scan exists.

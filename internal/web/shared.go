@@ -34,6 +34,7 @@ import (
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/rules"
 	"github.com/rxavier/spica/internal/state"
+	"github.com/rxavier/spica/internal/stationruntime"
 	"github.com/rxavier/spica/internal/store"
 	"github.com/rxavier/spica/internal/years"
 )
@@ -887,6 +888,7 @@ func restoreStations(before []map[string]any) error {
 		log.Printf("web: reload stations after rollback failed: %v", err)
 		return err
 	}
+	syncStationRuntimes("rollback")
 	return nil
 }
 
@@ -1046,6 +1048,7 @@ func applyStationScript() string {
 		log.Printf("web: reload stations for script failed: %v", err)
 		return "could not reload stations"
 	}
+	syncStationRuntimes("script")
 	if _, err := liqgen.Write(stations, ""); err != nil {
 		log.Printf("web: write liquidsoap script failed: %v", err)
 		return "could not write spica.liq"
@@ -1159,6 +1162,12 @@ func KnownLabels(names []string) ([]string, error) {
 	return out, nil
 }
 
+func syncStationRuntimes(reason string) {
+	if err := stationruntime.SyncDefaultStations(); err != nil {
+		log.Printf("web: sync station runtimes (%s): %v", reason, err)
+	}
+}
+
 func rebuildPools() (map[string]int, error) {
 	stations, err := state.ReloadStations()
 	if err != nil {
@@ -1168,7 +1177,11 @@ func rebuildPools() (map[string]int, error) {
 	if err != nil {
 		return nil, err
 	}
-	return pool.WritePools(conn, stations, func(s string) { log.Print(s) })
+	counts, err := pool.WritePools(conn, stations, func(s string) { log.Print(s) })
+	if err == nil {
+		syncStationRuntimes("station save")
+	}
+	return counts, err
 }
 
 func genreCounts(conn *sql.DB) ([]map[string]any, error) {

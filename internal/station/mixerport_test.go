@@ -108,7 +108,7 @@ func TestMixerPortAttachWaitsForObservedToken(t *testing.T) {
 		Codecs:     []string{"mp3"},
 	}
 	res := port.Attach(context.Background(), req)
-	if res.Err != "" || res.Dirty || res.Token != "s:4" || res.SlotID != "s" || res.ObservedOffset != req.Offset || res.BootID != "boot-1" {
+	if res.Err != "" || res.Dirty || res.Token != "s:4" || res.SlotID != "s" || res.ObservedOffset != 2500*time.Millisecond || res.BootID != "boot-1" {
 		t.Fatalf("attach result = %+v", res)
 	}
 	if statusCalls < 2 {

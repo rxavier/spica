@@ -3,6 +3,8 @@ package station
 import (
 	"errors"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 )
 
@@ -29,6 +31,8 @@ type Machine struct {
 	airings    []Airing
 	current    SlotID
 	nextSeq    uint64
+
+	codecDemand map[string]int
 }
 
 // NewMachine returns a station with no slots, idle demand and a healthy picker.
@@ -60,9 +64,53 @@ func (m *Machine) SetPolicy(p Policy) {
 	m.policy = p
 }
 
-// TransportCodecs returns the configured mount codecs.
+// TransportCodecs returns all configured mount codecs.
 func (m *Machine) TransportCodecs() []string {
 	return append([]string(nil), m.policy.Codecs...)
+}
+
+// AddCodecDemand records an encoder demand hint for one codec. Negative delta
+// releases a previously requested listener/hold.
+func (m *Machine) AddCodecDemand(codec string, delta int) {
+	if codec == "" || delta == 0 {
+		return
+	}
+	if m.codecDemand == nil {
+		m.codecDemand = make(map[string]int)
+	}
+	m.codecDemand[codec] += delta
+	if m.codecDemand[codec] <= 0 {
+		delete(m.codecDemand, codec)
+	}
+}
+
+// DesiredCodecs returns the explicitly demanded codecs and whether any demand
+// hint exists. When specified is false callers should keep the station's full
+// configured codec set (or leave an attached mount set unchanged).
+func (m *Machine) DesiredCodecs() ([]string, bool) {
+	seen := map[string]bool{}
+	out := make([]string, 0, len(m.policy.Codecs))
+	add := func(codec string) {
+		if codec == "" || seen[codec] {
+			return
+		}
+		seen[codec] = true
+		out = append(out, codec)
+	}
+	holdCodec := ""
+	if m.demand.Hold {
+		holdCodec = m.demand.HoldCodec
+	}
+	for _, codec := range m.policy.Codecs {
+		if codec == holdCodec || m.codecDemand[codec] > 0 {
+			add(codec)
+		}
+	}
+	add(holdCodec)
+	if len(out) > 0 {
+		return out, true
+	}
+	return append([]string(nil), m.policy.Codecs...), false
 }
 
 // Demand returns a copy of the current demand state.
@@ -73,6 +121,13 @@ func (m *Machine) Demand() Demand { return m.demand.Clone() }
 // lease unless an operator hold is active.
 func (m *Machine) SetListening(active bool, at time.Time) {
 	if active {
+		if m.demand.HoldTimed {
+			m.demand.Hold = false
+			m.demand.HoldTimed = false
+			m.demand.HoldReason = ""
+			m.demand.HoldCodec = ""
+			m.demand.HoldUntil = time.Time{}
+		}
 		m.demand.Listening = true
 		m.demand.Since = at
 		m.demand.GraceTill = time.Time{}
@@ -93,6 +148,10 @@ func (m *Machine) SetListening(active bool, at time.Time) {
 func (m *Machine) SetHold(active bool, at time.Time) {
 	was := m.demand.Hold
 	m.demand.Hold = active
+	m.demand.HoldTimed = false
+	m.demand.HoldReason = ""
+	m.demand.HoldCodec = ""
+	m.demand.HoldUntil = time.Time{}
 	m.demand.Since = at
 	if active {
 		m.demand.GraceTill = time.Time{}
@@ -103,10 +162,44 @@ func (m *Machine) SetHold(active bool, at time.Time) {
 	}
 }
 
+// SetHoldTimed sets a time-limited attachment hold (for example a warm start).
+// It is cleared by real listener demand or when it expires.
+func (m *Machine) SetHoldTimed(reason string, at, until time.Time) {
+	m.SetHoldTimedCodec(reason, "", at, until)
+}
+
+// SetHoldTimedCodec sets a timed hold optionally tied to one codec.
+func (m *Machine) SetHoldTimedCodec(reason, codec string, at, until time.Time) {
+	m.demand.Hold = true
+	m.demand.HoldTimed = true
+	m.demand.HoldReason = reason
+	m.demand.HoldCodec = codec
+	m.demand.HoldUntil = until
+	m.demand.Since = at
+	m.demand.GraceTill = time.Time{}
+}
+
+// ExpireHold clears a timed hold once its deadline passes.
+func (m *Machine) ExpireHold(at time.Time) {
+	if !m.demand.Hold || !m.demand.HoldTimed || m.demand.HoldUntil.IsZero() || at.Before(m.demand.HoldUntil) {
+		return
+	}
+	m.demand.Hold = false
+	m.demand.HoldTimed = false
+	m.demand.HoldReason = ""
+	m.demand.HoldCodec = ""
+	m.demand.HoldUntil = time.Time{}
+	m.demand.Since = at
+	if !m.demand.Listening {
+		m.demand.GraceTill = at
+	}
+}
+
 // DesiredAttached reports whether the station wants at least one encoder
 // attached. Grace is a transport lease and only keeps an already attached
 // station alive until its deadline.
 func (m *Machine) DesiredAttached(at time.Time) bool {
+	m.ExpireHold(at)
 	if m.demand.Listening || m.demand.Hold {
 		return true
 	}
@@ -128,6 +221,17 @@ func (m *Machine) ObserveTransport(phase TransportPhase, bootID, token string, s
 	m.transport.ActiveSlot = slot
 	if at != (time.Time{}) {
 		m.transport.ActiveAt = at
+	}
+}
+
+// SetControllerToken records the mixer source-controller token accepted for
+// the current attached source. ActiveToken remains the last observed slot token.
+func (m *Machine) SetControllerToken(token string) { m.transport.ControllerToken = token }
+
+// SetTransportGeneration records the latest mixer generation seen in readback.
+func (m *Machine) SetTransportGeneration(gen uint64) {
+	if gen > m.transport.Generation {
+		m.transport.Generation = gen
 	}
 }
 
@@ -190,6 +294,7 @@ func (m *Machine) ClearDirective() { m.directive = nil }
 // an operator requirement for the picks it covers, not a permanent authority
 // flip. A picker failure degrades to rotation without consuming the directive.
 func (m *Machine) SelectionPlan(at time.Time) SelectionPlan {
+	m.ExpireHold(at)
 	plan := SelectionPlan{Authority: AuthorityRotation, Effective: AuthorityRotation}
 	if d := m.directive; d != nil && d.Active() {
 		plan.Authority = AuthorityPicker
@@ -258,6 +363,8 @@ func (m *Machine) CommitSlot(slot Slot, at time.Time) (*Slot, error) {
 			Origin:              slot.Origin,
 			DirectiveGeneration: slot.DirectiveGeneration,
 			CommittedAt:         at,
+			YearEscape:          slot.YearEscape,
+			StyleEscape:         slot.StyleEscape,
 		})
 	}
 	if slot.Origin == OriginDirective && m.directive != nil &&
@@ -306,6 +413,111 @@ func (m *Machine) CancelSlot(id SlotID) error {
 		m.directive.Remaining++
 	}
 	return nil
+}
+
+// ResetDispatched returns dispatched queued slots to committed after the
+// transport has confirmed it cleared its waiting requests.
+func (m *Machine) ResetDispatched() {
+	for _, id := range m.queue {
+		if slot, ok := m.slots[id]; ok && slot.Status == SlotDispatched {
+			slot.Status = SlotCommitted
+		}
+	}
+}
+
+// AdoptCurrent installs a live observed source as the current slot/airing
+// during startup recovery. It never records a new picker selection.
+func (m *Machine) AdoptCurrent(slot Slot, startedAt time.Time, offset time.Duration, heardAt time.Time, bootID, token string, generation uint64) error {
+	if slot.ID == "" || slot.TrackID == "" {
+		return errors.New("adopted slot is missing identity")
+	}
+	if m.current != "" {
+		return errors.New("adopt requires no active current slot")
+	}
+	if _, exists := m.slots[slot.ID]; exists {
+		return fmt.Errorf("adopted slot %s collides with history", slot.ID)
+	}
+	slot.Status = SlotCurrent
+	copySlot := slot
+	m.slots[slot.ID] = &copySlot
+	m.current = slot.ID
+	m.airings = append(m.airings, Airing{
+		SlotID:           slot.ID,
+		TrackID:          slot.TrackID,
+		Origin:           slot.Origin,
+		StartedAt:        startedAt,
+		Observed:         true,
+		Heard:            true,
+		FirstHeardAt:     heardAt,
+		FirstHeardOffset: offset,
+	})
+	if n := slotIDSeq(string(slot.ID)); n > m.nextSeq {
+		m.nextSeq = n
+	}
+	m.transport.Phase = TransportAttached
+	m.transport.Generation = generation
+	m.transport.BootID = bootID
+	m.transport.ActiveToken = token
+	m.transport.ActiveSlot = slot.ID
+	m.transport.ActiveAt = heardAt
+	return nil
+}
+
+func slotIDSeq(id string) uint64 {
+	i := strings.LastIndexByte(id, '-')
+	if i < 0 || i == len(id)-1 {
+		return 0
+	}
+	n, err := strconv.ParseUint(id[i+1:], 10, 64)
+	if err != nil {
+		return 0
+	}
+	return n
+}
+
+// HistorySeed is one persisted play entry restored into the runtime timeline at
+// startup so picker/rotation guards and budgets survive a process restart.
+type HistorySeed struct {
+	TrackID     string
+	Origin      Origin
+	Skipped     bool
+	YearEscape  bool
+	StyleEscape bool
+}
+
+// SeedHistory appends restored historical airings/selections without creating
+// current slots or emitting events.
+func (m *Machine) SeedHistory(seeds []HistorySeed) {
+	for i, seed := range seeds {
+		if seed.TrackID == "" {
+			continue
+		}
+		id := SlotID(fmt.Sprintf("h-%d", i+1))
+		origin := seed.Origin
+		if origin == "" {
+			origin = OriginPicker
+		}
+		slot := &Slot{ID: id, TrackID: seed.TrackID, Origin: origin, Status: SlotEnded}
+		m.slots[id] = slot
+		at := time.Unix(0, 0).UTC()
+		m.airings = append(m.airings, Airing{
+			SlotID:    id,
+			TrackID:   seed.TrackID,
+			Origin:    origin,
+			StartedAt: at,
+			EndedAt:   at,
+			Skipped:   seed.Skipped,
+		})
+		if origin.IsPickerOrigin() {
+			m.selections = append(m.selections, Selection{
+				SlotID:      id,
+				TrackID:     seed.TrackID,
+				Origin:      origin,
+				YearEscape:  seed.YearEscape,
+				StyleEscape: seed.StyleEscape,
+			})
+		}
+	}
 }
 
 // StartAiring makes a slot current and appends its logical airing. Any active

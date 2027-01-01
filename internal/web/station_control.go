@@ -813,6 +813,11 @@ func handleStationControl(w http.ResponseWriter, r *http.Request) {
 	case "clear":
 		unlock := state.LockStation(st.ID)
 		err = directive.Clear(st)
+		if err == nil {
+			if mgr := stationruntime.DefaultManager(); mgr != nil && mgr.Runtime(st.ID) != nil {
+				_ = mgr.SetDirective(st.ID, nil)
+			}
+		}
 		unlock()
 		if err == nil {
 			message = "Pick directive cleared."

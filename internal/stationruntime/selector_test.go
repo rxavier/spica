@@ -8,7 +8,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
@@ -83,6 +85,9 @@ func TestPickerSelectorRotationAndPickerPaths(t *testing.T) {
 	if rot.TrackID == "" || rot.URI == "" || rot.Cue.EffectiveDuration != 100*time.Second {
 		t.Fatalf("rotation slot = %+v", rot)
 	}
+	if err := sel.CommitSelection(rot); err != nil {
+		t.Fatalf("commit rotation: %v", err)
+	}
 
 	pickerInput := input
 	pickerInput.Plan = station.SelectionPlan{Authority: station.AuthorityPicker, Effective: station.AuthorityPicker}
@@ -92,6 +97,9 @@ func TestPickerSelectorRotationAndPickerPaths(t *testing.T) {
 	}
 	if pick.TrackID == "" || pick.URI == "" || pick.Cue.EffectiveDuration <= 0 {
 		t.Fatalf("picker slot = %+v", pick)
+	}
+	if err := sel.CommitSelection(pick); err != nil {
+		t.Fatalf("commit pick: %v", err)
 	}
 	if _, err := os.Stat(st.PicksFile()); err != nil {
 		t.Fatalf("pick ledger not written: %v", err)
@@ -105,6 +113,10 @@ func TestLegacyEventsWriteNowHistoryAndBoundary(t *testing.T) {
 	t.Cleanup(mixer.CloseSession)
 	events := &LegacyEvents{Station: st, Logf: func(string) {}}
 	slot := station.Slot{TrackID: "t1", Origin: station.OriginPicker, Reason: "Ranker"}
+	events.SlotCommitted(slot)
+	if got := air.LastGet(st.ID); len(got) == 0 {
+		t.Fatalf("last-airing summary not updated: %+v", got)
+	}
 	events.SlotStarted(slot, station.Airing{SlotID: "s-1", TrackID: "t1"})
 	if tail := mixer.NowTail(st); !strings.Contains(tail, "A - One") {
 		t.Fatalf("now tail = %q", tail)
@@ -115,7 +127,125 @@ func TestLegacyEventsWriteNowHistoryAndBoundary(t *testing.T) {
 	}
 	events.SlotHeard(slot, station.Airing{SlotID: "s-1", TrackID: "t1", Heard: true})
 	recent = queue.Recent(st, 1)
+	if len(recent) != 1 || recent[0]["boundary"] == true {
+		t.Fatalf("normal attached transition marked boundary: %+v", recent)
+	}
+	events.SlotHeard(slot, station.Airing{SlotID: "s-1", TrackID: "t1", Heard: true, OffAir: true})
+	recent = queue.Recent(st, 1)
 	if len(recent) != 1 || recent[0]["boundary"] != true {
-		t.Fatalf("boundary not recorded: %+v", recent)
+		t.Fatalf("join boundary not recorded: %+v", recent)
+	}
+}
+
+func TestPickerSelectorUsesSnapshotCurrentAndQueuedGuards(t *testing.T) {
+	st, cleanup := setupSelectorFixture(t)
+	defer cleanup()
+	sel := &PickerSelector{Station: st, Logf: func(string) {}}
+	snap := station.Snapshot{
+		Airings: []station.Airing{{SlotID: "s-1", TrackID: "t1", Origin: station.OriginRotation}},
+		Current: &station.Slot{ID: "s-1", TrackID: "t1", Origin: station.OriginRotation},
+	}
+	for i := 0; i < 15; i++ {
+		rotInput := station.SelectionInput{
+			StationID: "s",
+			Plan:      station.SelectionPlan{Authority: station.AuthorityRotation, Effective: station.AuthorityRotation},
+			Snapshot:  snap,
+		}
+		rot, err := sel.Select(context.Background(), rotInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if rot.TrackID != "t2" {
+			t.Fatalf("rotation picked guarded current %q, want t2", rot.TrackID)
+		}
+		pickInput := rotInput
+		pickInput.Plan = station.SelectionPlan{Authority: station.AuthorityPicker, Effective: station.AuthorityPicker}
+		pick, err := sel.Select(context.Background(), pickInput)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if pick.TrackID != "t2" {
+			t.Fatalf("picker picked guarded current %q, want t2", pick.TrackID)
+		}
+	}
+}
+
+func TestPickerSelectorDefersSideEffectsUntilCommitAndRefunds(t *testing.T) {
+	st, cleanup := setupSelectorFixture(t)
+	defer cleanup()
+	sel := &PickerSelector{Station: st, Logf: func(string) {}}
+	input := station.SelectionInput{
+		StationID: "s",
+		Plan:      station.SelectionPlan{Authority: station.AuthorityPicker, Effective: station.AuthorityPicker},
+	}
+	slot, err := sel.Select(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(st.PicksFile()); !os.IsNotExist(err) {
+		t.Fatalf("Select wrote pick ledger before commit")
+	}
+	if err := sel.CommitSelection(slot); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(st.PicksFile()); err != nil {
+		t.Fatalf("CommitSelection did not write pick ledger: %v", err)
+	}
+	// Displace the committed selection before it starts.
+	if err := sel.RefundSelection(slot); err != nil {
+		t.Fatal(err)
+	}
+	recent, err := queue.RecentE(st, 1)
+	if err == nil && len(recent) > 0 && recent[len(recent)-1]["id"] == slot.TrackID {
+		t.Fatalf("refund left displaced pick in ledger: %+v", recent)
+	}
+	if data, err := os.ReadFile(st.PicksFile()); err == nil && strings.Contains(string(data), `"id":"`+slot.TrackID+`"`) {
+		t.Fatalf("pick ledger still contains displaced selection: %s", data)
+	}
+}
+
+func TestCueSnapshotZeroDurationFallsBack(t *testing.T) {
+	st := &config.Station{ID: "s", CuePreset: "standard"}
+	snap := cueSnapshot(st, &model.Track{ID: "t", Duration: 0})
+	if snap.EffectiveDuration <= 0 {
+		t.Fatalf("zero-duration track got zero effective duration: %+v", snap)
+	}
+}
+
+func TestPickerSelectorUnusableDirectiveIsNotLabeledDirectiveAndClearsOnCommit(t *testing.T) {
+	st, cleanup := setupSelectorFixture(t)
+	defer cleanup()
+	saved, err := directive.Save(st, directive.State{
+		Kind: directive.KindEnergy, Direction: directive.DirUp, ReferenceID: "missing", Remaining: 2,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sel := &PickerSelector{Station: st, Logf: func(string) {}}
+	input := station.SelectionInput{
+		StationID: "s",
+		Plan: station.SelectionPlan{
+			Authority: station.AuthorityPicker, Effective: station.AuthorityPicker,
+			DirectiveActive: true, DirectiveGeneration: saved.Generation,
+		},
+	}
+	slot, err := sel.Select(context.Background(), input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slot.DirectiveUnusable {
+		t.Fatalf("unusable directive not reported: %+v", slot)
+	}
+	if slot.Origin == station.OriginDirective || slot.DirectiveGeneration != 0 {
+		t.Fatalf("unusable directive labeled slot as directive: %+v", slot)
+	}
+	if got, _ := directive.Load(st); got == nil || got.Remaining != 2 {
+		t.Fatalf("Select mutated directive before commit: %+v", got)
+	}
+	if err := sel.CommitSelection(slot); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := directive.Load(st); got != nil {
+		t.Fatalf("unusable directive survived commit: %+v", got)
 	}
 }

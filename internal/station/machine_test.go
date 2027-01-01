@@ -276,3 +276,58 @@ func TestSettingsDoNotChangeCommittedSlot(t *testing.T) {
 		t.Fatalf("slot mutated with policy: %+v", got)
 	}
 }
+
+func TestTimedHoldAttachesWithoutFakingListeningAndClearsOnDemand(t *testing.T) {
+	at := baseTime()
+	m := NewMachine("s", Policy{PickOffAir: false, IdleGrace: 90 * time.Second})
+	m.SetHoldTimed("start", at, at.Add(90*time.Second))
+	if !m.DesiredAttached(at) {
+		t.Fatal("warm start hold did not desire attachment")
+	}
+	if plan := m.SelectionPlan(at); plan.Effective != AuthorityRotation {
+		t.Fatalf("warm start hold granted picker authority: %+v", plan)
+	}
+	if product := m.ProductState(at); product.Listening || product.Pick {
+		t.Fatalf("warm start hold faked product state: %+v", product)
+	}
+	m.ObserveTransport(TransportAttached, "boot", "tok", "s", at)
+	m.SetListening(true, at.Add(time.Second))
+	if m.Demand().Hold {
+		t.Fatalf("real listener demand did not clear timed hold: %+v", m.Demand())
+	}
+	m.SetListening(false, at.Add(2*time.Second))
+	if m.Demand().GraceTill.IsZero() || !m.DesiredAttached(at.Add(3*time.Second)) {
+		t.Fatalf("grace after listening did not keep transport: %+v", m.Demand())
+	}
+	other := NewMachine("s", Policy{PickOffAir: false, IdleGrace: 90 * time.Second})
+	other.SetHoldTimed("start", at, at.Add(90*time.Second))
+	if other.DesiredAttached(at.Add(91 * time.Second)) {
+		t.Fatalf("expired hold still desired attachment: %+v", other.Demand())
+	}
+	if plan := other.SelectionPlan(at.Add(91 * time.Second)); plan.Effective != AuthorityRotation {
+		t.Fatalf("expired hold selection plan = %+v", plan)
+	}
+}
+
+func TestDesiredCodecsCombinesHoldAndListenerHints(t *testing.T) {
+	at := baseTime()
+	m := NewMachine("s", Policy{PickOffAir: false, IdleGrace: 90 * time.Second, Codecs: []string{"mp3", "opus", "flac"}})
+	if codecs, specified := m.DesiredCodecs(); specified || len(codecs) != 3 {
+		t.Fatalf("unmanaged codecs = %v specified=%v", codecs, specified)
+	}
+	m.SetHoldTimedCodec("start", "opus", at, at.Add(90*time.Second))
+	codecs, specified := m.DesiredCodecs()
+	if !specified || len(codecs) != 1 || codecs[0] != "opus" {
+		t.Fatalf("hold codec = %v specified=%v", codecs, specified)
+	}
+	m.AddCodecDemand("mp3", 1)
+	codecs, _ = m.DesiredCodecs()
+	if len(codecs) != 2 || codecs[0] != "mp3" || codecs[1] != "opus" {
+		t.Fatalf("hold+listener codecs = %v", codecs)
+	}
+	m.SetListening(true, at.Add(time.Second))
+	m.AddCodecDemand("mp3", -1)
+	if codecs, specified := m.DesiredCodecs(); specified || len(codecs) != 3 {
+		t.Fatalf("after clearing hints = %v specified=%v", codecs, specified)
+	}
+}

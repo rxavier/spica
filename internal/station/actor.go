@@ -11,6 +11,14 @@ import (
 // ErrActorStopped reports a command sent to a stopped actor.
 var ErrActorStopped = errors.New("station actor stopped")
 
+// ErrTransportBusy reports that a transport operation for the target is in
+// flight and the requested mutation must wait for its outcome.
+var ErrTransportBusy = errors.New("transport operation already in flight")
+
+// ErrTargetAlreadyCurrent reports that a slot queued for cancellation has
+// already started playing and must be observed instead of discarded.
+var ErrTargetAlreadyCurrent = errors.New("queued slot is already current")
+
 // AttachRequest is one idempotent transport intent to attach the station source
 // and demanded mounts to a slot at an offset.
 type AttachRequest struct {
@@ -87,6 +95,20 @@ type SkipRequest struct {
 	BootID      string
 }
 
+// MountRequest starts or stops one encoder mount without resetting the source.
+type MountRequest struct {
+	OperationID OperationID
+	Generation  uint64
+	BootID      string
+	Codec       string
+	Start       bool
+}
+
+// MountPort starts/stops additional encoder mounts on an attached source.
+type MountPort interface {
+	SetMount(context.Context, MountRequest) error
+}
+
 // TransportObservation is a readback of source state and observed metadata.
 type TransportObservation struct {
 	BootID        string
@@ -107,6 +129,7 @@ type ClearWaitingRequest struct {
 	OperationID OperationID
 	Generation  uint64
 	BootID      string
+	SlotID      SlotID
 }
 
 // ClearWaitingPort clears the transport waiting queue.
@@ -132,6 +155,14 @@ type completion struct {
 	observe    *observeCompletion
 	skip       *skipCompletion
 	cancelNext *cancelNextCompletion
+	mount      *mountCompletion
+}
+
+type mountCompletion struct {
+	opID  OperationID
+	codec string
+	start bool
+	err   error
 }
 
 type skipCompletion struct {
@@ -165,6 +196,20 @@ type pendingOperation struct {
 	generation uint64
 	token      string
 	slotID     SlotID
+	codec      string
+	start      bool
+	codecs     []string
+	done       chan error
+}
+
+func (p *pendingOperation) signal(err error) {
+	if p == nil || p.done == nil {
+		return
+	}
+	select {
+	case p.done <- err:
+	default:
+	}
 }
 
 // Actor serializes all station mutations and reconciles desired transport
@@ -181,9 +226,14 @@ type Actor struct {
 	pending          *pendingOperation
 	observing        bool
 	observeRequested bool
-	enqueueBlocked   bool
+	enqueueRetry     *EnqueueRequest
+	enqueueRetryAt   time.Time
+	enqueueFailures  int
 	enqueued         map[SlotID]string
+	activeCodecs     map[string]bool
 	skipFrom         SlotID
+	retryAt          time.Time
+	retryCount       int
 
 	commands    chan command
 	completions chan completion
@@ -199,14 +249,15 @@ func NewActor(m *Machine, port TransportPort, bootID string, now func() time.Tim
 		now = time.Now
 	}
 	a := &Actor{
-		m:           m,
-		port:        port,
-		now:         now,
-		bootID:      bootID,
-		commands:    make(chan command),
-		completions: make(chan completion, 16),
-		done:        make(chan struct{}),
-		enqueued:    make(map[SlotID]string),
+		m:            m,
+		port:         port,
+		now:          now,
+		bootID:       bootID,
+		commands:     make(chan command),
+		completions:  make(chan completion, 16),
+		done:         make(chan struct{}),
+		enqueued:     make(map[SlotID]string),
+		activeCodecs: make(map[string]bool),
 	}
 	a.wg.Add(1)
 	go a.loop()
@@ -268,7 +319,6 @@ func (a *Actor) Reconcile() error {
 func (a *Actor) Observe() error {
 	return a.call(func(*Machine) error {
 		a.observeRequested = true
-		a.enqueueBlocked = false
 		return nil
 	})
 }
@@ -290,6 +340,7 @@ func (a *Actor) Diagnostics() (Diagnostics, error) {
 		now := a.now()
 		out.Product = m.ProductState(now)
 		out.Plan = m.SelectionPlan(now)
+		out.Demand = m.Demand()
 		out.Transport = m.Transport()
 		snap := m.Snapshot()
 		out.Current = snap.Current
@@ -373,10 +424,44 @@ func (a *Actor) Hold(active bool) error {
 	})
 }
 
+// HoldTimed sets a time-limited attachment hold at the actor clock.
+func (a *Actor) HoldTimed(reason string, duration time.Duration) error {
+	return a.HoldTimedCodec(reason, "", duration)
+}
+
+// HoldTimedCodec sets a time-limited attachment hold for an optional codec.
+func (a *Actor) HoldTimedCodec(reason, codec string, duration time.Duration) error {
+	return a.call(func(m *Machine) error {
+		at := a.now()
+		m.SetHoldTimedCodec(reason, codec, at, at.Add(duration))
+		return nil
+	})
+}
+
+// AddCodecDemand adjusts an encoder demand hint and reconciles mounts.
+func (a *Actor) AddCodecDemand(codec string, delta int) error {
+	return a.call(func(m *Machine) error {
+		m.AddCodecDemand(codec, delta)
+		return nil
+	})
+}
+
 // SetPolicy updates future-slot policy.
 func (a *Actor) SetPolicy(p Policy) error {
 	return a.call(func(m *Machine) error {
 		m.SetPolicy(p)
+		return nil
+	})
+}
+
+// SetGeneration initializes or advances the actor's mixer generation cursor.
+// It is used after startup adoption when the mixer is still on an older
+// controller generation.
+func (a *Actor) SetGeneration(gen uint64) error {
+	return a.call(func(*Machine) error {
+		if gen > a.generation {
+			a.generation = gen
+		}
 		return nil
 	})
 }
@@ -435,9 +520,19 @@ func (a *Actor) SkipCurrent() error {
 	})
 }
 
-// CancelSlot cancels a slot that has not started.
+// CancelSlot cancels a slot that has not started. It refuses to race an
+// in-flight enqueue for the same slot so a cancelled request cannot reach the
+// mixer after the cancellation.
 func (a *Actor) CancelSlot(id SlotID) error {
 	return a.call(func(m *Machine) error {
+		if a.pending != nil && a.pending.slotID == id {
+			return ErrTransportBusy
+		}
+		if a.enqueueRetry != nil && a.enqueueRetry.Slot.ID == id {
+			a.enqueueRetry = nil
+			a.enqueueRetryAt = time.Time{}
+			a.enqueueFailures = 0
+		}
 		return m.CancelSlot(id)
 	})
 }
@@ -458,6 +553,14 @@ func (a *Actor) CancelNext() error {
 			return errors.New("no queued slot to cancel")
 		}
 		if target.Status == SlotCommitted {
+			if a.pending != nil && a.pending.slotID == target.ID {
+				return ErrTransportBusy
+			}
+			if a.enqueueRetry != nil && a.enqueueRetry.Slot.ID == target.ID {
+				a.enqueueRetry = nil
+				a.enqueueRetryAt = time.Time{}
+				a.enqueueFailures = 0
+			}
 			return m.CancelSlot(target.ID)
 		}
 		port, ok := a.port.(ClearWaitingPort)
@@ -465,13 +568,14 @@ func (a *Actor) CancelNext() error {
 			return errors.New("transport does not support clearing waiting requests")
 		}
 		if a.pending != nil {
-			return errors.New("transport operation already in flight")
+			return ErrTransportBusy
 		}
 		a.generation++
 		req := ClearWaitingRequest{
 			OperationID: a.nextOperationID("clear_waiting"),
 			Generation:  a.generation,
 			BootID:      a.bootID,
+			SlotID:      target.ID,
 		}
 		slotID := target.ID
 		a.pending = &pendingOperation{opID: req.OperationID, kind: "clear_waiting", generation: req.Generation, slotID: slotID}
@@ -489,18 +593,19 @@ func (a *Actor) CancelNext() error {
 	})
 }
 
-// SkipNext sends a generation-gated source cut to the active transport. The
-// target is the first dispatched queued slot; its observed token completes the
-// transition and marks the previous airing skipped.
-func (a *Actor) SkipNext() error {
-	var callErr error
+// SkipNext sends a generation-gated source cut to the active transport and
+// waits for the mixer command result. The target is the first dispatched queued
+// slot; its observed token completes the transition and marks the previous
+// airing skipped.
+func (a *Actor) SkipNext(ctx context.Context) error {
+	var done chan error
 	err := a.call(func(m *Machine) error {
 		port, ok := a.port.(SkipPort)
 		if !ok {
 			return errors.New("transport does not support skip")
 		}
 		if a.pending != nil {
-			return errors.New("transport operation already in flight")
+			return ErrTransportBusy
 		}
 		cur := m.CurrentSlot()
 		if cur == nil {
@@ -524,11 +629,13 @@ func (a *Actor) SkipNext() error {
 			BootID:      a.bootID,
 		}
 		from := cur.ID
+		done = make(chan error, 1)
 		a.pending = &pendingOperation{
 			opID:       req.OperationID,
 			kind:       "skip",
 			generation: req.Generation,
 			slotID:     target.ID,
+			done:       done,
 		}
 		go func() {
 			serr := port.Skip(context.Background(), req)
@@ -545,7 +652,14 @@ func (a *Actor) SkipNext() error {
 	if err != nil {
 		return err
 	}
-	return callErr
+	select {
+	case err := <-done:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-a.done:
+		return ErrActorStopped
+	}
 }
 
 // EndAiring ends a slot airing with a reason.
@@ -580,6 +694,9 @@ func (a *Actor) reconcile() {
 	if a.pending != nil {
 		return
 	}
+	if !a.retryAt.IsZero() && time.Now().Before(a.retryAt) {
+		return
+	}
 	at := a.now()
 	desired := a.m.DesiredAttached(at)
 	tr := a.m.Transport()
@@ -592,6 +709,9 @@ func (a *Actor) reconcile() {
 				return
 			}
 			a.enqueueNext()
+			if a.pending == nil {
+				a.syncMounts()
+			}
 		case TransportParked:
 			a.dispatchAttach(at)
 		case TransportDirty, TransportUnknown:
@@ -611,32 +731,156 @@ func (a *Actor) reconcile() {
 	}
 }
 
+func (a *Actor) resetTransportQueueState() {
+	a.enqueued = make(map[SlotID]string)
+	a.enqueueRetry = nil
+	a.enqueueRetryAt = time.Time{}
+	a.enqueueFailures = 0
+	a.skipFrom = ""
+	a.m.ResetDispatched()
+}
+
+func transportBackoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	if n > 6 {
+		n = 6
+	}
+	d := time.Second * time.Duration(1<<uint(n-1))
+	if d > 30*time.Second {
+		d = 30 * time.Second
+	}
+	return d
+}
+
+func enqueueBackoff(n int) time.Duration {
+	if n < 1 {
+		n = 1
+	}
+	if n > 5 {
+		n = 5
+	}
+	d := time.Second * time.Duration(1<<uint(n-1))
+	if d > 10*time.Second {
+		d = 10 * time.Second
+	}
+	return d
+}
+
+func (a *Actor) noteTransportFailure() {
+	a.retryCount++
+	a.retryAt = time.Now().Add(transportBackoff(a.retryCount))
+}
+
+func (a *Actor) noteTransportSuccess() {
+	a.retryCount = 0
+	a.retryAt = time.Time{}
+}
+
+func (a *Actor) syncMounts() {
+	if _, ok := a.port.(MountPort); !ok {
+		return
+	}
+	desired, specified := a.m.DesiredCodecs()
+	if !specified || len(desired) == 0 {
+		return
+	}
+	want := make(map[string]bool, len(desired))
+	for _, codec := range desired {
+		want[codec] = true
+		if !a.activeCodecs[codec] {
+			a.dispatchMount(codec, true)
+			return
+		}
+	}
+	for codec := range a.activeCodecs {
+		if !want[codec] {
+			a.dispatchMount(codec, false)
+			return
+		}
+	}
+}
+
+func (a *Actor) dispatchMount(codec string, start bool) {
+	port, ok := a.port.(MountPort)
+	if !ok {
+		return
+	}
+	a.generation++
+	req := MountRequest{
+		OperationID: a.nextOperationID("mount"),
+		Generation:  a.generation,
+		BootID:      a.bootID,
+		Codec:       codec,
+		Start:       start,
+	}
+	a.pending = &pendingOperation{
+		opID:       req.OperationID,
+		kind:       "mount",
+		generation: req.Generation,
+		codec:      codec,
+		start:      start,
+	}
+	go func() {
+		err := port.SetMount(context.Background(), req)
+		select {
+		case a.completions <- completion{
+			opID:  req.OperationID,
+			mount: &mountCompletion{opID: req.OperationID, codec: req.Codec, start: req.Start, err: err},
+		}:
+		case <-a.done:
+		}
+	}()
+}
+
 func (a *Actor) enqueueNext() {
-	if a.enqueueBlocked {
+	now := time.Now()
+	if !a.enqueueRetryAt.IsZero() && now.Before(a.enqueueRetryAt) {
 		return
 	}
 	port, ok := a.port.(EnqueuePort)
 	if !ok {
 		return
 	}
+	queued := a.m.QueuedSlots()
 	var next *Slot
-	for _, q := range a.m.QueuedSlots() {
-		copySlot := q
-		if copySlot.Status == SlotCommitted {
-			next = &copySlot
-			break
+	req := a.enqueueRetry
+	if req != nil {
+		for i := range queued {
+			if queued[i].ID == req.Slot.ID && queued[i].Status == SlotCommitted {
+				copySlot := queued[i]
+				next = &copySlot
+				break
+			}
+		}
+		if next == nil {
+			a.enqueueRetry = nil
+			a.enqueueRetryAt = time.Time{}
+			a.enqueueFailures = 0
+			req = nil
 		}
 	}
-	if next == nil {
-		return
-	}
-	a.generation++
-	req := EnqueueRequest{
-		OperationID: a.nextOperationID("enqueue"),
-		Token:       fmt.Sprintf("%s:next:%d", next.ID, a.generation),
-		Generation:  a.generation,
-		BootID:      a.bootID,
-		Slot:        *next,
+	if req == nil {
+		for _, q := range queued {
+			copySlot := q
+			if copySlot.Status == SlotCommitted {
+				next = &copySlot
+				break
+			}
+		}
+		if next == nil {
+			return
+		}
+		a.generation++
+		req = &EnqueueRequest{
+			OperationID: a.nextOperationID("enqueue"),
+			Token:       fmt.Sprintf("%s:next:%d", next.ID, a.generation),
+			Generation:  a.generation,
+			BootID:      a.bootID,
+			Slot:        *next,
+		}
+		a.enqueueRetry = req
 	}
 	a.pending = &pendingOperation{
 		opID:       req.OperationID,
@@ -645,12 +889,13 @@ func (a *Actor) enqueueNext() {
 		token:      req.Token,
 		slotID:     req.Slot.ID,
 	}
+	request := *req
 	go func() {
-		err := port.Enqueue(context.Background(), req)
+		err := port.Enqueue(context.Background(), request)
 		select {
 		case a.completions <- completion{
-			opID:    req.OperationID,
-			enqueue: &enqueueCompletion{opID: req.OperationID, slotID: req.Slot.ID, token: req.Token, err: err},
+			opID:    request.OperationID,
+			enqueue: &enqueueCompletion{opID: request.OperationID, slotID: request.Slot.ID, token: request.Token, err: err},
 		}:
 		case <-a.done:
 		}
@@ -663,15 +908,61 @@ func (a *Actor) finishObserve(comp completion) {
 		return
 	}
 	obs := comp.observe.obs
+	at := a.now()
 	tr := a.m.Transport()
-	if tr.Phase != TransportAttached || obs.ObservedToken == "" || obs.ObservedSlot == "" {
+	if obs.BootID != "" {
+		if a.bootID == "" {
+			a.bootID = obs.BootID
+		} else if obs.BootID != a.bootID {
+			a.bootID = obs.BootID
+			a.resetTransportQueueState()
+			a.m.ObserveTransport(TransportDirty, obs.BootID, "", "", at)
+			a.m.SetControllerToken("")
+			a.m.SetSourceDirty("mixer restarted")
+			a.m.SetSourceError("mixer restarted")
+			return
+		}
+	}
+	if tr.Phase != TransportAttached {
+		return
+	}
+	if obs.BootID != "" && tr.ControllerToken != "" && obs.Token != tr.ControllerToken {
+		reason := "mixer source controller changed"
+		if obs.Token == "" {
+			reason = "mixer source missing"
+		}
+		a.m.ObserveTransport(TransportDirty, a.bootID, "", "", at)
+		a.m.SetControllerToken("")
+		a.m.SetSourceDirty(reason)
+		a.m.SetSourceError(reason)
+		a.noteTransportFailure()
+		return
+	}
+	a.m.SetTransportGeneration(obs.Generation)
+	if obs.Generation > a.generation {
+		a.generation = obs.Generation
+		if a.enqueueRetry != nil && a.enqueueRetry.Generation < a.generation {
+			a.enqueueRetry = nil
+			a.enqueueRetryAt = time.Time{}
+			a.enqueueFailures = 0
+		}
+	}
+	if obs.ObservedToken == "" || obs.ObservedSlot == "" {
 		return
 	}
 	slotID, ok := slotForEnqueuedToken(a.enqueued, obs.ObservedSlot, obs.ObservedToken)
 	if !ok {
+		if obs.ObservedSlot == tr.ActiveSlot && (obs.ObservedToken == tr.ActiveToken || obs.ObservedToken == tr.ControllerToken) {
+			return
+		}
+		reason := fmt.Sprintf("unknown observed source slot=%s token=%s", obs.ObservedSlot, obs.ObservedToken)
+		a.m.ObserveTransport(TransportDirty, a.bootID, "", "", at)
+		a.m.SetControllerToken("")
+		a.m.SetSourceDirty(reason)
+		a.m.SetSourceError(reason)
+		a.noteTransportFailure()
 		return
 	}
-	at := a.now()
 	if a.skipFrom != "" {
 		if cur := a.m.CurrentSlot(); cur != nil && cur.ID == a.skipFrom {
 			_, _ = a.m.SkipCurrent(at)
@@ -682,8 +973,12 @@ func (a *Actor) finishObserve(comp completion) {
 		return
 	}
 	delete(a.enqueued, slotID)
-	a.m.ObserveTransport(TransportAttached, obs.BootID, obs.ObservedToken, slotID, at)
-	_ = a.m.MarkHeard(slotID, at, 0)
+	boot := obs.BootID
+	if boot == "" {
+		boot = a.bootID
+	}
+	a.m.ObserveTransport(TransportAttached, boot, obs.ObservedToken, slotID, at)
+	_ = a.m.MarkHeard(slotID, at, obs.Elapsed)
 }
 
 func slotForEnqueuedToken(tokens map[SlotID]string, slot SlotID, token string) (SlotID, bool) {
@@ -716,6 +1011,10 @@ func (a *Actor) dispatchAttach(at time.Time) {
 	if slot.Cue.EffectiveDuration > 0 && offset >= slot.Cue.EffectiveDuration {
 		return
 	}
+	codecs, specified := a.m.DesiredCodecs()
+	if !specified {
+		codecs = a.m.TransportCodecs()
+	}
 	a.generation++
 	req := AttachRequest{
 		OperationID: a.nextOperationID("attach"),
@@ -724,7 +1023,7 @@ func (a *Actor) dispatchAttach(at time.Time) {
 		BootID:      a.bootID,
 		Slot:        *slot,
 		Offset:      offset,
-		Codecs:      a.m.TransportCodecs(),
+		Codecs:      codecs,
 	}
 	op := &pendingOperation{
 		opID:       req.OperationID,
@@ -732,6 +1031,7 @@ func (a *Actor) dispatchAttach(at time.Time) {
 		generation: req.Generation,
 		token:      req.Token,
 		slotID:     req.Slot.ID,
+		codecs:     append([]string(nil), codecs...),
 	}
 	a.pending = op
 	a.m.ObserveTransport(TransportAttaching, a.bootID, "", slot.ID, at)
@@ -759,6 +1059,7 @@ func (a *Actor) dispatchDetach(reason string) {
 		generation: req.Generation,
 	}
 	a.m.ObserveTransport(TransportDetaching, a.bootID, "", "", at)
+	a.m.SetControllerToken("")
 	go func() {
 		res := a.port.Detach(context.Background(), req)
 		select {
@@ -774,21 +1075,54 @@ func (a *Actor) finish(comp completion) {
 	}
 	pending := a.pending
 	a.pending = nil
+	var result error
+	defer func() { pending.signal(result) }()
 	at := a.now()
+	if comp.mount != nil {
+		if comp.mount.err != nil {
+			a.m.SetSourceError(comp.mount.err.Error())
+			a.noteTransportFailure()
+			result = comp.mount.err
+			return
+		}
+		if comp.mount.start {
+			a.activeCodecs[comp.mount.codec] = true
+		} else {
+			delete(a.activeCodecs, comp.mount.codec)
+		}
+		a.m.ClearSourceError()
+		a.noteTransportSuccess()
+		return
+	}
 	if comp.cancelNext != nil {
 		if comp.cancelNext.err != nil {
+			if errors.Is(comp.cancelNext.err, ErrTargetAlreadyCurrent) {
+				a.observeRequested = true
+				result = ErrTargetAlreadyCurrent
+				return
+			}
 			a.m.SetSourceError(comp.cancelNext.err.Error())
+			result = comp.cancelNext.err
 			return
 		}
 		delete(a.enqueued, comp.cancelNext.slotID)
+		if a.enqueueRetry != nil && a.enqueueRetry.Slot.ID == comp.cancelNext.slotID {
+			a.enqueueRetry = nil
+			a.enqueueRetryAt = time.Time{}
+			a.enqueueFailures = 0
+		}
 		if err := a.m.CancelSlot(comp.cancelNext.slotID); err != nil {
 			a.m.SetSourceError(err.Error())
+			result = err
+		} else {
+			a.m.ClearSourceError()
 		}
 		return
 	}
 	if comp.skip != nil {
 		if comp.skip.err != nil {
 			a.m.SetSourceError(comp.skip.err.Error())
+			result = comp.skip.err
 			return
 		}
 		if cur := a.m.CurrentSlot(); cur != nil && cur.ID == comp.skip.from {
@@ -796,26 +1130,35 @@ func (a *Actor) finish(comp completion) {
 		} else {
 			_ = a.m.MarkAiringSkipped(comp.skip.from, at)
 		}
+		a.m.ClearSourceError()
 		return
 	}
 	if comp.enqueue != nil {
 		if comp.enqueue.err != nil {
-			a.enqueueBlocked = true
+			a.enqueueFailures++
+			a.enqueueRetryAt = time.Now().Add(enqueueBackoff(a.enqueueFailures))
 			a.m.SetSourceError(comp.enqueue.err.Error())
+			result = comp.enqueue.err
 			return
 		}
+		a.enqueueRetry = nil
+		a.enqueueRetryAt = time.Time{}
+		a.enqueueFailures = 0
 		if err := a.m.DispatchSlot(comp.enqueue.slotID); err != nil {
 			a.m.SetSourceError(err.Error())
+			result = err
 			return
 		}
 		a.enqueued[comp.enqueue.slotID] = comp.enqueue.token
+		a.m.ClearSourceError()
 		return
 	}
 	if comp.attach != nil {
 		res := comp.attach
-		if res.Err != "" || res.Dirty || res.BootID == "" ||
-			res.Generation != pending.generation || res.Token != pending.token ||
-			res.SlotID != pending.slotID {
+		valid := res.Err == "" && !res.Dirty && res.BootID != "" &&
+			res.Generation >= pending.generation && res.Token == pending.token &&
+			res.SlotID == pending.slotID
+		if !valid {
 			reason := res.Err
 			if reason == "" {
 				reason = res.DirtyReason
@@ -823,24 +1166,64 @@ func (a *Actor) finish(comp completion) {
 			if reason == "" {
 				reason = "attach verification mismatch"
 			}
+			if res.BootID != "" {
+				a.bootID = res.BootID
+			}
+			a.resetTransportQueueState()
 			a.m.ObserveTransport(TransportDirty, a.bootID, "", "", at)
+			a.m.SetControllerToken("")
 			a.m.SetSourceDirty(reason)
 			a.m.SetSourceError(reason)
+			a.noteTransportFailure()
 			return
 		}
 		a.bootID = res.BootID
+		if res.Generation > a.generation {
+			a.generation = res.Generation
+		}
+		cur := a.m.CurrentSlot()
+		if cur == nil || cur.ID != res.SlotID {
+			reason := "attach target changed before completion"
+			a.resetTransportQueueState()
+			a.m.ObserveTransport(TransportDirty, a.bootID, "", "", at)
+			a.m.SetControllerToken("")
+			a.m.SetSourceDirty(reason)
+			a.m.SetSourceError(reason)
+			a.noteTransportFailure()
+			return
+		}
+		if cur.Cue.EffectiveDuration > 0 {
+			if exp := a.slotOffset(cur.ID, at); exp >= cur.Cue.EffectiveDuration {
+				reason := "attach target expired before completion"
+				a.resetTransportQueueState()
+				a.m.ObserveTransport(TransportDirty, a.bootID, "", "", at)
+				a.m.SetControllerToken("")
+				a.m.SetSourceDirty(reason)
+				a.m.SetSourceError(reason)
+				a.noteTransportFailure()
+				return
+			}
+		}
 		a.m.ObserveTransport(TransportAttached, res.BootID, res.Token, res.SlotID, at)
+		a.m.SetControllerToken(res.Token)
+		a.m.SetTransportGeneration(res.Generation)
 		a.m.ClearSourceDirty()
 		a.m.ClearSourceError()
-		if cur := a.m.CurrentSlot(); cur != nil && cur.ID == res.SlotID {
-			_ = a.m.MarkHeard(res.SlotID, at, res.ObservedOffset)
+		a.activeCodecs = make(map[string]bool, len(pending.codecs))
+		for _, codec := range pending.codecs {
+			a.activeCodecs[codec] = true
 		}
+		a.noteTransportSuccess()
+		_ = a.m.MarkHeard(res.SlotID, at, res.ObservedOffset)
 		return
 	}
 	if comp.detach != nil {
 		res := comp.detach
+		if res.BootID != "" {
+			a.bootID = res.BootID
+		}
 		if res.Err != "" || !res.Clean || res.DirtyReason != "" ||
-			res.BootID == "" || res.Generation != pending.generation {
+			res.BootID == "" || res.Generation < pending.generation {
 			reason := res.Err
 			if reason == "" {
 				reason = res.DirtyReason
@@ -849,13 +1232,36 @@ func (a *Actor) finish(comp completion) {
 				reason = "detach verification mismatch"
 			}
 			a.m.ObserveTransport(TransportDirty, a.bootID, "", "", at)
+			a.m.SetControllerToken("")
 			a.m.SetSourceDirty(reason)
 			a.m.SetSourceError(reason)
+			a.noteTransportFailure()
 			return
 		}
-		a.bootID = res.BootID
+		if res.Generation > a.generation {
+			a.generation = res.Generation
+		}
+		a.resetTransportQueueState()
+		a.activeCodecs = make(map[string]bool)
 		a.m.ObserveTransport(TransportParked, a.bootID, "", "", at)
+		a.m.SetControllerToken("")
+		a.m.SetTransportGeneration(res.Generation)
 		a.m.ClearSourceDirty()
 		a.m.ClearSourceError()
+		a.noteTransportSuccess()
 	}
+}
+
+func (a *Actor) slotOffset(slotID SlotID, at time.Time) time.Duration {
+	snap := a.m.Snapshot()
+	for i := len(snap.Airings) - 1; i >= 0; i-- {
+		if snap.Airings[i].SlotID != slotID || !snap.Airings[i].Active() {
+			continue
+		}
+		if snap.Airings[i].StartedAt.After(at) {
+			return 0
+		}
+		return at.Sub(snap.Airings[i].StartedAt)
+	}
+	return 0
 }

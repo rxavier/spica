@@ -14,6 +14,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/cues"
 	"github.com/rxavier/spica/internal/directive"
+	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/pool"
@@ -23,8 +24,9 @@ import (
 )
 
 // PickerSelector adapts the existing picker and fallback rotation to the
-// station Runtime selector interface, preserving the current pick ledger, pool
-// order and directive files during the migration.
+// station Runtime selector interface. Selection itself is read-only; pick
+// ledger, pool and directive side effects happen only in CommitSelection after
+// the runtime commits the slot, and are refunded on displacement.
 type PickerSelector struct {
 	Station *config.Station
 	Logf    func(string)
@@ -39,6 +41,19 @@ func (s *PickerSelector) logf() func(string) {
 	return func(format string) { log.Print(format) }
 }
 
+// SetStation swaps the station config used for future selections.
+func (s *PickerSelector) SetStation(st *config.Station) {
+	s.mu.Lock()
+	s.Station = st
+	s.mu.Unlock()
+}
+
+func (s *PickerSelector) station() *config.Station {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.Station
+}
+
 func (s *PickerSelector) random() *rand.Rand {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -48,36 +63,101 @@ func (s *PickerSelector) random() *rand.Rand {
 	return s.rng
 }
 
-// Select chooses a picker slot or a fallback rotation slot from the existing
-// library and writes the legacy selection side effects.
+func snapshotRecent(snap station.Snapshot) picker.Recent {
+	selections := make(map[station.SlotID]station.Selection, len(snap.Selections))
+	for _, sel := range snap.Selections {
+		selections[sel.SlotID] = sel
+	}
+	plays := make([]map[string]any, 0, len(snap.Airings)+1)
+	seen := make(map[station.SlotID]bool, len(snap.Airings)+1)
+	add := func(slotID station.SlotID, trackID string, origin station.Origin, skipped bool) {
+		if trackID == "" || seen[slotID] {
+			return
+		}
+		seen[slotID] = true
+		source := ledger.SourcePicker
+		if origin == station.OriginRotation {
+			source = ledger.SourceRotation
+		}
+		entry := map[string]any{
+			"id":             trackID,
+			"source":         source,
+			"runtime_airing": true,
+		}
+		if skipped {
+			entry["skipped"] = true
+		}
+		if sel, ok := selections[slotID]; ok {
+			if sel.YearEscape {
+				entry["year_escape"] = true
+			}
+			if sel.StyleEscape {
+				entry["style_escape"] = true
+			}
+		}
+		plays = append(plays, entry)
+	}
+	for _, a := range snap.Airings {
+		add(a.SlotID, a.TrackID, a.Origin, a.Skipped)
+	}
+	if snap.Current != nil {
+		add(snap.Current.ID, snap.Current.TrackID, snap.Current.Origin, false)
+	}
+	queued := make([]string, 0, len(snap.Queued))
+	for _, slot := range snap.Queued {
+		if slot.TrackID != "" {
+			queued = append(queued, slot.TrackID)
+		}
+	}
+	return picker.Recent{Plays: plays, Queued: queued}
+}
+
+// Select chooses one picker slot or a fallback rotation slot from the existing
+// library using the runtime snapshot, without mutating persisted state.
 func (s *PickerSelector) Select(ctx context.Context, in station.SelectionInput) (station.Slot, error) {
 	if err := ctx.Err(); err != nil {
 		return station.Slot{}, err
 	}
-	if s.Station == nil {
+	st := s.station()
+	if st == nil {
 		return station.Slot{}, errors.New("selector has no station")
 	}
 	lib, err := state.Library()
 	if err != nil {
 		return station.Slot{}, err
 	}
+	recent := snapshotRecent(in.Snapshot)
 	if in.Plan.Effective == station.AuthorityRotation {
-		track, err := pool.SelectRotation(s.Station, lib)
+		ids, err := pool.RotationIDs(st)
+		if err != nil {
+			return station.Slot{}, err
+		}
+		if len(ids) == 0 {
+			return station.Slot{}, errors.New("nothing playable in rotation")
+		}
+		rows, err := lib.TracksInOrder(ids)
+		if err != nil {
+			return station.Slot{}, err
+		}
+		shape, err := lib.ShapeOf(st)
+		if err != nil {
+			return station.Slot{}, err
+		}
+		track, err := picker.RotationTrack(lib, st, shape, rows, recent)
 		if err != nil {
 			return station.Slot{}, err
 		}
 		if track == nil {
 			return station.Slot{}, errors.New("nothing playable in rotation")
 		}
-		if err := pool.SkipPast([]*config.Station{s.Station}, track.ID, s.logf()); err != nil {
-			s.logf()(err.Error())
-		}
-		return slotForTrack(s.Station, track, "Rotation"), nil
+		slot := slotForTrack(st, track, "Rotation")
+		slot.Origin = station.OriginRotation
+		return slot, nil
 	}
 
 	var dir *directive.State
 	if in.Plan.DirectiveActive {
-		loaded, err := directive.Load(s.Station)
+		loaded, err := directive.Load(st)
 		if err != nil {
 			return station.Slot{}, err
 		}
@@ -89,37 +169,114 @@ func (s *PickerSelector) Select(ctx context.Context, in station.SelectionInput) 
 	if dir != nil {
 		opts.Directive = dir
 	}
-	queued := make([]string, 0, len(in.Snapshot.Queued))
-	for _, slot := range in.Snapshot.Queued {
-		if slot.TrackID != "" {
-			queued = append(queued, slot.TrackID)
+	if in.SkipSlotID != "" && in.Snapshot.Current != nil && in.Snapshot.Current.ID == in.SkipSlotID {
+		skipTrack := in.Snapshot.Current.TrackID
+		if skipTrack != "" {
+			opts.ExcludeIDs = map[string]bool{skipTrack: true}
+			opts.SkipIDs = map[string]bool{skipTrack: true}
 		}
 	}
-	pick, err := picker.PickNextWithOptions(lib, s.Station, s.random(), nil, queued, true, s.logf(), opts)
+	pick, err := picker.PickNextWithOptions(lib, st, s.random(),
+		recent.Plays, recent.Queued, true, s.logf(), opts)
 	if err != nil {
 		return station.Slot{}, err
 	}
 	if pick == nil || pick.Track == nil {
 		return station.Slot{}, errors.New("picker returned no track")
 	}
-	if pick.DirectiveUnusable && dir != nil {
-		if err := directive.Clear(s.Station); err != nil {
-			s.logf()(fmt.Sprintf("[%s] clear unusable directive: %v", s.Station.ID, err))
-		}
-	} else if pick.DirectiveApplied && dir != nil {
+	slot := slotForTrack(st, pick.Track, pick.Reason)
+	slot.YearEscape = pick.YearEscape
+	slot.StyleEscape = pick.StyleEscape
+	slot.ResetStyleAnchor = pick.ResetStyleAnchor
+	switch {
+	case pick.DirectiveUnusable && dir != nil:
+		slot.Origin = station.OriginPicker
+		slot.DirectiveUnusable = true
+	case pick.DirectiveApplied && dir != nil:
 		pick.DirectiveGeneration = dir.Generation
-		if err := directive.Advance(s.Station, dir.Generation, pick.Track.ID, pick.ResetStyleAnchor); err != nil {
-			s.logf()(fmt.Sprintf("[%s] advance directive: %v", s.Station.ID, err))
+		slot.Origin = station.OriginDirective
+		slot.DirectiveGeneration = dir.Generation
+	default:
+		slot.Origin = station.OriginPicker
+	}
+	slot.PickDetail = pick.Detail()
+	return slot, nil
+}
+
+// CommitSelection records the picker ledger, advances the directive and rotates
+// the fallback pool after a selection commits.
+func (s *PickerSelector) CommitSelection(slot station.Slot) error {
+	st := s.station()
+	if st == nil {
+		return nil
+	}
+	if slot.DirectiveUnusable {
+		if err := directive.Clear(st); err != nil {
+			return fmt.Errorf("clear unusable directive: %w", err)
 		}
 	}
-	if err := queue.RecordPick(s.Station, pick.Track.ID, pick.Track.Title, pick.Track.Artist,
-		pick.Reason, "", pick.Detail()); err != nil {
-		s.logf()(fmt.Sprintf("[%s] pick ledger: %v", s.Station.ID, err))
+	if slot.Origin == station.OriginDirective {
+		if err := directive.Advance(st, slot.DirectiveGeneration, slot.TrackID, slot.ResetStyleAnchor); err != nil {
+			return fmt.Errorf("advance directive: %w", err)
+		}
 	}
-	if err := pool.SkipPast([]*config.Station{s.Station}, pick.Track.ID, s.logf()); err != nil {
-		s.logf()(err.Error())
+	if slot.PickDetail != nil && slot.Origin != station.OriginRotation {
+		if err := queue.RecordPick(st, slot.TrackID, trackTitle(slot), trackArtist(slot),
+			slot.Reason, "", slot.PickDetail); err != nil {
+			return fmt.Errorf("pick ledger: %w", err)
+		}
 	}
-	return slotForTrack(s.Station, pick.Track, pick.Reason), nil
+	if err := pool.SkipPast([]*config.Station{st}, slot.TrackID, s.logf()); err != nil {
+		return err
+	}
+	return nil
+}
+
+// RefundSelection removes/refunds persisted selection side effects when a
+// committed slot is displaced before it starts.
+func (s *PickerSelector) RefundSelection(slot station.Slot) error {
+	st := s.station()
+	if st == nil {
+		return nil
+	}
+	if slot.Origin == station.OriginDirective {
+		if err := directive.Refund(st, slot.DirectiveGeneration, slot.TrackID); err != nil {
+			return fmt.Errorf("refund directive: %w", err)
+		}
+	}
+	if slot.PickDetail != nil && slot.Origin != station.OriginRotation {
+		if err := queue.UnrecordPick(st, slot.TrackID); err != nil {
+			return fmt.Errorf("unrecord pick: %w", err)
+		}
+	}
+	pool.RewindTo(st, slot.TrackID, s.logf())
+	return nil
+}
+
+func trackTitle(slot station.Slot) string {
+	if slot.PickDetail != nil {
+		if value, ok := slot.PickDetail["title"].(string); ok {
+			return value
+		}
+	}
+	row, err := state.FindTrackByID(slot.TrackID)
+	if err == nil && row != nil {
+		return row.Title
+	}
+	return ""
+}
+
+func trackArtist(slot station.Slot) string {
+	if slot.PickDetail != nil {
+		if value, ok := slot.PickDetail["artist"].(string); ok {
+			return value
+		}
+	}
+	row, err := state.FindTrackByID(slot.TrackID)
+	if err == nil && row != nil {
+		return row.Artist
+	}
+	return ""
 }
 
 // SlotForTrack builds a frozen runtime slot for a selected track.
@@ -139,16 +296,22 @@ func slotForTrack(st *config.Station, track *model.Track, reason string) station
 
 func cueSnapshot(st *config.Station, track *model.Track) station.CueSnapshot {
 	duration := time.Duration(track.Duration) * time.Second
+	if duration <= 0 {
+		duration = 180 * time.Second
+	}
 	snap := station.CueSnapshot{
 		Preset:            st.CuePreset,
 		EffectiveDuration: duration,
 	}
 	if c, ok := cues.CueFor(st, track.ID); ok {
+		snap.HasCue = true
 		snap.CueIn = ticks(c.CueIn)
 		snap.CueOut = ticks(c.CueOut)
 		snap.FadeIn = ticks(c.FadeIn)
 		snap.FadeOut = ticks(c.FadeOut)
-		if d := c.OnAirDuration(); d > 0 {
+		snap.FadeOutStartNext = ticks(c.FadeOutStartNext)
+		snap.FadeOutDelay = ticks(c.FadeOutDelay)
+		if d := c.OnAirDuration(); d >= 1 {
 			snap.EffectiveDuration = ticks(d)
 		}
 	}
