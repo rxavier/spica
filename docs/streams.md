@@ -129,8 +129,9 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
   `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
   never waits for analysis. The synthetic clock also uses the effective cued duration,
   not the raw catalog duration. The off-air clock itself only advances state and writes
-  `offair: true` rows to the station history; it never touches Icecast, Liquidsoap, the
-  mixer queue or the rotation pool. A station is on air for admin controls only while its
+  `offair: true` rows to the station history and pick ledger; it never touches Icecast,
+  Liquidsoap, the mixer queue or the rotation pool. A station is on air for admin
+  controls only while its
   mount is live and at least one listener is connected; an off-air synthetic station
   accepts no pick controls and does not evaluate directives.
 - Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of

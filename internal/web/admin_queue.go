@@ -142,6 +142,7 @@ func pickRows(station *config.Station) []map[string]any {
 			"penalties":      penalties,
 			"top":            top,
 			"rotation":       false,
+			"offair":         macroTruthy(entry["offair"]),
 			"source":         ledger.SourcePicker,
 			"source_label":   sourceLabel(ledger.SourcePicker),
 		})

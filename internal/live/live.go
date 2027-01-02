@@ -147,8 +147,9 @@ func enter(st *config.Station, syncNow bool) {
 	if !mixer.ClearWaiting(st) {
 		log.Printf("[%s] synthetic enter clear waiting: mixer unavailable", st.ID)
 	}
-	synthetic.EnterLocked(st)
-	markSynthetic(st)
+	if synthetic.EnterLocked(st) {
+		markSynthetic(st)
+	}
 }
 
 func removeHandoffMarker(st *config.Station) error {

@@ -367,7 +367,8 @@ state/
   queue/<station>.txt       the one track waiting for the mixer
   now/<station>.txt         what the mixer has on air
   history/<station>.jsonl   plays, including off-air synthetic rows marked
-                            `offair`; .picks.jsonl is what the picker chose and why
+                            `offair`; .picks.jsonl is what the picker chose and
+                            why (off-air picks also carry `offair`)
   directives/<station>.json  the active operator directive, when on air
   art/, logs/, extract/
 ```

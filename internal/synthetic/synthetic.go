@@ -253,6 +253,12 @@ func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
 		Logf("[%s] synthetic history write failed: %v", st.ID, err)
 		return nil, fmt.Errorf("synthetic history write: %w", err)
 	}
+	if picked {
+		if err := queue.RecordPickOffAir(st, track.ID, track.Title, track.Artist,
+			chosen.Reason, chosen.Detail()); err != nil {
+			Logf("[%s] synthetic record pick failed: %v", st.ID, err)
+		}
+	}
 	duration := track.Duration
 	if duration == 0 {
 		duration = FallbackDurationS
@@ -277,12 +283,13 @@ func advanceWithChoice(st *config.Station, lib *picker.Library, start *float64,
 }
 
 // EnterLocked refreshes the synthetic clock from the newest history row, or
-// advances to the next track when that row has expired.
-func EnterLocked(st *config.Station) {
+// advances to the next track when that row has expired. It reports false when
+// the library handle cannot be opened and no clock state was installed.
+func EnterLocked(st *config.Station) bool {
 	lib, err := state.Library()
 	if err != nil {
 		Logf("[%s] synthetic enter: %v", st.ID, err)
-		return
+		return false
 	}
 	at := now()
 	if recent, err := queue.RecentE(st, 1); err == nil && len(recent) > 0 {
@@ -316,7 +323,7 @@ func EnterLocked(st *config.Station) {
 						Duration:    duration,
 						Recorded:    jsonval.Truthy(entry["offair"]),
 					})
-					return
+					return true
 				}
 			}
 		}
@@ -325,6 +332,7 @@ func EnterLocked(st *config.Station) {
 	if _, err := advance(st, lib, &at); err != nil {
 		Logf("[%s] synthetic advance: %v", st.ID, err)
 	}
+	return true
 }
 
 // EnsureCurrentLocked returns a valid current synthetic track, advancing if the

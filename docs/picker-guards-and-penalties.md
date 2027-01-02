@@ -460,8 +460,9 @@ The picked track records:
   pick
 - skipped plays in the history ledger carry `skipped: true`; they are ignored by
   the ranking context and pick penalties but still take part in live guards
-- off-air synthetic airings carry `offair: true`; `boundary: true` marks the
-  track a listener joined during (including an off-air row that became live)
+- off-air synthetic airings carry `offair: true`; off-air picker choices in the
+  pick ledger do too. `boundary: true` marks the track a listener joined during
+  (including an off-air row that became live)
 - `candidates`: count of surviving rows after rules/guards/filters/escape
 - `coverage`: share of those rows that have embeddings
 - `artist_rank`: the chosen track's 1-based ordinal among its own artist's

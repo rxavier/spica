@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/picker"
@@ -207,6 +208,64 @@ func TestEnterLockedCarriesLiveTrackButSyntheticGuardsIgnoreOtherLiveHistory(t *
 	}
 	if !guards.Allows(&model.Track{ID: "t3", Artist: "B", AlbumArtist: "B", AlbumID: "alb-b"}) {
 		t.Fatal("older live history leaked into the synthetic guards")
+	}
+}
+
+func TestOffAirPickerRecordsPickLedger(t *testing.T) {
+	st := setupSynthetic(t)
+	st.AlwaysPickVal = true
+	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := ledger.UTCStamp(800)
+	if err := os.WriteFile(st.HistoryFile(), []byte(
+		`{"t":"`+old+`","id":"t0","title":"Zero","artist":"Z","source":"picker","why":"Ranker","offair":true}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	nowFn = func() time.Time { return time.Unix(1000, 0) }
+	if !EnterLocked(st) {
+		t.Fatal("EnterLocked failed")
+	}
+	e, ok := loadState(st.ID)
+	if !ok || e.TrackID == "" {
+		t.Fatalf("state after advance = %+v, %v", e, ok)
+	}
+	picks, err := ledger.RecentPicksE(st, 1)
+	if err != nil || len(picks) != 1 {
+		t.Fatalf("pick ledger = %v, %v", picks, err)
+	}
+	pick := picks[0]
+	if pick["id"] != e.TrackID || pick["offair"] != true || pick["reason"] == "" {
+		t.Fatalf("off-air pick = %v", pick)
+	}
+	if _, ok := pick["candidates"]; !ok {
+		t.Fatalf("off-air pick lost diagnostics: %v", pick)
+	}
+	history, err := queue.RecentE(st, 1)
+	if err != nil || len(history) != 1 || history[0]["offair"] != true ||
+		history[0]["id"] != e.TrackID {
+		t.Fatalf("history after advance = %v, %v", history, err)
+	}
+}
+
+func TestEnterLockedReportsLibraryFailure(t *testing.T) {
+	st := setupSynthetic(t)
+	state.Reset()
+	bad := filepath.Join(t.TempDir(), "state-file")
+	if err := os.WriteFile(bad, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oldState := config.StateDir
+	config.StateDir = bad
+	t.Cleanup(func() {
+		state.Reset()
+		config.StateDir = oldState
+	})
+	if EnterLocked(st) {
+		t.Fatal("EnterLocked succeeded without a usable index")
+	}
+	if Active(st) {
+		t.Fatal("EnterLocked installed state after a library failure")
 	}
 }
 

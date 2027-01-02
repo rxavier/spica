@@ -288,6 +288,7 @@ type pickEntry struct {
 	Artist        string             `json:"artist"`
 	Reason        string             `json:"reason"`
 	Presence      string             `json:"presence"`
+	OffAir        bool               `json:"offair,omitempty"`
 	Strategy      string             `json:"strategy,omitempty"`
 	Coverage      any                `json:"coverage,omitempty"`
 	Score         any                `json:"score,omitempty"`
@@ -308,6 +309,17 @@ type pickEntry struct {
 // RecordPick appends what the picker chose to the station's pick ledger.
 func RecordPick(station *config.Station, trackID, title, artist, reason, presence string,
 	detail map[string]any) error {
+	return recordPick(station, trackID, title, artist, reason, presence, detail, false)
+}
+
+// RecordPickOffAir appends an off-air picker choice to the same pick ledger.
+func RecordPickOffAir(station *config.Station, trackID, title, artist, reason string,
+	detail map[string]any) error {
+	return recordPick(station, trackID, title, artist, reason, "", detail, true)
+}
+
+func recordPick(station *config.Station, trackID, title, artist, reason, presence string,
+	detail map[string]any, offAir bool) error {
 	if err := os.MkdirAll(filepath.Dir(station.HistoryFile()), 0o755); err != nil {
 		return err
 	}
@@ -318,6 +330,7 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 		Artist:   artist,
 		Reason:   reason,
 		Presence: presence,
+		OffAir:   offAir,
 	}
 	if len(detail) > 0 {
 		if v, ok := detail["strategy"]; ok && jsonval.Truthy(v) {
