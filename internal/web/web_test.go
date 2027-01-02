@@ -31,6 +31,7 @@ import (
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/rules"
@@ -100,6 +101,7 @@ func setupWeb(t *testing.T, stations string) *env {
 	state.Reset()
 	genres.ResetCache()
 	presence.Reset()
+	live.Reset()
 	synthetic.Reset()
 	subsonic.ResetSalt()
 	air.LastClear()
@@ -107,6 +109,7 @@ func setupWeb(t *testing.T, stations string) *env {
 		state.Reset()
 		genres.ResetCache()
 		presence.Reset()
+		live.Reset()
 		synthetic.Reset()
 		air.LastClear()
 		config.StateDir, config.ConfigDir = oldState, oldConfig

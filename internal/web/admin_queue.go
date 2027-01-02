@@ -9,6 +9,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
@@ -56,6 +57,9 @@ func macroTruthy(v any) bool {
 }
 
 func queueNextTrack(station *config.Station) map[string]any {
+	if live.IsSynthetic(station) {
+		return map[string]any{}
+	}
 	uris := mixer.PendingURIs(station)
 	trackID := ""
 	if len(uris) > 0 {

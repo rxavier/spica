@@ -153,7 +153,7 @@ func Run(station *config.Station, lib *picker.Library, opts options) (map[string
 			history = append(history, map[string]any{"id": id})
 		}
 	} else {
-		for _, e := range queue.Recent(station, picker.ContextSize) {
+		for _, e := range queue.RecentLive(station, picker.ContextSize) {
 			copyEntry := map[string]any{}
 			for k, v := range e {
 				copyEntry[k] = v

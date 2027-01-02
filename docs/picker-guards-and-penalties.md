@@ -165,9 +165,17 @@ Guards are built from the play ledger and the live mixer queue
 `source` is `"fallback_rotation"`. Picker guard windows count picker picks plus
 the ledger entry marked `boundary: true` (the track that was on air when a
 listener joined live), even when that entry came from fallback rotation;
-rotation guard windows count only rotation airings. The newest play entry is the
-**current track**, whatever its source, and all queued track ids come from the
-mixer queue; those boundary guards block both modes.
+rotation guard windows count only rotation airings. The newest live play entry
+is the **current track**, whatever its source, and all queued track ids come
+from the mixer queue; those boundary guards block both modes.
+
+The same play ledger carries the off-air synthetic clock. Those rows are marked
+`offair: true` and keep their real `picker` or `fallback_rotation` source. Live
+guards ignore off-air rows except a `boundary: true` row, which is the off-air
+track that became live when a listener joined. Off-air guards read only off-air
+rows, plus the current live track carried when a station goes off air, so live
+and synthetic histories never seed each other's windows. History displays still
+include both kinds of row.
 
 The full guard set blocks:
 
@@ -452,6 +460,8 @@ The picked track records:
   pick
 - skipped plays in the history ledger carry `skipped: true`; they are ignored by
   the ranking context and pick penalties but still take part in live guards
+- off-air synthetic airings carry `offair: true`; `boundary: true` marks the
+  track a listener joined during (including an off-air row that became live)
 - `candidates`: count of surviving rows after rules/guards/filters/escape
 - `coverage`: share of those rows that have embeddings
 - `artist_rank`: the chosen track's 1-based ordinal among its own artist's

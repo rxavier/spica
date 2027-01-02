@@ -171,29 +171,12 @@ type historyEntry struct {
 	YearEscape  bool   `json:"year_escape,omitempty"`
 	StyleEscape bool   `json:"style_escape,omitempty"`
 	Boundary    bool   `json:"boundary,omitempty"`
+	OffAir      bool   `json:"offair,omitempty"`
 }
 
-// Record appends one play to a station's history ledger.
-func Record(station *config.Station, trackID, title, artist, source, why string) error {
+func appendHistory(station *config.Station, entry historyEntry) error {
 	if err := os.MkdirAll(filepath.Dir(station.HistoryFile()), 0o755); err != nil {
 		return err
-	}
-	entry := historyEntry{
-		T:      ledger.UTCStamp(),
-		ID:     trackID,
-		Title:  title,
-		Artist: artist,
-		Source: source,
-		Why:    why,
-	}
-	if source == ledger.SourcePicker || source == "" {
-		pick, pickErr := ledger.PickForE(station, trackID, title)
-		if pickErr != nil {
-			log.Printf("queue: read pick for %s: %v", trackID, pickErr)
-		} else if len(pick) > 0 {
-			entry.YearEscape = jsonval.Truthy(pick["year_escape"])
-			entry.StyleEscape = jsonval.Truthy(pick["style_escape"])
-		}
 	}
 	data, err := encodeJSONLine(entry)
 	if err != nil {
@@ -214,6 +197,44 @@ func Record(station *config.Station, trackID, title, artist, source, why string)
 	}
 	trim(station.HistoryFile(), PlaysKept, PlaysMaxBytes)
 	return nil
+}
+
+// Record appends one play to a station's history ledger.
+func Record(station *config.Station, trackID, title, artist, source, why string) error {
+	entry := historyEntry{
+		T:      ledger.UTCStamp(),
+		ID:     trackID,
+		Title:  title,
+		Artist: artist,
+		Source: source,
+		Why:    why,
+	}
+	if source == ledger.SourcePicker || source == "" {
+		pick, pickErr := ledger.PickForE(station, trackID, title)
+		if pickErr != nil {
+			log.Printf("queue: read pick for %s: %v", trackID, pickErr)
+		} else if len(pick) > 0 {
+			entry.YearEscape = jsonval.Truthy(pick["year_escape"])
+			entry.StyleEscape = jsonval.Truthy(pick["style_escape"])
+		}
+	}
+	return appendHistory(station, entry)
+}
+
+// RecordOffAir appends one play from the synthetic off-air timeline.
+func RecordOffAir(station *config.Station, trackID, title, artist, source, why string,
+	yearEscape, styleEscape bool) error {
+	return appendHistory(station, historyEntry{
+		T:           ledger.UTCStamp(),
+		ID:          trackID,
+		Title:       title,
+		Artist:      artist,
+		Source:      source,
+		Why:         why,
+		YearEscape:  yearEscape,
+		StyleEscape: styleEscape,
+		OffAir:      true,
+	})
 }
 
 // NowLine formats a track start for the mixer's now file. The library track id
@@ -561,6 +582,7 @@ func RecentE(station *config.Station, count ...int) ([]map[string]any, error) {
 			if len(out) > 0 {
 				last := out[len(out)-1]
 				if jsonval.Truthy(last["skipped"]) == jsonval.Truthy(entry["skipped"]) &&
+					jsonval.Truthy(last["offair"]) == jsonval.Truthy(entry["offair"]) &&
 					samePlay(last, entry) {
 					first := ledger.ParseStamp(jsonval.String(last["t"]))
 					second := ledger.ParseStamp(jsonval.String(entry["t"]))
@@ -588,6 +610,64 @@ func RecentE(station *config.Station, count ...int) ([]map[string]any, error) {
 // failure is logged so it is not invisible.
 func Recent(station *config.Station, count ...int) []map[string]any {
 	out, err := RecentE(station, count...)
+	if err != nil {
+		log.Printf("queue: %v", err)
+		return []map[string]any{}
+	}
+	return out
+}
+
+func recentMatching(station *config.Station, count int, match func(map[string]any) bool) ([]map[string]any, error) {
+	want := count
+	if want < 1 {
+		want = 1
+	}
+	grab := want * 4
+	if grab < 20 {
+		grab = 20
+	}
+	for {
+		all, err := RecentE(station, grab)
+		if err != nil {
+			return nil, err
+		}
+		out := make([]map[string]any, 0, len(all))
+		for _, entry := range all {
+			if match(entry) {
+				out = append(out, entry)
+			}
+		}
+		if len(out) >= want || grab >= PlaysKept || len(all) < grab {
+			if len(out) > want {
+				out = out[len(out)-want:]
+			}
+			return out, nil
+		}
+		grab *= 2
+		if grab > PlaysKept {
+			grab = PlaysKept
+		}
+	}
+}
+
+// RecentOffAirE returns the newest off-air history rows, oldest first.
+func RecentOffAirE(station *config.Station, count int) ([]map[string]any, error) {
+	return recentMatching(station, count, func(entry map[string]any) bool {
+		return jsonval.Truthy(entry["offair"])
+	})
+}
+
+// RecentLiveE returns the newest live history rows, oldest first. Off-air rows
+// are ignored unless they are the listener-join boundary that is on air.
+func RecentLiveE(station *config.Station, count int) ([]map[string]any, error) {
+	return recentMatching(station, count, func(entry map[string]any) bool {
+		return !jsonval.Truthy(entry["offair"]) || jsonval.Truthy(entry["boundary"])
+	})
+}
+
+// RecentLive is RecentLiveE with read failures logged as empty history.
+func RecentLive(station *config.Station, count int) []map[string]any {
+	out, err := RecentLiveE(station, count)
 	if err != nil {
 		log.Printf("queue: %v", err)
 		return []map[string]any{}

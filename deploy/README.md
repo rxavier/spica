@@ -318,10 +318,12 @@ the state lives in `state/analysis.db` and `state/models/`.
 
 A station nobody listens to is cheap: after 90 seconds without a listener the encoders
 close and the picker's synthetic clock advances the station by track duration without
-decoding anything, recording picks and plays as usual; a listener joining mid-track
-gets the current track cue-in'ed to its position, cutting straight from the parked
-source without crossfading the old track into the new stream. Set `always_pick: false` on a station
-to pick only while a listener is present; it still moves through its rotation off air.
+decoding anything. It writes `offair: true` rows to the station history so history and
+off-air guards stay complete, without touching the mixer, queue or rotation pool; a
+listener joining mid-track gets the current track cue-in'ed to its position, cutting
+straight from the parked source without crossfading the old track into the new stream.
+Set `always_pick: false` on a station to pick only while a listener is present; it still
+moves through its rotation off air.
 Idle, the Go picker uses roughly 20 MB and a fraction of one core with two stations
 (the Python 0.27 baseline was about 190 MB on a populated library; see
 [`docs/performance.md`](../docs/performance.md) for the measured gate). One analysis
@@ -364,7 +366,8 @@ state/
   pools/<station>.m3u       the fallback rotation order (picker only)
   queue/<station>.txt       the one track waiting for the mixer
   now/<station>.txt         what the mixer has on air
-  history/<station>.jsonl   plays; .picks.jsonl is what the picker chose and why
+  history/<station>.jsonl   plays, including off-air synthetic rows marked
+                            `offair`; .picks.jsonl is what the picker chose and why
   directives/<station>.json  the active operator directive, when on air
   art/, logs/, extract/
 ```

@@ -13,6 +13,7 @@ import (
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/plays"
 	"github.com/rxavier/spica/internal/presence"
@@ -130,6 +131,7 @@ func TestRunStationIterationClearsDirectiveOffAirAndOnRotation(t *testing.T) {
 	defer func() {
 		air.LastClear()
 		state.Reset()
+		live.Reset()
 		synthetic.Reset()
 		presence.Reset()
 		plays.ResetObserved()
@@ -140,6 +142,7 @@ func TestRunStationIterationClearsDirectiveOffAirAndOnRotation(t *testing.T) {
 		config.LiqTelnet = oldTelnet
 	}()
 	state.Reset()
+	live.Reset()
 	synthetic.Reset()
 	presence.Reset()
 	air.LastClear()

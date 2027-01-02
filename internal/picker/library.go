@@ -680,7 +680,7 @@ func (l *Library) readPlaysFor(station *config.Station, need int, match func(map
 		grab = queue.PlaysKept
 	}
 	for {
-		plays := queue.Recent(station, grab)
+		plays := queue.RecentLive(station, grab)
 		matched := 0
 		for _, e := range plays {
 			if match(e) {

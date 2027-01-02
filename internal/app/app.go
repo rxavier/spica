@@ -20,6 +20,7 @@ import (
 	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/models"
 	"github.com/rxavier/spica/internal/picker"
@@ -139,7 +140,7 @@ func loop(ctx context.Context) {
 			timer.Stop()
 			return
 		case <-timer.C:
-		case <-synthetic.Wake():
+		case <-live.Wake():
 			if !timer.Stop() {
 				select {
 				case <-timer.C:
@@ -190,6 +191,10 @@ func clearDirective(st *config.Station) {
 }
 
 func runStationIteration(st *config.Station, lib *picker.Library) {
+	if live.IsSynthetic(st) {
+		air.LastUpdate(st.ID, map[string]any{"listeners": 0, "why": "off air — synthetic clock"})
+		return
+	}
 	states := icecast.ListenStates()
 	snapshotCurrent := icecast.SnapshotIsCurrent()
 	if _, err := os.Stat(st.NowFile()); err == nil {
@@ -212,7 +217,7 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 		}()
 	}
 	stopped := closeIfSilent(st, states)
-	if !synthetic.IsSynthetic(st) {
+	if !live.IsSynthetic(st) {
 		remaining := false
 		for _, m := range st.Mounts() {
 			if !stopped[m] {
@@ -222,22 +227,22 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 			}
 		}
 		offAir := len(stopped) > 0 && !remaining
-		_, _, live := icecast.LiveMount(states, st)
-		if !offAir && snapshotCurrent && !live && !synthetic.RecentlyLive(st, 5.0) {
+		_, _, onAir := icecast.LiveMount(states, st)
+		if !offAir && snapshotCurrent && !onAir && !live.RecentlyLive(st, 5.0) {
 			offAir = true
 		}
 		if offAir {
-			synthetic.Enter(st)
+			live.Enter(st)
 		}
 	}
-	if synthetic.IsSynthetic(st) {
+	if live.IsSynthetic(st) {
 		air.LastUpdate(st.ID, map[string]any{"listeners": 0, "why": "off air — synthetic clock"})
 		return
 	}
 	unlock := state.LockStation(st.ID)
 	defer unlock()
 	n := icecast.TotalListeners(states, st)
-	_, _, live := icecast.LiveMount(states, st)
+	_, _, onAir := icecast.LiveMount(states, st)
 	if n == 0 {
 		clearDirective(st)
 	}
@@ -246,7 +251,7 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 	}
 	allowPick := true
 	if !st.AlwaysPickVal {
-		if !live {
+		if !onAir {
 			air.LastUpdate(st.ID, map[string]any{"why": "off air — no mount"})
 			return
 		}
@@ -308,7 +313,7 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 		}
 		air.LastUpdate(st.ID, map[string]any{"listeners": n, "why": "pick failed — rotation continues"})
 	}
-	if !live && !st.AlwaysPickVal {
+	if !onAir && !st.AlwaysPickVal {
 		return
 	}
 	clearDirective(st)
@@ -418,7 +423,7 @@ func Run(ctx context.Context) error {
 	if err := pool.ResumeAfterNowPlaying(conn, stations, func(s string) { log.Print(s) }); err != nil {
 		log.Printf("pool: %v", err)
 	}
-	synthetic.Startup(stations, states, confirmed)
+	live.Startup(stations, states, confirmed)
 	var loops sync.WaitGroup
 	loops.Add(2)
 	go func() {
