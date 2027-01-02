@@ -11,6 +11,7 @@ import (
 
 	"github.com/rxavier/spica/internal/atomic"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/ledger"
 )
 
 const (
@@ -32,19 +33,11 @@ type State struct {
 }
 
 // AdvanceTarget returns the persisted state to advance after a skip pick, or
-// nil when no directive should be advanced. picked is the copy used to choose
-// the pick; committed is what ReanchorOnSkip returned. A generation change is
-// only accepted when the skip actually re-anchored the directive.
-func AdvanceTarget(previous, picked, committed *State, skipped, previousID string) *State {
-	if previous == nil || picked == nil || committed == nil || !sameCommand(committed, picked) {
-		return nil
-	}
-	reanchored := false
-	if skipped != "" {
-		probe := *previous
-		reanchored = probe.OnSkip(skipped, previousID)
-	}
-	if reanchored != (committed.Generation != previous.Generation) {
+// nil when the directive changed concurrently or no longer applies. picked is
+// the copy used to choose the pick; committed is what ReanchorOnSkip returned.
+func AdvanceTarget(previous, picked, committed *State) *State {
+	if previous == nil || picked == nil || committed == nil ||
+		committed.Generation != previous.Generation || !sameCommand(committed, picked) {
 		return nil
 	}
 	return committed
@@ -204,21 +197,16 @@ func Advance(station *config.Station, generation int64, pickedID string, resetAn
 	return err
 }
 
-// Refund returns one consumed step when a queued directive pick is displaced
-// before it airs, clearing a style anchor that pointed at the displaced pick.
-func Refund(station *config.Station, generation int64, displacedID string) error {
-	mu.Lock()
-	defer mu.Unlock()
-	state, err := loadLocked(station)
-	if err != nil || state == nil || state.Generation != generation {
+// AdvanceForAiring consumes the directive step for the pick that just aired.
+func AdvanceForAiring(station *config.Station, trackID, title string) error {
+	pick, ok, err := ledger.DirectiveForPick(station, trackID, title)
+	if err != nil {
 		return err
 	}
-	state.Remaining++
-	if state.Kind == KindStyle && state.AnchorID == displacedID {
-		state.AnchorID = ""
+	if !ok {
+		return nil
 	}
-	_, err = saveLocked(station, *state, false)
-	return err
+	return Advance(station, pick.Generation, trackID, pick.ResetAnchor)
 }
 
 // OnSkip drops a skipped track from the directive's references. It returns
@@ -258,7 +246,7 @@ func ReanchorOnSkip(station *config.Station, skippedID, previousID string, gener
 	if !state.Active() {
 		return nil, removeLocked(station)
 	}
-	saved, err := saveLocked(station, *state, true)
+	saved, err := saveLocked(station, *state, false)
 	if err != nil {
 		return nil, err
 	}

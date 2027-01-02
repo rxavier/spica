@@ -204,11 +204,7 @@ func handleStationQueueFragment(w http.ResponseWriter, r *http.Request) {
 }
 
 func buildStationQueueView(st *config.Station, states map[string]icecast.MountState) map[string]any {
-	_, mountState, live := icecast.LiveMount(states, st)
-	listeners := 0
-	if live {
-		listeners = mountState.Listeners
-	}
+	listeners := icecast.TotalListeners(states, st)
 	return map[string]any{
 		"station": map[string]any{
 			"id":   st.ID,
@@ -217,6 +213,7 @@ func buildStationQueueView(st *config.Station, states map[string]icecast.MountSt
 		"now":            NowPlaying(st, states),
 		"next":           queueNextTrack(st),
 		"listeners":      listeners,
+		"on_air":         stationOnAirIn(st, states),
 		"present_reason": presence.Reason(st.ID, listeners),
 		"directive":      currentDirectiveView(st),
 		"stick_picks":    picker.ContextSize,

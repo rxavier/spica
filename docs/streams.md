@@ -128,7 +128,9 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
   track is queued at its elapsed position with the cue-out and fades preserved,
   `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
   never waits for analysis. The synthetic clock also uses the effective cued duration,
-  not the raw catalog duration.
+  not the raw catalog duration. A station is on air for admin controls only while its
+  mount is live and at least one listener is connected; an off-air synthetic station
+  accepts no pick controls and does not evaluate directives.
 - Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of
   the two autocue asks for. One is enough to analyse the next request while the current
   track plays.

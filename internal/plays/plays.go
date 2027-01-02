@@ -13,6 +13,7 @@ import (
 	"sync"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/jsonval"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/mixer"
@@ -162,7 +163,10 @@ func recordResolved(st *config.Station, raw string) error {
 	if why != "" {
 		source = ledger.SourcePicker
 	}
-	return queue.Record(st, rowID, title, artistOut, source, why)
+	if err := queue.Record(st, rowID, title, artistOut, source, why); err != nil {
+		return err
+	}
+	return directive.AdvanceForAiring(st, rowID, title)
 }
 
 // Record records one airing from one line of the mixer's now file.

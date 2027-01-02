@@ -183,6 +183,12 @@ func runLoopIteration() {
 	}
 }
 
+func clearDirective(st *config.Station) {
+	if err := directive.Clear(st); err != nil {
+		log.Printf("[%s] clear directive: %v", st.ID, err)
+	}
+}
+
 func runStationIteration(st *config.Station, lib *picker.Library) {
 	states := icecast.ListenStates()
 	snapshotCurrent := icecast.SnapshotIsCurrent()
@@ -230,11 +236,14 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 	}
 	unlock := state.LockStation(st.ID)
 	defer unlock()
+	n := icecast.TotalListeners(states, st)
+	_, _, live := icecast.LiveMount(states, st)
+	if n == 0 {
+		clearDirective(st)
+	}
 	if queue.Queued(st) != "" {
 		return
 	}
-	n := icecast.TotalListeners(states, st)
-	_, _, live := icecast.LiveMount(states, st)
 	allowPick := true
 	if !st.AlwaysPickVal {
 		if !live {
@@ -289,10 +298,6 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 				if err := directive.Clear(st); err != nil {
 					log.Printf("[%s] clear unusable directive: %v", st.ID, err)
 				}
-			} else if dir != nil && p.DirectiveApplied {
-				if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
-					log.Printf("[%s] advance directive: %v", st.ID, err)
-				}
 			}
 			reason := p.Reason
 			if len(reason) > 60 {
@@ -306,6 +311,7 @@ func runStationIteration(st *config.Station, lib *picker.Library) {
 	if !live && !st.AlwaysPickVal {
 		return
 	}
+	clearDirective(st)
 	queueGuardedRotation(st, lib, n)
 }
 

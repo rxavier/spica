@@ -1,6 +1,9 @@
 package app
 
 import (
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -8,10 +11,15 @@ import (
 
 	"github.com/rxavier/spica/internal/air"
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/directive"
+	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/model"
+	"github.com/rxavier/spica/internal/plays"
+	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/queue"
 	"github.com/rxavier/spica/internal/state"
 	"github.com/rxavier/spica/internal/store"
+	"github.com/rxavier/spica/internal/synthetic"
 )
 
 func TestQueueGuardedRotationUsesPoolOrderAndRotationHistory(t *testing.T) {
@@ -75,6 +83,95 @@ func TestQueueGuardedRotationUsesPoolOrderAndRotationHistory(t *testing.T) {
 	}
 	if last := air.LastGet(st.ID); last["why"] != "Rotation" {
 		t.Fatalf("last=%v", last)
+	}
+}
+
+func setFakeIcecast(t *testing.T, mounts map[string]int) {
+	t.Helper()
+	sources := make([]map[string]any, 0, len(mounts))
+	for mount, listeners := range mounts {
+		sources = append(sources, map[string]any{
+			"listenurl": "http://icecast" + mount,
+			"listeners": listeners,
+			"title":     "Now Playing",
+		})
+	}
+	payload, err := json.Marshal(map[string]any{"icestats": map[string]any{"source": sources}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status-json.xsl" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	}))
+	old := config.IcecastURL
+	config.IcecastURL = srv.URL
+	icecast.Reset()
+	icecast.Refresh()
+	t.Cleanup(func() {
+		srv.Close()
+		config.IcecastURL = old
+		icecast.Reset()
+	})
+}
+
+func TestRunStationIterationClearsDirectiveOffAirAndOnRotation(t *testing.T) {
+	dir := t.TempDir()
+	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis
+	oldTelnet := config.LiqTelnet
+	config.StateDir = dir
+	config.ConfigDir = filepath.Join(dir, "config")
+	config.Analysis = false
+	config.LiqTelnet = "bad"
+	defer func() {
+		air.LastClear()
+		state.Reset()
+		synthetic.Reset()
+		presence.Reset()
+		plays.ResetObserved()
+		quietMu.Lock()
+		delete(quietSince, "lifecycle-test/mp3")
+		quietMu.Unlock()
+		config.StateDir, config.ConfigDir, config.Analysis = oldState, oldConfig, oldAnalysis
+		config.LiqTelnet = oldTelnet
+	}()
+	state.Reset()
+	synthetic.Reset()
+	presence.Reset()
+	air.LastClear()
+	plays.ResetObserved()
+	if err := os.MkdirAll(config.ConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lib, err := state.Library()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &config.Station{ID: "lifecycle-test", Name: "Lifecycle", StreamSet: []string{"mp3"}}
+	save := func() {
+		t.Helper()
+		if _, err := directive.Save(st, directive.State{
+			Kind: directive.KindEnergy, Direction: directive.DirUp, ReferenceID: "t1", Remaining: 4,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	setFakeIcecast(t, map[string]int{"/lifecycle-test.mp3": 0})
+	save()
+	runStationIteration(st, lib)
+	if dir, err := directive.Load(st); err != nil || dir != nil {
+		t.Fatalf("directive survived zero-listener iteration: %+v, %v", dir, err)
+	}
+	setFakeIcecast(t, map[string]int{"/lifecycle-test.mp3": 1})
+	save()
+	st.AlwaysPickVal = true
+	runStationIteration(st, lib)
+	if dir, err := directive.Load(st); err != nil || dir != nil {
+		t.Fatalf("directive survived rotation fallback: %+v, %v", dir, err)
 	}
 }
 

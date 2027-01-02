@@ -274,7 +274,7 @@ Base/page context keys:
 
 - Keys: `items []station`, optional `query map[string]string` (`deleted`, `copied`,
   `error`).
-- Station rows include `{id, name, tagline, logo_tag, copy_name, copy_id, live,
+- Station rows include `{id, name, tagline, logo_tag, copy_name, copy_id, on_air,
   listeners, now, tracks, artists, albums, streams, rules, picker}` plus optional
   `directive` (`{kind, direction, label, remaining, reference, reference_id}`) and
   `control_message` / `control_error` for the pick-control feedback. The list

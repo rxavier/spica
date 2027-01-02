@@ -22,7 +22,7 @@ type Pick struct {
 	// DirectiveApplied records that an admin directive filtered this pick.
 	DirectiveApplied bool
 	// DirectiveGeneration identifies the persisted directive generation this
-	// pick consumed, for refunding a displaced queued pick.
+	// pick applied.
 	DirectiveGeneration int64
 	// DirectiveUnusable reports that an active directive referenced missing
 	// feature data and was ignored for this pick.
@@ -70,6 +70,9 @@ func (p *Pick) Detail() map[string]any {
 	}
 	if p.DirectiveGeneration != 0 {
 		out["directive_generation"] = p.DirectiveGeneration
+	}
+	if p.ResetStyleAnchor {
+		out["reset_style_anchor"] = true
 	}
 	out["candidates"] = p.Candidates
 	penalties := p.Penalties

@@ -549,9 +549,9 @@ func MainContext(ctx context.Context) int {
 	picker.RankerModelID = models.RankerModelID
 	picker.TaggerModelID = models.TaggerModelID
 	if _, err := bootstrap.Ensure(false); err != nil {
-		fmt.Println(err)
+		fmt.Printf("worker: %v\n", err)
+		return 1
 	}
-	_ = config.EnsureDirs()
 	conn, err := library.Connect(config.StateDir + "/index.db")
 	if err != nil {
 		fmt.Printf("worker: %v\n", err)

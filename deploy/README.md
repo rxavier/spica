@@ -365,8 +365,12 @@ state/
   queue/<station>.txt       the one track waiting for the mixer
   now/<station>.txt         what the mixer has on air
   history/<station>.jsonl   plays; .picks.jsonl is what the picker chose and why
-  art/, logs/
+  directives/<station>.json  the active operator directive, when on air
+  art/, logs/, extract/
 ```
+
+On startup Spica probes that `state/` and its working subdirectories are writable and
+exits with an error if they are not.
 
 Both ledgers are append-only but bounded. The play log keeps its newest 10,000 airings
 (about a month at a typical pace) and is cut back once it passes 3.5 MB, so it holds up

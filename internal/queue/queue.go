@@ -277,6 +277,7 @@ type pickEntry struct {
 	YearEscape    bool               `json:"year_escape,omitempty"`
 	StyleEscape   bool               `json:"style_escape,omitempty"`
 	DirectiveGen  int64              `json:"directive_generation,omitempty"`
+	ResetAnchor   bool               `json:"reset_style_anchor,omitempty"`
 	ArtistRank    *int               `json:"artist_rank,omitempty"`
 	Candidates    any                `json:"candidates,omitempty"`
 	Penalties     any                `json:"penalties,omitempty"`
@@ -331,6 +332,9 @@ func RecordPick(station *config.Station, trackID, title, artist, reason, presenc
 			if n, ok := toInt(v); ok {
 				entry.DirectiveGen = int64(n)
 			}
+		}
+		if v, ok := detail["reset_style_anchor"]; ok && jsonval.Truthy(v) {
+			entry.ResetAnchor = true
 		}
 		if v, ok := detail["artist_rank"]; ok && v != nil {
 			if n, ok := toInt(v); ok {
@@ -409,12 +413,6 @@ func editHistoryLocked(path string, edit func(lines [][]byte) (bool, error)) err
 // separated by another track is never rewritten.
 func MarkSkipped(station *config.Station, trackID string) error {
 	return editLatestRun(station, trackID, "skipped", "")
-}
-
-// MarkSkippedBefore flags the play immediately before newerID when it is
-// trackID. Synthetic skips record the replacement before marking the old play.
-func MarkSkippedBefore(station *config.Station, trackID, newerID string) error {
-	return editLatestRun(station, trackID, "skipped", newerID)
 }
 
 // MarkBoundary flags the newest play as the boundary track a listener joined

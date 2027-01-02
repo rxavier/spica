@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -29,6 +31,30 @@ func TestEveryJobKindHasAHandler(t *testing.T) {
 		if Handlers[f.kind] == nil {
 			t.Fatalf("followup kind %s has no handler", f.kind)
 		}
+	}
+}
+
+func TestMainContextFailsWhenStateNotWritable(t *testing.T) {
+	oldState, oldConfig := config.StateDir, config.ConfigDir
+	t.Cleanup(func() { config.StateDir, config.ConfigDir = oldState, oldConfig })
+	if os.Geteuid() == 0 {
+		config.StateDir = "/proc/spica-worker-test"
+		config.ConfigDir = t.TempDir()
+	} else {
+		dir := t.TempDir()
+		config.StateDir = dir
+		config.ConfigDir = filepath.Join(dir, "config")
+		art := filepath.Join(dir, "art")
+		if err := os.MkdirAll(art, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(art, 0o555); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(art, 0o755) })
+	}
+	if code := MainContext(context.Background()); code != 1 {
+		t.Fatalf("MainContext with unwritable state = %d, want 1", code)
 	}
 }
 

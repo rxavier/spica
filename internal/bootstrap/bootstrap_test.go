@@ -91,6 +91,11 @@ func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
 	if missing := MissingMountDefaults(filepath.Join(dir, "icecast.xml")); len(missing) != 0 {
 		t.Fatalf("unexpected missing defaults: %v", missing)
 	}
+	for _, sub := range []string{"queue", "now", "directives", "history", "pools", "art", "models", "extract"} {
+		if info, err := os.Stat(filepath.Join(dir, sub)); err != nil || !info.IsDir() {
+			t.Fatalf("state dir %s missing after Ensure: %v", sub, err)
+		}
+	}
 	starter, _ := os.ReadFile(filepath.Join(dir, "stations.json"))
 	wantStarter := `{
   "stations": [
@@ -145,6 +150,32 @@ func TestStartupWarnsWhenIcecastLacksMountDefaults(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Errorf("output missing %q:\n%s", want, out)
 		}
+	}
+}
+
+func TestEnsureFailsWhenStateDirIsNotWritable(t *testing.T) {
+	dir := setup(t)
+	t.Setenv("ICECAST_SOURCE_PASSWORD", "x")
+	t.Setenv("ICECAST_ADMIN_PASSWORD", "y")
+	if os.Geteuid() == 0 {
+		oldState := config.StateDir
+		config.StateDir = "/proc/spica-writability-test"
+		t.Cleanup(func() { config.StateDir = oldState })
+		if _, err := Ensure(false); err == nil || !strings.Contains(err.Error(), "state directory") {
+			t.Fatalf("Ensure under read-only /proc = %v, want state-directory error", err)
+		}
+		return
+	}
+	queue := filepath.Join(dir, "queue")
+	if err := os.MkdirAll(queue, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(queue, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(queue, 0o755) })
+	if _, err := Ensure(false); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Fatalf("Ensure with read-only queue dir = %v, want not-writable error", err)
 	}
 }
 

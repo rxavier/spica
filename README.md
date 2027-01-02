@@ -113,7 +113,7 @@ each published stream. `/admin` is the console:
   rules, era/length, popularity, tags and the library table, collapsed by default),
   **Picker** (sampler, repeat penalties and style flow) and **Queue** (what is
   on air, what's next, admin pick controls — skip now, energy up/down and change
-  style, which stick for four picks — and the last picks with their strategy, raw
+  style, which stick for four picks and are available while the station is on air — and the last picks with their strategy, raw
   and post-penalty scores, per-axis penalty costs, year/style-escape flags,
   candidate years and the ranked alternatives). The same pick controls are on
   each station card in the **Stations** list.

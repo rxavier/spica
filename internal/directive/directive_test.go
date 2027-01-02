@@ -1,7 +1,9 @@
 package directive
 
 import (
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 
@@ -132,7 +134,7 @@ func TestReanchorOnSkipHonoursGenerationAndClearsUnrelated(t *testing.T) {
 		t.Fatalf("stale reanchor changed state: %+v, %v", unchanged, err)
 	}
 	reanchored, err := ReanchorOnSkip(st, "ref", "older", saved.Generation)
-	if err != nil || reanchored == nil || reanchored.ReferenceID != "older" || reanchored.Generation == saved.Generation {
+	if err != nil || reanchored == nil || reanchored.ReferenceID != "older" || reanchored.Generation != saved.Generation {
 		t.Fatalf("reanchored = %+v, %v", reanchored, err)
 	}
 	cleared, err := ReanchorOnSkip(st, "anchor", "older", reanchored.Generation)
@@ -148,49 +150,115 @@ func TestReanchorOnSkipHonoursGenerationAndClearsUnrelated(t *testing.T) {
 	}
 }
 
-func TestAdvanceTargetGenerationContract(t *testing.T) {
+func TestAdvanceTargetContract(t *testing.T) {
 	previous := &State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "anchor", Remaining: 4, Generation: 10}
 	reanchoredPick := *previous
 	reanchoredPick.ReferenceID = "older"
-	reanchoredPick.Generation = 10
 	reanchoredCommitted := reanchoredPick
-	reanchoredCommitted.Generation = 11
-	if got := AdvanceTarget(previous, &reanchoredPick, &reanchoredCommitted, "ref", "older"); got != &reanchoredCommitted {
+	if got := AdvanceTarget(previous, &reanchoredPick, &reanchoredCommitted); got != &reanchoredCommitted {
 		t.Fatalf("reanchored advance target = %+v", got)
 	}
 	stale := *previous
-	if got := AdvanceTarget(previous, &stale, &stale, "other", "older"); got == nil {
+	if got := AdvanceTarget(previous, &stale, &stale); got == nil {
 		t.Fatal("unchanged directive should advance")
 	}
 	mismatch := *previous
-	mismatch.Generation = 12
-	if got := AdvanceTarget(previous, &stale, &mismatch, "other", "older"); got != nil {
+	mismatch.Generation = 11
+	if got := AdvanceTarget(previous, &stale, &mismatch); got != nil {
 		t.Fatalf("unexpected generation change accepted: %+v", got)
 	}
-	if got := AdvanceTarget(nil, nil, previous, "", ""); got != nil {
+	otherCommand := stale
+	otherCommand.ReferenceID = "different"
+	if got := AdvanceTarget(previous, &stale, &otherCommand); got != nil {
+		t.Fatalf("unexpected command change accepted: %+v", got)
+	}
+	if got := AdvanceTarget(nil, nil, previous); got != nil {
 		t.Fatalf("nil previous returned %+v", got)
 	}
 }
 
-func TestRefundAndRestorePreserveDirectiveState(t *testing.T) {
+func TestAdvanceForAiringChargesEachPickEntryOnce(t *testing.T) {
+	st := setupStation(t)
+	saved, err := Save(st, State{Kind: KindEnergy, Direction: DirUp, ReferenceID: "ref", Remaining: 3})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(st.PicksFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"t":"2026-11-24T18:00:00Z","id":"t1","title":"Song","artist":"A","reason":"Energy up","directive_generation":%d}`+"\n", saved.Generation)
+	other := `{"t":"2026-11-24T18:01:00Z","id":"t2","title":"Other","artist":"B","reason":"Ranker"}` + "\n"
+	if err := os.WriteFile(st.PicksFile(), []byte(line+other), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvanceForAiring(st, "t2", "Other"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(st); err != nil || got == nil || got.Remaining != 3 {
+		t.Fatalf("non-directive pick advanced directive: %+v, %v", got, err)
+	}
+	if err := AdvanceForAiring(st, "t1", "Song"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(st); err != nil || got == nil || got.Remaining != 2 {
+		t.Fatalf("airing did not advance directive: %+v, %v", got, err)
+	}
+	f, err := os.OpenFile(st.PicksFile(), os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.WriteString(line); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvanceForAiring(st, "t1", "Song"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(st); err != nil || got == nil || got.Remaining != 1 {
+		t.Fatalf("second pick did not advance directive: %+v, %v", got, err)
+	}
+}
+
+func TestAdvanceForAiringHonoursStyleResetAndReportsReadErrors(t *testing.T) {
+	st := setupStation(t)
+	saved, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "stale", Remaining: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(st.PicksFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	line := fmt.Sprintf(`{"t":"2026-11-24T18:00:00Z","id":"fresh","title":"Song","artist":"A","reason":"Style change","directive_generation":%d,"reset_style_anchor":true}`+"\n", saved.Generation)
+	if err := os.WriteFile(st.PicksFile(), []byte(line), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvanceForAiring(st, "fresh", "Song"); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := Load(st); err != nil || got == nil || got.AnchorID != "fresh" || got.Remaining != 1 {
+		t.Fatalf("style reset airing = %+v, %v", got, err)
+	}
+	bad := setupStation(t)
+	if err := os.MkdirAll(filepath.Dir(bad.PicksFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(bad.PicksFile(), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := AdvanceForAiring(bad, "fresh", "Song"); err == nil {
+		t.Fatal("AdvanceForAiring swallowed a picks-ledger read error")
+	}
+}
+
+func TestRestorePreservesDirectiveState(t *testing.T) {
 	st := setupStation(t)
 	saved, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", AnchorID: "anchor", Remaining: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := Refund(st, saved.Generation+1, "anchor"); err != nil {
-		t.Fatal(err)
-	}
-	if loaded, _ := Load(st); loaded.AnchorID != "anchor" || loaded.Remaining != 3 {
-		t.Fatalf("stale refund changed directive: %+v", loaded)
-	}
-	if err := Refund(st, saved.Generation, "anchor"); err != nil {
-		t.Fatal(err)
-	}
 	loaded, _ := Load(st)
-	if loaded == nil || loaded.Remaining != 4 || loaded.AnchorID != "" || loaded.Generation != saved.Generation {
-		t.Fatalf("after refund = %+v", loaded)
-	}
 	advanced, err := Save(st, State{Kind: KindStyle, ReferenceID: "ref", Remaining: 1})
 	if err != nil {
 		t.Fatal(err)
@@ -201,7 +269,7 @@ func TestRefundAndRestorePreserveDirectiveState(t *testing.T) {
 	if err := Restore(st, loaded); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := Load(st); got == nil || got.Generation != loaded.Generation || got.Remaining != 4 {
+	if got, _ := Load(st); got == nil || got.Generation != saved.Generation || got.Remaining != 3 || got.AnchorID != "anchor" {
 		t.Fatalf("restore = %+v", got)
 	}
 	if err := Restore(st, nil); err != nil {

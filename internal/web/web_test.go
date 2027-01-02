@@ -29,6 +29,7 @@ import (
 	"github.com/rxavier/spica/internal/enrich"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/genres"
+	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/presence"
@@ -64,6 +65,8 @@ func setupWeb(t *testing.T, stations string) *env {
 	oldIce := config.IcecastURL
 	oldAnalysis, oldIndexable := config.Analysis, config.Indexable
 	oldWarn := rules.Warnf
+	oldOnAir := stationOnAirFn
+	stationOnAirFn = func(*config.Station) bool { return true }
 	rules.Warnf = func(string, ...any) {}
 
 	config.StateDir = filepath.Join(dir, "state")
@@ -112,6 +115,7 @@ func setupWeb(t *testing.T, stations string) *env {
 		config.IcecastURL = oldIce
 		config.Analysis, config.Indexable = oldAnalysis, oldIndexable
 		settings.ResetCache()
+		stationOnAirFn = oldOnAir
 		rules.Warnf = oldWarn
 	})
 	return &env{
@@ -119,6 +123,39 @@ func setupWeb(t *testing.T, stations string) *env {
 		state: config.StateDir,
 		h:     Handler(),
 	}
+}
+
+func setTestOnAir(t *testing.T, mounts map[string]int) {
+	t.Helper()
+	sources := make([]map[string]any, 0, len(mounts))
+	for mount, listeners := range mounts {
+		sources = append(sources, map[string]any{
+			"listenurl": "http://icecast" + mount,
+			"listeners": listeners,
+			"title":     "Now Playing",
+		})
+	}
+	payload, err := json.Marshal(map[string]any{"icestats": map[string]any{"source": sources}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/status-json.xsl" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(payload)
+	}))
+	old := config.IcecastURL
+	config.IcecastURL = srv.URL
+	icecast.Reset()
+	icecast.Refresh()
+	t.Cleanup(func() {
+		srv.Close()
+		config.IcecastURL = old
+		icecast.Reset()
+	})
 }
 
 func setSubsonicURL(t *testing.T, rawURL string) {

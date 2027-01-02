@@ -16,7 +16,6 @@ import (
 	"github.com/rxavier/spica/internal/genres"
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/jobs"
-	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/liqgen"
 	"github.com/rxavier/spica/internal/mixer"
@@ -58,7 +57,7 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 		now := snap.Now
 		timing := snap.Timing
 		history := snap.History
-		mountState, live := snap.Mount, snap.Live
+		mountState := snap.Mount
 		var queued map[string]any
 		if m, ok := now["queued_track"].(map[string]any); ok && m != nil {
 			queued = m
@@ -87,10 +86,9 @@ func handleStatus(w http.ResponseWriter, r *http.Request) {
 			item["source"] = pyStr(row["source_label"])
 			histOut = append(histOut, item)
 		}
-		listeners := 0
+		listeners := icecast.TotalListeners(states, st)
 		onAir := ""
-		if live {
-			listeners = mountState.Listeners
+		if stationOnAirIn(st, states) {
 			onAir = mountState.Title
 		}
 		var next any
@@ -145,6 +143,10 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	}
 	unlock := state.LockStation(st.ID)
 	defer unlock()
+	if err := requireOnAir(st); err != nil {
+		controlAPIError(w, r, "could not pick a track", err)
+		return
+	}
 	if err := plays.SyncNow(st); err != nil {
 		apiServerError(w, r, "could not read play history", err)
 		return
@@ -159,9 +161,8 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		apiServerError(w, r, "could not read the waiting mixer queue", errors.New("mixer did not answer"))
 		return
 	}
-	localURI, localLabel := localQueueSnapshot(st)
-	waitingBefore := append([]string(nil), pending...)
-	excluded, displacedID := exclusionState(st, "", pending)
+	snap := snapshotLive(st, pending, nil)
+	excluded := exclusionState(st, "", pending)
 	if id, err := currentTrackID(st); err != nil {
 		apiServerError(w, r, "could not read current track", err)
 		return
@@ -171,17 +172,6 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 	dir, err := directive.Load(st)
 	if err != nil {
 		log.Printf("web: load directive for %s: %v", st.ID, err)
-	}
-	var displacedDirectiveGen int64
-	if displacedID != "" && dir != nil {
-		entries, pickErr := ledger.RecentPicksE(st, 1)
-		if pickErr != nil {
-			log.Printf("web: read last pick for %s: %v", st.ID, pickErr)
-		} else if len(entries) > 0 && pyStr(entries[len(entries)-1]["id"]) == displacedID {
-			if gen, ok := asInt(entries[len(entries)-1]["directive_generation"]); ok {
-				displacedDirectiveGen = int64(gen)
-			}
-		}
 	}
 	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	var opts *picker.PickOptions
@@ -198,7 +188,7 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !mixer.ClearWaiting(st) {
-		restoreWaiting(st, localURI, localLabel, waitingBefore)
+		snap.restoreWaiting(st)
 		fastAPIError(w, http.StatusConflict, "could not clear the waiting mixer queue")
 		return
 	}
@@ -206,27 +196,13 @@ func handleForcePick(w http.ResponseWriter, r *http.Request) {
 		Track: p.Track, Reason: p.Reason, Detail: p.Detail(),
 	}, true, func(s string) { log.Printf("%s", s) })
 	if !aired.OK {
-		restoreWaiting(st, localURI, localLabel, waitingBefore)
+		snap.restoreWaiting(st)
 		fastAPIError(w, http.StatusConflict, aired.Why)
 		return
 	}
-	if dir != nil {
-		if p.DirectiveUnusable {
-			if err := directive.Clear(st); err != nil {
-				log.Printf("web: clear unusable directive for %s: %v", st.ID, err)
-			}
-		} else {
-			if displacedID != "" && displacedDirectiveGen == dir.Generation &&
-				dir.Remaining < picker.ContextSize {
-				if err := directive.Refund(st, dir.Generation, displacedID); err != nil {
-					log.Printf("web: refund displaced directive step for %s: %v", st.ID, err)
-				}
-			}
-			if p.DirectiveApplied {
-				if err := directive.Advance(st, dir.Generation, p.Track.ID, p.ResetStyleAnchor); err != nil {
-					log.Printf("web: advance directive for %s: %v", st.ID, err)
-				}
-			}
+	if dir != nil && p.DirectiveUnusable {
+		if err := directive.Clear(st); err != nil {
+			log.Printf("web: clear unusable directive for %s: %v", st.ID, err)
 		}
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
