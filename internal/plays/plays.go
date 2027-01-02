@@ -249,10 +249,6 @@ func RecordTrack(st *config.Station, trackID, title, artist string, source *stri
 	}
 	if err := queue.Record(st, trackID, title, artist, *source, why); err != nil {
 		reportErr(err)
-		return
-	}
-	if err := directive.AdvanceForAiring(st, trackID, title); err != nil {
-		reportErr(err)
 	}
 }
 
