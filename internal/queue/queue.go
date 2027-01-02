@@ -415,12 +415,6 @@ func MarkSkipped(station *config.Station, trackID string) error {
 	return editLatestRun(station, trackID, "skipped", "")
 }
 
-// MarkSkippedBefore flags the play immediately before newerID when it is
-// trackID. Synthetic skips record the replacement before marking the old play.
-func MarkSkippedBefore(station *config.Station, trackID, newerID string) error {
-	return editLatestRun(station, trackID, "skipped", newerID)
-}
-
 // MarkBoundary flags the newest play as the boundary track a listener joined
 // during, so the picker's hard guards keep counting that airing after it leaves
 // the current-track slot. Empty trackID marks the newest play.

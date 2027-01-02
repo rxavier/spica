@@ -406,9 +406,6 @@ func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
 					}
 				}
 			}
-			if err := plays.SyncNow(st); err != nil {
-				log.Printf("[%s] skip: sync now: %v", st.ID, err)
-			}
 		}
 		return skipOutcome{Pick: queuedTrackPick(st, subsonic.SongID(queuedURI)), Queued: true, Cut: cut}, nil
 	}
@@ -494,9 +491,6 @@ func skipCurrentLocked(st *config.Station) (skipOutcome, error) {
 		}
 	}
 	staged.Commit()
-	if err := plays.SyncNow(st); err != nil {
-		log.Printf("[%s] skip: sync now: %v", st.ID, err)
-	}
 	return skipOutcome{Pick: pick, Cut: true}, nil
 }
 
@@ -570,9 +564,6 @@ func controlDirectiveSkipLiveLocked(st *config.Station, kind, direction string) 
 	}
 	if err := queue.MarkSkipped(st, ref); err != nil {
 		log.Printf("[%s] skip: mark %s skipped: %v", st.ID, ref, err)
-	}
-	if err := plays.SyncNow(st); err != nil {
-		log.Printf("[%s] skip: sync now: %v", st.ID, err)
 	}
 	// "Also skip current" pressed during the reference track keeps the
 	// directive anchored to that track rather than the earlier play.

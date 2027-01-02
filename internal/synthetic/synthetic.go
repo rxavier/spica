@@ -6,7 +6,6 @@ import (
 	"log"
 	"math/rand"
 	"os"
-	"strings"
 	"sync"
 	"time"
 
@@ -219,14 +218,6 @@ func pickFromPool(st *config.Station, lib *picker.Library) (*picker.Pick, error)
 		return nil, nil
 	}
 	return &picker.Pick{Track: track, Reason: "Rotation", Strategy: "random"}, nil
-}
-
-func splitLines(s string) []string {
-	lines := strings.Split(strings.ReplaceAll(s, "\r", ""), "\n")
-	if n := len(lines); n > 0 && lines[n-1] == "" {
-		lines = lines[:n-1]
-	}
-	return lines
 }
 
 func choose(st *config.Station, lib *picker.Library) (*picker.Pick, error) {

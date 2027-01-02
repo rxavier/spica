@@ -225,7 +225,7 @@ func parseListeners(v any) int {
 	return 0
 }
 
-// Reset clears the cached status snapshot.
+// Reset clears the cached status snapshot for tests.
 func Reset() {
 	stateMu.Lock()
 	snapshot = map[string]MountState{}

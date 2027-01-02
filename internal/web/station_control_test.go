@@ -446,6 +446,11 @@ func TestStatusAndStationListShareOnAirSnapshot(t *testing.T) {
 		!strings.Contains(list.Body.String(), `· 2 listeners`) {
 		t.Fatalf("station list snapshot mismatch: %d %s", list.Code, list.Body.String())
 	}
+	queuePage := e.do(http.MethodGet, "/admin/stations/multi/queue", "", "", cookie)
+	if queuePage.Code != 200 || strings.Contains(queuePage.Body.String(), "Off air — pick controls") ||
+		!strings.Contains(queuePage.Body.String(), "already queued track") {
+		t.Fatalf("queue view snapshot mismatch: %d %s", queuePage.Code, queuePage.Body.String())
+	}
 }
 
 func TestStationOnAirRequiresLiveMountAndListener(t *testing.T) {

@@ -20,22 +20,6 @@ import (
 	"github.com/rxavier/spica/internal/store"
 )
 
-func TestSplitLinesPreservesBlanksAndStripsCR(t *testing.T) {
-	got := splitLines("a\r\n\r\nb\n")
-	want := []string{"a", "", "b"}
-	if len(got) != len(want) {
-		t.Fatalf("got %q want %q", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("got %q want %q", got, want)
-		}
-	}
-	if empty := splitLines(""); len(empty) != 0 {
-		t.Fatalf("empty input gave %q", empty)
-	}
-}
-
 func TestSyntheticRotationUsesRotationGuardHistory(t *testing.T) {
 	dir := t.TempDir()
 	oldState, oldConfig, oldAnalysis := config.StateDir, config.ConfigDir, config.Analysis

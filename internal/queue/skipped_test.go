@@ -32,23 +32,6 @@ func TestMarkSkippedAndLatestUnskipped(t *testing.T) {
 	}
 }
 
-func TestMarkSkippedBeforeMarksTheReplacedPlay(t *testing.T) {
-	st := setupStation(t)
-	if err := Record(st, "t1", "One", "A", "picker", "Ranker"); err != nil {
-		t.Fatal(err)
-	}
-	if err := Record(st, "t2", "Two", "B", "picker", "Energy up"); err != nil {
-		t.Fatal(err)
-	}
-	if err := MarkSkippedBefore(st, "t1", "t2"); err != nil {
-		t.Fatal(err)
-	}
-	rows := readJSONLines(t, st.HistoryFile())
-	if rows[0]["skipped"] != true || rows[1]["skipped"] != nil {
-		t.Fatalf("rows = %v", rows)
-	}
-}
-
 func TestMarkBoundaryFlagsNewestTrackAndDuplicates(t *testing.T) {
 	st := setupStation(t)
 	if err := Record(st, "t1", "One", "A", "fallback_rotation", ""); err != nil {

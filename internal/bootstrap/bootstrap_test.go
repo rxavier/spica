@@ -91,6 +91,11 @@ func TestIcecastFileIsPrivateAndCarriesMountDefaults(t *testing.T) {
 	if missing := MissingMountDefaults(filepath.Join(dir, "icecast.xml")); len(missing) != 0 {
 		t.Fatalf("unexpected missing defaults: %v", missing)
 	}
+	for _, sub := range []string{"queue", "now", "directives", "history", "pools", "art", "models", "extract"} {
+		if info, err := os.Stat(filepath.Join(dir, sub)); err != nil || !info.IsDir() {
+			t.Fatalf("state dir %s missing after Ensure: %v", sub, err)
+		}
+	}
 	starter, _ := os.ReadFile(filepath.Join(dir, "stations.json"))
 	wantStarter := `{
   "stations": [
