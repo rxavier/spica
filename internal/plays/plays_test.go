@@ -222,20 +222,3 @@ func TestObserveRetriesAfterFailedLedgerWrite(t *testing.T) {
 		t.Fatalf("retried observation was lost: %v", got)
 	}
 }
-
-func TestRecordTrackExplicitAndAutoSource(t *testing.T) {
-	st := setupStation(t)
-	if err := queue.RecordPick(st, "t1", "Song", "Artist", "Ranker", "", nil); err != nil {
-		t.Fatal(err)
-	}
-	RecordTrack(st, "t1", "Song", "Artist", nil, "")
-	explicit := "fallback_rotation"
-	RecordTrack(st, "t1", "Song", "Artist", &explicit, "")
-	got := lines(t, st)
-	if got[0]["source"] != "picker" || got[0]["why"] != "Ranker" {
-		t.Fatalf("auto source entry=%v", got[0])
-	}
-	if got[1]["source"] != "fallback_rotation" || got[1]["why"] != "" {
-		t.Fatalf("explicit source entry=%v", got[1])
-	}
-}

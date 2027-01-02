@@ -123,12 +123,15 @@ quiet master is not trimmed just for being quiet; `gentle` keeps more quiet musi
   request queue as picks, with the same picker-computed cues. A track without a scan
   carries `liq_disable_autocue="1"` instead, so the mixer does not decode it for
   analysis while it waits to air. The picker queue uses the same opt-out for unscanned
-  tracks, keeping live and synthetic timelines identical.
+  tracks, keeping the live queue and off-air clock cue durations identical.
 - **Synthetic handoffs.** When a listener joins an empty station, the current synthetic
   track is queued at its elapsed position with the cue-out and fades preserved,
   `liq_handoff` so the parked track is skipped, and `liq_disable_autocue` so the handoff
   never waits for analysis. The synthetic clock also uses the effective cued duration,
-  not the raw catalog duration. A station is on air for admin controls only while its
+  not the raw catalog duration. The off-air clock itself only advances state and writes
+  `offair: true` rows to the station history and pick ledger; it never touches Icecast,
+  Liquidsoap, the mixer queue or the rotation pool. A station is on air for admin
+  controls only while its
   mount is live and at least one listener is connected; an off-air synthetic station
   accepts no pick controls and does not evaluate directives.
 - Only one request is prefetched ahead (`settings.request.prefetch := 1`) instead of

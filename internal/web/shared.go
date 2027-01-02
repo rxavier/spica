@@ -26,6 +26,7 @@ import (
 	"github.com/rxavier/spica/internal/icecast"
 	"github.com/rxavier/spica/internal/ledger"
 	"github.com/rxavier/spica/internal/liqgen"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/mixer"
 	"github.com/rxavier/spica/internal/model"
 	"github.com/rxavier/spica/internal/names"
@@ -61,7 +62,7 @@ func sourceLabel(source string) string {
 // stationOnAirIn reports whether a station is live and has at least one
 // listener in the given Icecast snapshot.
 func stationOnAirIn(st *config.Station, states map[string]icecast.MountState) bool {
-	if synthetic.IsSynthetic(st) {
+	if live.IsSynthetic(st) {
 		return false
 	}
 	_, _, live := icecast.LiveMount(states, st)
@@ -219,6 +220,9 @@ func stationMaps(stations []*config.Station) []map[string]any {
 
 // NextTrack is the track waiting for the mixer, with the fields an API wants.
 func NextTrack(st *config.Station) map[string]any {
+	if live.IsSynthetic(st) {
+		return nil
+	}
 	var waiting []string
 	func() {
 		defer func() {
@@ -252,6 +256,24 @@ func NextTrack(st *config.Station) map[string]any {
 // buildNowTiming reports when the current track started and how long it runs,
 // reusing a pre-read recent-plays tail when recent is non-nil (even empty).
 func buildNowTiming(st *config.Station, now map[string]any, recent []map[string]any) map[string]any {
+	if live.IsSynthetic(st) {
+		if e, ok := synthetic.Current(st); ok && e.TrackID != "" {
+			started := e.StartedAt
+			elapsed := int(float64(time.Now().UnixNano())/1e9 - started)
+			if elapsed < 0 {
+				elapsed = 0
+			}
+			if e.Duration > 0 && elapsed > e.Duration {
+				elapsed = e.Duration
+			}
+			return map[string]any{
+				"started_at":    ledger.UTCStamp(started),
+				"started_epoch": int(started),
+				"elapsed":       elapsed,
+				"duration":      e.Duration,
+			}
+		}
+	}
 	var started *float64
 	if info, err := os.Stat(st.NowFile()); err == nil {
 		v := float64(info.ModTime().UnixNano()) / 1e9
@@ -508,24 +530,37 @@ func mountSnapshot(states ...map[string]icecast.MountState) map[string]icecast.M
 
 // buildNowPlaying shapes the on-air description from precomputed mount state
 // and an optional pre-read recent-plays tail.
-func buildNowPlaying(st *config.Station, mountState icecast.MountState, live bool, recent []map[string]any) map[string]any {
-	tail := mixer.NowTail(st)
-	raw := ""
-	if id, _, _ := queue.SplitNowLine(tail); id != "" {
-		raw = tail
+func buildNowPlaying(st *config.Station, mountState icecast.MountState, liveMount bool, recent []map[string]any) map[string]any {
+	var raw, nowID, artist, song string
+	entry := map[string]any{}
+	if live.IsSynthetic(st) {
+		if e, ok := synthetic.Current(st); ok && e.TrackID != "" {
+			raw = e.Line
+			nowID = e.TrackID
+			artist = e.Artist
+			song = e.Title
+			entry = map[string]any{
+				"id": e.TrackID, "title": e.Title, "artist": e.Artist,
+				"source": e.Source, "why": e.Why,
+			}
+		}
+	} else {
+		tail := mixer.NowTail(st)
+		if id, _, _ := queue.SplitNowLine(tail); id != "" {
+			raw = tail
+		}
+		if raw == "" && liveMount {
+			raw = strings.TrimSpace(mountState.Title)
+		}
+		if raw == "" {
+			raw = tail
+		}
+		if strings.Contains(raw, "://") {
+			raw = ""
+		}
+		nowID, artist, song = queue.SplitNowLine(raw)
+		raw = queue.WithoutNowID(raw)
 	}
-	if raw == "" && live {
-		raw = strings.TrimSpace(mountState.Title)
-	}
-	if raw == "" {
-		raw = tail
-	}
-	if strings.Contains(raw, "://") {
-		raw = ""
-	}
-	nowID, artist, song := queue.SplitNowLine(raw)
-	raw = queue.WithoutNowID(raw)
-
 	var tr *model.Track
 	if nowID != "" {
 		tr, _ = state.FindTrackByID(nowID)
@@ -535,23 +570,24 @@ func buildNowPlaying(st *config.Station, mountState icecast.MountState, live boo
 	if tr != nil {
 		artist, song = tr.Artist, tr.Title
 	}
-	var last map[string]any
-	if len(recent) > 0 {
-		last = recent[len(recent)-1]
-	}
-	entry := map[string]any{}
-	if raw == "" && last != nil {
-		artist = pyStr(last["artist"])
-		song = pyStr(last["title"])
-		entry = last
-	} else if last != nil {
-		if nowID != "" {
-			if pyStr(last["id"]) == nowID {
+	if !live.IsSynthetic(st) {
+		var last map[string]any
+		if len(recent) > 0 {
+			last = recent[len(recent)-1]
+		}
+		if raw == "" && last != nil {
+			artist = pyStr(last["artist"])
+			song = pyStr(last["title"])
+			entry = last
+		} else if last != nil {
+			if nowID != "" {
+				if pyStr(last["id"]) == nowID {
+					entry = last
+				}
+			} else if names.Norm(pyStr(last["artist"])+" "+pyStr(last["title"])) ==
+				names.Norm(artist+" "+song) {
 				entry = last
 			}
-		} else if names.Norm(pyStr(last["artist"])+" "+pyStr(last["title"])) ==
-			names.Norm(artist+" "+song) {
-			entry = last
 		}
 	}
 
@@ -599,7 +635,7 @@ func buildNowPlaying(st *config.Station, mountState icecast.MountState, live boo
 		queuedLabel = queue.Queued(st)
 	}
 	listeners := 0
-	if live {
+	if liveMount {
 		listeners = mountState.Listeners
 	}
 	return map[string]any{

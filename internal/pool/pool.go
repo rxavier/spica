@@ -397,7 +397,7 @@ func ResumeAfterNowPlaying(conn *sql.DB, stations []*config.Station, log func(st
 			}
 			continue
 		}
-		played, err := queue.RecentE(st, 1)
+		played, err := queue.RecentLiveE(st, 1)
 		if err != nil {
 			errs = append(errs, fmt.Errorf("pool %s: read history: %w", st.ID, err))
 			continue
@@ -425,7 +425,7 @@ func recentContext(conn *sql.DB, station *config.Station, sh picker.Shape) (map[
 	if sh.ArtistWindow > need {
 		need = sh.ArtistWindow
 	}
-	recent, err := queue.RecentE(station, need)
+	recent, err := queue.RecentLiveE(station, need)
 	if err != nil {
 		return nil, nil, "", fmt.Errorf("read history: %w", err)
 	}

@@ -639,40 +639,45 @@ func nowLinesLocked(station *config.Station) []string {
 	return out
 }
 
-// WriteNow appends a synthetic track start and advances the reader past it,
-// returning any unread live lines as pending.
-func WriteNow(station *config.Station, line string) ([]string, error) {
+// AppendNow records a live track start and advances the reader to the new end
+// so plays.SyncNow does not replay it. A non-zero startedAt restores the
+// track's real start time to the file mtime, as with a mid-track handoff.
+func AppendNow(station *config.Station, line string, startedAt float64) error {
 	line = strings.TrimSpace(line)
 	if line == "" {
-		return []string{}, nil
+		return nil
 	}
 	path := station.NowFile()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return []string{}, err
+		return err
 	}
 	nowLock.Lock()
 	defer nowLock.Unlock()
-	pending := nowLinesLocked(station)
 	fh, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o666)
 	if err != nil {
-		return pending, err
+		return err
 	}
 	if _, err := fh.Write([]byte(line + "\n")); err != nil {
 		_ = fh.Close()
-		return pending, err
+		return err
 	}
 	if err := fh.Close(); err != nil {
-		return pending, err
+		return err
+	}
+	if startedAt > 0 {
+		sec := int64(startedAt)
+		nsec := int64((startedAt - float64(sec)) * 1e9)
+		t := time.Unix(sec, nsec)
+		if err := os.Chtimes(path, t, t); err != nil {
+			return err
+		}
 	}
 	info, err := os.Stat(path)
 	if err != nil {
-		return pending, err
+		return err
 	}
 	nowOffsets[station.ID] = info.Size()
-	if err := saveOffset(station, info.Size()); err != nil {
-		return pending, err
-	}
-	return pending, nil
+	return saveOffset(station, info.Size())
 }
 
 // NowLines returns tracks the mixer has started since the last call, oldest first.

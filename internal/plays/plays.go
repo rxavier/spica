@@ -229,29 +229,6 @@ func historyMatchesTail(entries []map[string]any, tail string) bool {
 	return lastKey == names.Norm(artist+" "+title)
 }
 
-// RecordTrack records an airing when the caller already resolved the track. A nil
-// source auto-detects whether the picker chose it or it came from the fallback
-// rotation.
-func RecordTrack(st *config.Station, trackID, title, artist string, source *string, why string) {
-	if source == nil {
-		reason, err := ledger.ReasonForE(st, trackID, title)
-		if err != nil {
-			reportErr(err)
-		}
-		why = reason
-		if why != "" {
-			s := ledger.SourcePicker
-			source = &s
-		} else {
-			s := ledger.SourceRotation
-			source = &s
-		}
-	}
-	if err := queue.Record(st, trackID, title, artist, *source, why); err != nil {
-		reportErr(err)
-	}
-}
-
 // Observe records a title seen on Icecast once per change, for a station without
 // a now file. The first observation is seeded from the newest ledger entry.
 func Observe(st *config.Station, rawTitle string) {

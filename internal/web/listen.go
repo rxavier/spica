@@ -9,9 +9,9 @@ import (
 
 	"github.com/rxavier/spica/internal/config"
 	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/presence"
 	"github.com/rxavier/spica/internal/state"
-	"github.com/rxavier/spica/internal/synthetic"
 )
 
 var icyHeaders = []string{
@@ -229,7 +229,7 @@ func waitForMount(r *http.Request, mount string) {
 
 func relay(w http.ResponseWriter, r *http.Request, st *config.Station, codec string) {
 	mount := st.MountFor(codec)
-	synthetic.GoLive(st, codec)
+	live.GoLive(st, codec)
 	waitForMount(r, mount)
 	if r.Context().Err() != nil {
 		return
@@ -308,7 +308,7 @@ func handleStationStart(w http.ResponseWriter, r *http.Request) {
 		fastAPIError(w, http.StatusNotFound, st.Name+" does not publish "+stream)
 		return
 	}
-	started := synthetic.GoLive(st, stream)
+	started := live.GoLive(st, stream)
 	codec := stream
 	if codec == "" {
 		codec = st.StreamSet[0]

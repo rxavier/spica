@@ -17,6 +17,7 @@ import (
 	"github.com/rxavier/spica/internal/directive"
 	"github.com/rxavier/spica/internal/features"
 	"github.com/rxavier/spica/internal/icecast"
+	"github.com/rxavier/spica/internal/live"
 	"github.com/rxavier/spica/internal/picker"
 	"github.com/rxavier/spica/internal/plays"
 	"github.com/rxavier/spica/internal/queue"
@@ -350,8 +351,8 @@ func TestOffAirControlsAreRejectedWithoutMutation(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := stations[0]
-	synthetic.Enter(st)
-	if !synthetic.IsSynthetic(st) {
+	live.Enter(st)
+	if !live.IsSynthetic(st) {
 		t.Fatal("station should be synthetic off air")
 	}
 	stationOnAirFn = func(s *config.Station) bool { return stationOnAirIn(s, nil) }
@@ -460,6 +461,7 @@ func TestStationOnAirRequiresLiveMountAndListener(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := stations[0]
+	live.Reset()
 	synthetic.Reset()
 	if stationOnAirIn(st, nil) {
 		t.Fatal("no mount reported on air")
@@ -474,7 +476,7 @@ func TestStationOnAirRequiresLiveMountAndListener(t *testing.T) {
 	if !stationOnAirIn(st, states) {
 		t.Fatal("live mount with listeners not reported on air")
 	}
-	synthetic.Enter(st)
+	live.Enter(st)
 	if stationOnAirIn(st, states) {
 		t.Fatal("synthetic station reported on air despite stale mount")
 	}
@@ -1140,6 +1142,37 @@ func TestForcePickChargesOnlyAiredDirectivePick(t *testing.T) {
 	plays.Record(st, "ignored\t"+pyStr(last["id"]))
 	if dir, err = directive.Load(st); err != nil || dir == nil || dir.Remaining != picker.ContextSize-1 {
 		t.Fatalf("directive after airing = %+v, %v, want remaining %d", dir, err, picker.ContextSize-1)
+	}
+}
+
+func TestOffAirNowPlayingReadsSyntheticClock(t *testing.T) {
+	e := setupWeb(t, twoStations)
+	conn := e.conn(t)
+	seedTrack(t, conn, "t1", "One", "A", "Record", 2020, 200)
+	stations, err := state.Stations()
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := stations[0]
+	live.Enter(st)
+	eCur, ok := synthetic.Current(st)
+	if !ok || eCur.TrackID != "t1" {
+		t.Fatalf("synthetic current = %+v, %v", eCur, ok)
+	}
+	if _, err := os.Stat(st.NowFile()); !os.IsNotExist(err) {
+		t.Fatalf("synthetic clock created a mixer now file: %v", err)
+	}
+	now := NowPlaying(st)
+	if pyStr(now["track_id"]) != "t1" || pyStr(now["artist"]) != "A" || pyStr(now["song"]) != "One" {
+		t.Fatalf("off-air now playing = %v", now)
+	}
+	timing := buildNowTiming(st, now, nil)
+	if intOrZero(timing["duration"]) != 200 || pyStr(timing["started_at"]) == "" {
+		t.Fatalf("off-air timing = %v", timing)
+	}
+	history := queue.Recent(st, 1)
+	if len(history) != 1 || history[0]["offair"] != true {
+		t.Fatalf("off-air history = %v", history)
 	}
 }
 

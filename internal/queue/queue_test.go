@@ -68,6 +68,43 @@ func TestRecordHistoryCarriesPickEscapeFlags(t *testing.T) {
 	}
 }
 
+func TestRecordOffAirAndRecentOffAirFilter(t *testing.T) {
+	st := setupStation(t)
+	if err := Record(st, "t1", "One", "A", "picker", "Ranker"); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordOffAir(st, "t2", "Two", "B", "fallback_rotation", "", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordOffAir(st, "t3", "Three", "C", "picker", "Ranker", false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := MarkBoundary(st, "t3"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Record(st, "t4", "Four", "D", "picker", "Ranker"); err != nil {
+		t.Fatal(err)
+	}
+	rows := readJSONLines(t, st.HistoryFile())
+	if len(rows) != 4 || rows[0]["offair"] != nil || rows[1]["offair"] != true ||
+		rows[1]["year_escape"] != true || rows[1]["style_escape"] != nil ||
+		rows[2]["offair"] != true || rows[2]["boundary"] != true {
+		t.Fatalf("history rows = %v", rows)
+	}
+	offAir, err := RecentOffAirE(st, 10)
+	if err != nil || len(offAir) != 2 || offAir[0]["id"] != "t2" || offAir[1]["id"] != "t3" {
+		t.Fatalf("off-air recent = %v, %v", offAir, err)
+	}
+	live, err := RecentLiveE(st, 10)
+	if err != nil || len(live) != 3 || live[0]["id"] != "t1" ||
+		live[1]["id"] != "t3" || live[2]["id"] != "t4" {
+		t.Fatalf("live recent = %v, %v", live, err)
+	}
+	if recent := Recent(st, 10); len(recent) != 4 {
+		t.Fatalf("combined recent = %v", recent)
+	}
+}
+
 func TestPushAfterClearReusesTheEmptySlot(t *testing.T) {
 	st := setupStation(t)
 	if ok, err := Push(st, "http://subsonic/rest/stream?id=abc123", "Artist - Title"); err != nil || !ok {

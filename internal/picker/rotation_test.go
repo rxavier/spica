@@ -1,9 +1,12 @@
 package picker
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/rxavier/spica/internal/config"
+	"github.com/rxavier/spica/internal/library"
 	"github.com/rxavier/spica/internal/model"
 )
 
@@ -82,6 +85,57 @@ func TestGuardHistoriesAreSeparate(t *testing.T) {
 	}
 	if pickerGuards.Allows(&model.Track{ID: "r1", Artist: "Artist A", AlbumArtist: "Artist A"}) {
 		t.Fatal("picker guard ignored the boundary rotation track id")
+	}
+}
+
+func TestLiveHistoryIgnoresOffAirRowsExceptBoundary(t *testing.T) {
+	dir := t.TempDir()
+	oldState := config.StateDir
+	config.StateDir = dir
+	t.Cleanup(func() { config.StateDir = oldState })
+	conn, err := library.Connect(filepath.Join(dir, "index.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	lib := NewLibrary(conn)
+	st := &config.Station{ID: "s", Name: "S"}
+	if err := os.MkdirAll(filepath.Dir(st.HistoryFile()), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(st.HistoryFile(), []byte(
+		`{"t":"2027-01-01T00:00:00Z","id":"live1","source":"picker","why":"Ranker"}`+"\n"+
+			`{"t":"2027-01-01T00:01:00Z","id":"air1","source":"picker","why":"Ranker","offair":true}`+"\n"+
+			`{"t":"2027-01-01T00:02:00Z","id":"live2","source":"picker","why":"Ranker"}`+"\n"+
+			`{"t":"2027-01-01T00:03:00Z","id":"air2","source":"fallback_rotation","why":"","offair":true,"boundary":true}`+"\n"+
+			`{"t":"2027-01-01T00:04:00Z","id":"live3","source":"picker","why":"Ranker","artist":"A"}`+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	recent := lib.ReadRecent(st, nil, []string{}, 10)
+	var ids []string
+	for _, entry := range recent.Plays {
+		ids = append(ids, entryID(entry))
+	}
+	if len(ids) != 4 || ids[0] != "live1" || ids[1] != "live2" || ids[2] != "air2" || ids[3] != "live3" {
+		t.Fatalf("live guard history = %v, want live rows plus boundary", ids)
+	}
+	guards, err := GuardsFor(lib, st, nil, nil, true, recent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !guards.IDs["air2"] {
+		t.Fatal("boundary off-air row did not enter live guards")
+	}
+	if guards.IDs["air1"] {
+		t.Fatal("non-boundary off-air row entered live guards")
+	}
+	budget := lib.ReadRecentRotation(st, 10)
+	ids = nil
+	for _, entry := range budget.Plays {
+		ids = append(ids, entryID(entry))
+	}
+	if len(ids) != 4 || ids[2] != "air2" || ids[3] != "live3" {
+		t.Fatalf("live rotation guard history = %v", ids)
 	}
 }
 

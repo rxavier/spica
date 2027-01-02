@@ -125,44 +125,34 @@ func TestNowTailReturnsWholeLine(t *testing.T) {
 	}
 }
 
-func TestWriteNowAdvancesAndHandsBackLiveLines(t *testing.T) {
+func TestAppendNowAdvancesReaderAndRestoresStartTime(t *testing.T) {
 	st := setupStation(t)
-	st.ID = "synthetic-test"
 	if err := os.MkdirAll(filepath.Dir(st.NowFile()), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(st.NowFile(), []byte("Old - Song\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	NowTail(st)
-	if _, err := WriteNow(st, "New - Track"); err != nil {
+	setNowOffset(st.ID, 0)
+	if got := NowLines(st); len(got) != 1 {
+		t.Fatalf("initial lines = %v", got)
+	}
+	started := time.Unix(1_700_000_000, 0)
+	if err := AppendNow(st, "New - Track\tt2", float64(started.Unix())); err != nil {
 		t.Fatal(err)
 	}
 	if got := NowLines(st); len(got) != 0 {
-		t.Fatalf("now lines=%v", got)
+		t.Fatalf("appended line was replayed: %v", got)
 	}
-	if got := NowTail(st); got != "New - Track" {
-		t.Fatalf("tail=%q", got)
+	if got := NowTail(st); got != "New - Track\tt2" {
+		t.Fatalf("tail = %q", got)
 	}
-
-	// With an offset file at 0, the unread live line is handed back.
-	resetMixerState()
-	if err := os.WriteFile(st.NowFile(), []byte("Live - Aired\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(strings.TrimSuffix(st.NowFile(), filepath.Ext(st.NowFile()))+".offset",
-		[]byte("0\n"), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	pending, err := WriteNow(st, "Synthetic - Next")
+	info, err := os.Stat(st.NowFile())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(pending) != 1 || pending[0] != "Live - Aired" {
-		t.Fatalf("pending=%v", pending)
-	}
-	if got := NowTail(st); got != "Synthetic - Next" {
-		t.Fatalf("tail=%q", got)
+	if info.ModTime().Unix() != started.Unix() {
+		t.Fatalf("now mtime = %v, want %v", info.ModTime().Unix(), started.Unix())
 	}
 }
 
@@ -417,19 +407,6 @@ func TestClearWaitingContinuesPastConsumedRequest(t *testing.T) {
 	fake.mu.Unlock()
 	if lines != "q_example.queue,q_example.remove 12,q_example.remove 13" {
 		t.Fatalf("lines=%q", lines)
-	}
-}
-
-func TestWriteNowReportsWriteErrors(t *testing.T) {
-	st := setupStation(t)
-	if err := os.MkdirAll(filepath.Dir(st.NowFile()), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(st.NowFile(), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := WriteNow(st, "A - B"); err == nil {
-		t.Fatal("WriteNow succeeded when the now path is a directory")
 	}
 }
 
